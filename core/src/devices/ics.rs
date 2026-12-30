@@ -2458,6 +2458,20 @@ impl DeviceEvaluator for IcEvaluator {
                 out.extend((0..n).map(|pin| f64::from(state.host.shown(kinds::pico_gpio(pin)))));
                 return Ok(false);
             }
+            // PICO2C-G: op 11, the host's reset (R-E): a RUN pulse, or with
+            // the cause 2 (upload) the boot ROM's reboot after a UF2 write;
+            // cause 1 (button) is the RUN pulse too (the Pico has no reset
+            // button: RUN to ground is the usual one). The board is then
+            // evaluated again at `now`.
+            if op == 11 {
+                if self.journaling {
+                    self.save(at);
+                }
+                let Family::Pico(state) = &mut self.ics[at].family else { unreachable!("checked just above") };
+                state.host.reset(now, args.first() == Some(&2.0));
+                state.armed = None;
+                return Ok(true);
+            }
             if op != 1 {
                 return Err(format!("board call: op {op} is not a Pico's"));
             }

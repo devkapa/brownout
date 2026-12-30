@@ -41,6 +41,23 @@
 //!   "the NVIC detects that the interrupt signal is HIGH and the interrupt
 //!   is not active"); `line_levels` gives the lines (Table 81 p.62).
 //!
+//! - 2.12.5 p.164, 2.13.1 p.165: RUN low holds the whole chip in reset
+//!   through rst_n_run, the watchdog and its scratch included (4.7.1 p.520,
+//!   4.7.4 p.521); SRAM and flash keep their contents; REASON reads 0
+//!   (Table 569 p.523). The host's reset of a Pico is a RUN pulse (R-E);
+//!   CHIP_RESET HAD_RUN is not modelled (the model has no VREG_AND_CHIP_RESET
+//!   state).
+//! - The host's "upload" (R-E): what the boot ROM does after a UF2 has been
+//!   written to flash. pico-bootrom-rp2040 (ef22cd8e) `bootrom/virtual_disk.c`
+//!   `_write_uf2_page_complete`: once every block is written,
+//!   `safe_reboot(0, SRAM_END, 1000)` (`usb_boot_device.c`: it is
+//!   `watchdog_reboot`), and `usb_device_tiny/runtime.c` `watchdog_reboot`:
+//!   PSM WDSEL every block but ROSC and XOSC, scratch4 = 0 (pc 0: no vector),
+//!   LOAD = 1000 * 1000, TICK 12 cycles, CTRL ENABLE. Entering BOOTSEL to
+//!   take the upload is itself a RUN pulse (or a power-up), so the upload is
+//!   a RUN pulse, those writes, and the counter reaching zero: a watchdog
+//!   reset with REASON TIMER that boots the flash through boot2.
+//!
 //! Model choices, all stated where they apply: the RESETS register holds
 //! nothing in reset (the port's, from rp2040js), so a reset peripheral runs
 //! again from its reset state at once, where the chip holds it until the
@@ -70,6 +87,10 @@ const PSM_PROC0: u32 = 1 << 15;
 const PSM_PROC1: u32 = 1 << 16;
 /// RESETS bits (Table 202 p.171): 0 ADC .. 24 USBCTRL.
 const RESETS_ALL: u32 = 0x01ff_ffff;
+/// Every PSM block (Table 200 p.168), and every one but ROSC and XOSC (the
+/// boot ROM's `watchdog_reboot`, as pico-sdk's).
+const PSM_ALL: u32 = 0x1_ffff;
+const PSM_ALL_BUT_OSCILLATORS: u32 = PSM_ALL & !0b11;
 /// The watchdog-boot magic (2.8.1.1 p.131).
 const WATCHDOG_BOOT_MAGIC: u32 = 0xb007_c0d3;
 /// Boot stage 2: the first 256 bytes of flash, copied to the top of SRAM5.
@@ -148,6 +169,41 @@ impl Rp2040 {
         if l != 0 {
             self.cpu.interrupts_updated = true;
         }
+    }
+
+    /// A RUN pulse (module doc): the whole chip, the watchdog, its scratch
+    /// and the PSM's own registers with it, resets; SRAM and flash keep.
+    /// ZERO TIME: the pulse's length and the chip's restart take none here
+    /// (the restart's boot ROM gap is blocker 75's).
+    pub fn run_reset(&mut self) {
+        self.cancel_alarms(|a| matches!(a, AlarmId::Watchdog | AlarmId::WatchdogForce | AlarmId::CoreReset(_)));
+        let fresh = Periph::new();
+        self.periph.watchdog = fresh.watchdog.clone();
+        self.periph.psm = fresh.psm.clone();
+        // RUN releases every PSM block, the processors included (FRCE_OFF
+        // reset above), so both cores restart.
+        self.system_reset(PSM_ALL, RESETS_ALL);
+    }
+
+    /// The host's upload (module doc): a RUN pulse into the boot ROM, the
+    /// ROM's `watchdog_reboot(0, SRAM_END, 1000)` writes, then its counter
+    /// reaching zero. ZERO TIME: the upload and the ROM's countdown take
+    /// none here; the reset lands at the call's instant.
+    pub fn upload_reset(&mut self) {
+        self.run_reset();
+        let w = |m: &mut Self, offset: u32, value: u32| m.watchdog_write(offset, value);
+        self.periph.psm.wdsel = PSM_ALL_BUT_OSCILLATORS;
+        w(self, 0x1c, 0); // SCRATCH4: no vector (pc 0)
+        w(self, 0x04, 1000 * 1000); // LOAD
+        w(self, 0x2c, 12 | (1 << 9)); // TICK: 12 cycles, enabled
+        w(self, 0x00, 1 << 30); // CTRL ENABLE
+        // The count the ROM loaded has run out: the counter stands at 0 and
+        // fires as at the end of any countdown (REASON TIMER, re-armed past
+        // the wrap as `watchdog_alarm_fired` does).
+        let now = self.clock.nanos;
+        self.periph.watchdog.timer.set(0.0, now);
+        self.clock.cancel(AlarmId::Watchdog);
+        self.watchdog_alarm_fired();
     }
 
     /// AIRCR.SYSRESETREQ from core `k` (module doc): only that core's

@@ -196,3 +196,107 @@ fn a_line_held_high_is_pending_again_in_a_restarted_core1() {
     b.m.with_core(1, |m| pending = m.cpu.pending_interrupts);
     assert_eq!(pending & 1, 1, "TIMER_IRQ_0 pending again in core 1's NVIC");
 }
+
+// ---- part c: the host's reset of a Pico (review R-E) ---------------------
+//
+// RP2040 Datasheet 2.12.5 p.164 and 2.13.1 p.165 (RUN low resets the whole
+// chip through rst_n_run), 4.7.1 p.520 and 4.7.4 p.521 (the watchdog and its
+// scratch with it), Table 569 p.523 (REASON: TIMER bit 0, FORCE bit 1);
+// SRAM keeps its contents (no reset clears SRAM). The upload: pico-bootrom-
+// rp2040 (ef22cd8e) bootrom/virtual_disk.c `_write_uf2_page_complete`
+// calls `safe_reboot(0, SRAM_END, 1000)` once every block is written, which
+// is `watchdog_reboot` (usb_device_tiny/runtime.c): every PSM block but the
+// oscillators, scratch4 0, the counter running out (REASON TIMER). With no
+// vector the ROM copies boot2 to SRAM5 (2.8.1.1 p.131).
+//
+// The image is reset_flash_tests.s (assembly and build commands there).
+
+const FLASH: &[u32] = &[
+    0x68384f1a, 0x60383001, 0x40022207, 0x68a94d18, 0x40192303, 0x430a0109, 0x681b4b16, 0x68094916,
+    0xd101428b, 0x430a2108, 0x4b1468e9, 0xd1014299, 0x430a2140, 0x491260eb, 0x4b1261e9, 0x405c424c,
+    0x4911622c, 0x62ab6269, 0x430a2180, 0x6d214c0f, 0xd3fc0849, 0x480e6da1, 0x23082105, 0x30086001,
+    0xd1fb3b01, 0x21ff6122, 0xe7fe6261, 0x20003000, 0x40058000, 0x20041f00, 0x10000000, 0x00001234,
+    0xb007c0d3, 0x10000001, 0x20041000, 0xd0000000, 0x40014004,
+];
+
+/// GP0-2 boot count, GP3 boot2 in SRAM5, GP4 REASON TIMER, GP5 FORCE, GP6
+/// scratch0 kept, GP7 driven (reset_flash_tests.s).
+const GP3_BOOT2: u32 = 8;
+const GP4_TIMER: u32 = 16;
+const GP7_DRIVEN: u32 = 128;
+
+/// A Pico record with the boot ROM and `FLASH`, every header GPIO to
+/// ground through 1 Mohm.
+#[cfg(feature = "avr")]
+fn pico_engine() -> crate::engine::Engine {
+    use crate::engine::Engine;
+    use crate::kinds;
+    use crate::program::{Device, Options, PinRecord, Program};
+    let pin = |node: usize| PinRecord { node, flags: 0, open_hash: 0, dead_hash: 0 };
+    let dev = |kind: u32, ci: usize, pins: &[usize], params: Vec<f64>| Device { kind, component_index: ci, pins: pins.iter().map(|&n| pin(n)).collect(), params, blob: vec![] };
+    let rom = super::r7_tests::bootrom();
+    let mut board = dev(kinds::RASPBERRY_PI_PICO, 0, &[1, 0], vec![3.3, 1.0, 0.0, 1e-4]);
+    board.pins.extend((0..kinds::PICO_LOGIC_PINS).map(|i| pin(2 + i)));
+    board.blob = vec![0.0; 1 + kinds::PICO_LOGIC_PINS];
+    board.blob.push(rom.len() as f64);
+    board.blob.extend(rom.iter().map(|&w| f64::from(w)));
+    board.blob.push(FLASH.len() as f64);
+    board.blob.extend(FLASH.iter().map(|&w| f64::from(w)));
+    let mut devices = vec![board, dev(kinds::VOLTAGE_SOURCE, 1, &[1, 0], vec![3.3])];
+    for i in 0..kinds::PICO_LOGIC_PINS {
+        devices.push(dev(kinds::RESISTOR, 2 + i, &[2 + i, 0], vec![1e6]));
+    }
+    let program = Program { carry: Vec::new(), node_count: 30, options: Options::default(), digital_slot_count: 0, channel_slot_count: 0, devices };
+    Engine::load(&program).unwrap()
+}
+
+/// GP0-7 as the circuit sees them (board call 16): the bits driven high
+/// when all eight drive, None while any does not (released after a reset).
+#[cfg(feature = "avr")]
+fn driven(e: &mut crate::engine::Engine) -> Option<u32> {
+    let codes = e.board_call(0, 16, &[]).unwrap().to_vec();
+    let mut bits = 0;
+    for (i, &c) in codes.iter().take(8).enumerate() {
+        match c as u32 {
+            0 => {}
+            1 => bits |= 1 << i,
+            _ => return None,
+        }
+    }
+    Some(bits)
+}
+
+#[cfg(feature = "avr")]
+#[test]
+fn the_hosts_reset_of_a_pico_is_a_run_pulse() {
+    for args in [&[][..], &[1.0][..]] {
+        let mut e = pico_engine();
+        e.advance(1e-3).unwrap();
+        assert_eq!(driven(&mut e), Some(GP7_DRIVEN | 1), "boot 1: no boot2 copy, REASON 0, scratch0 not yet written");
+        e.board_call(0, 11, args).expect("a Pico takes the host's reset");
+        assert_eq!(driven(&mut e), None, "every pin let go at the call's instant ({args:?})");
+        e.advance(2e-3).unwrap();
+        // Boot 2 (SRAM kept); RUN cleared scratch (no watchdog-boot vector:
+        // the ROM's boot2 path; scratch0 0) and REASON; core 1's ROM ran
+        // again (core 0 waits for its 0 before it drives).
+        assert_eq!(driven(&mut e), Some(GP7_DRIVEN | GP3_BOOT2 | 2), "{args:?}");
+        e.advance(5e-3).unwrap();
+        assert_eq!(driven(&mut e), Some(GP7_DRIVEN | GP3_BOOT2 | 2));
+    }
+}
+
+#[cfg(feature = "avr")]
+#[test]
+fn the_hosts_upload_to_a_pico_is_the_boot_roms_watchdog_reboot() {
+    let mut e = pico_engine();
+    e.advance(1e-3).unwrap();
+    assert_eq!(driven(&mut e), Some(GP7_DRIVEN | 1));
+    e.board_call(0, 11, &[2.0]).expect("a Pico takes the host's upload");
+    assert_eq!(driven(&mut e), None);
+    e.advance(2e-3).unwrap();
+    // REASON TIMER; scratch4 0 (boot2 path); scratch0 cleared by the RUN
+    // pulse into BOOTSEL.
+    assert_eq!(driven(&mut e), Some(GP7_DRIVEN | GP4_TIMER | GP3_BOOT2 | 2));
+    e.advance(5e-3).unwrap();
+    assert_eq!(driven(&mut e), Some(GP7_DRIVEN | GP4_TIMER | GP3_BOOT2 | 2));
+}

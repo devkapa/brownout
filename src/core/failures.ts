@@ -427,20 +427,6 @@ export function bootloaderNotRunWarning(componentId: string, kind: string, since
 }
 
 /**
- * PICOWDG (release blocker 74 interim): the host reset a Raspberry Pi Pico, whose RP2040 reset the core does not model
- * yet; the board runs on. Latched once per board at the first such call (`since`). Not classic's.
- */
-export function picoResetUnsupportedWarning(componentId: string, since: number): SimWarning {
-  return {
-    componentId,
-    code: "pico_reset_unsupported",
-    since,
-    message: `${componentId} was not reset: the Raspberry Pi Pico's reset is not modelled yet, so its program kept running.`,
-    detail: "Reload the circuit to start the program again.",
-  };
-}
-
-/**
  * The facade's warnings and their announce queue, with classic's semantics
  * (`_latchWarning`, `_pruneUnannouncedWarnings`, `takeNewWarnings`,
  * `_evaluateStaticWarnings`; SE:5719-5726, 2488, 5809): a warning is queued

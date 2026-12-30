@@ -96,14 +96,25 @@ describe("PICO2C-F: a Pico watchdog reset restarts the program", () => {
     expect(led(core)).toBeCloseTo(LIT_V, 2);
   }, 120_000);
 
-  it("resetArduino on a Pico latches pico_reset_unsupported once and keeps running", () => {
-    const core = load(LIT);
-    core.advance(0.01);
-    expect(() => core.resetArduino("U1")).not.toThrow();
-    expect(() => core.resetArduino("U1")).not.toThrow();
-    const warned = Object.values(core.getWarnings()).filter((w) => w.code === "pico_reset_unsupported");
-    expect(warned.map((w) => [w.componentId, w.since])).toEqual([["U1", 0.01]]);
-    core.advance(0.02);
-    expect(core.lastConverged).toBe(true);
-  }, 120_000);
+  // PICO2C-G (R-E): the host's reset is a RUN pulse (DS 2.12.5 p.164: the whole chip resets, pins released), its
+  // upload the boot ROM's watchdog reboot (pico-bootrom-rp2040 virtual_disk.c safe_reboot). The script was typed into
+  // the REPL, so the rebooted firmware does not run it again: GP25 stays dark, as on the chip.
+  for (const cause of [undefined, "button", "upload"] as const) {
+    it(`resetArduino(${cause ?? "no cause"}) on a Pico restarts it: GP25 let go, no warning, the run goes on`, () => {
+      const core = load(LIT);
+      let t = 0;
+      while (led(core) < LIT_V - 0.05 && t < 2) {
+        t = Math.round((t + 0.01) * 100) / 100;
+        core.advance(t);
+      }
+      expect(led(core)).toBeCloseTo(LIT_V, 2);
+      core.resetArduino("U1", cause);
+      core.advance(t + 0.001);
+      expect(led(core)).toBeLessThan(0.1);
+      expect(Object.values(core.getWarnings())).toEqual([]);
+      core.advance(t + 0.5);
+      expect(core.lastConverged).toBe(true);
+      expect(led(core)).toBeLessThan(0.1);
+    }, 120_000);
+  }
 });

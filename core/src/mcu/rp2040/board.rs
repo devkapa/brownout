@@ -459,6 +459,34 @@ impl PicoBoard {
         })
     }
 
+    /// PICO2C-G: the host's reset at the board's clock: a RUN pulse, or with
+    /// `upload` the boot ROM's reboot after a UF2 write (`restart.rs`). A
+    /// halted board runs again; what the instruction a stop cut short would
+    /// have done is gone with the core's state.
+    pub fn host_reset(&mut self, upload: bool) {
+        self.halted = None;
+        self.m.stop = None;
+        self.m.tick_resume = None;
+        self.resume_untrapped = false;
+        if upload {
+            self.m.upload_reset();
+        } else {
+            self.m.run_reset();
+        }
+        // Core 1's power-on asks the loop to interleave: advance does.
+        if matches!(self.m.stop, Some(MachineStop::Core1Wake)) {
+            self.m.stop = None;
+        }
+        self.collect_edges();
+    }
+
+    /// PICO2C-G: drops the CDC bytes seen after `limit_nanos` (a reset
+    /// took back the run-ahead that wrote them).
+    pub fn drop_serial_after(&mut self, limit_nanos: f64) {
+        let n = self.serial.partition_point(|&(t, _)| t <= limit_nanos);
+        self.serial.truncate(n);
+    }
+
     /// The machine's cycle count at its clock (8 ns per cycle).
     pub fn cycle(&self) -> u64 {
         (self.m.clock.nanos / CYCLE_NANOS) as u64

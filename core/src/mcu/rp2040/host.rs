@@ -136,6 +136,41 @@ impl PicoHost {
         true
     }
 
+    /// PICO2C-G: the host resets the board at `now` (R-E): a RUN pulse, or
+    /// with `upload` the boot ROM's reboot after a UF2 write. The board is
+    /// first brought back to `now` from its run-ahead when a checkpoint
+    /// allows (the run-ahead made no stop before `now`, so the replay is the
+    /// run it made); what it ran past `now` (edges, CDC bytes) is dropped
+    /// either way, and its clock goes on from the reset at `now`.
+    ///
+    /// GAP (no checkpoint, no interrupt input watched): the board stands
+    /// where its run-ahead got to, at most HORIZON past `now`; the reset
+    /// clears every register there, but SRAM (and flash, the USB DPRAM)
+    /// keeps what the program wrote in that span, where the chip keeps what
+    /// it held at `now`.
+    pub fn reset(&mut self, now: f64, upload: bool) {
+        let end = self.nanos_at(now);
+        if self.board.nanos() > end {
+            if let Some(check) = self.checkpoint.as_ref() {
+                self.board.restore(check);
+                let _ = self.board.run(end);
+            }
+        }
+        self.board.take_edges();
+        self.board.drop_serial_after(end);
+        self.queued.retain(|e| e.0 <= now);
+        self.ahead = 0;
+        self.checkpoint = None;
+        self.board.host_reset(upload);
+        self.origin_nanos = self.board.nanos();
+        self.origin_time = now;
+        for e in self.board.take_edges() {
+            self.queued.push((now, e.pin, e.state));
+        }
+        // Run on from `now`, the levels there given first.
+        self.pending = Some((now, Due::Read));
+    }
+
     /// W7-R7e: the USB CDC bytes the firmware wrote by `now` (the board
     /// call's serial drain), each given once: only bytes the board has
     /// already run past, and none a rewind's replay remade.
