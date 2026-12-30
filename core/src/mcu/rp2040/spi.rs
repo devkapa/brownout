@@ -146,7 +146,7 @@ impl Rp2040 {
         }
     }
 
-    fn spi_check_interrupts(&mut self, i: usize) {
+    pub(crate) fn spi_check_interrupts(&mut self, i: usize) {
         let s = self.periph.spi[i].int_status() != 0;
         self.set_interrupt(IRQ_SPI0 + i as u32, s);
     }

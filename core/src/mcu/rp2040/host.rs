@@ -35,18 +35,11 @@ use super::sio::{PIN_HIGH, PIN_LOW};
 /// time), as the AVR host's HORIZON_CYCLES.
 pub const HORIZON: f64 = 1e-3;
 
-/// PICOWDG (release blocker 74): the reason a Pico's run fails with when its
-/// watchdog resets it, the way the core's other mid-run declines go
-/// (src/core/errors.ts `PICO_WATCHDOG_RESET`).
-pub const WATCHDOG_RESET_REASON: &str = "pico-watchdog-reset";
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Due {
     Read,
     Adc(u32),
     Horizon,
-    /// PICOWDG: the board halted on a watchdog reset at this time.
-    WatchdogReset,
 }
 
 #[derive(Clone)]
@@ -209,8 +202,6 @@ impl PicoHost {
         let mut changed = self.show_due(now);
         loop {
             match self.pending {
-                // PICOWDG: the board stays halted at a watchdog reset.
-                Some((_, Due::WatchdogReset)) => break,
                 Some((at, due)) if at <= now => {
                     self.pending = None;
                     // An interrupt input changed at any stop is given
@@ -241,9 +232,6 @@ impl PicoHost {
                 Stop::InputRead { .. } => Some((at, Due::Read)),
                 Stop::AdcSample { channel } => Some((at, Due::Adc(channel))),
                 Stop::Deadline | Stop::Edge => Some((at, Due::Horizon)),
-                // PICOWDG: kept due at the reset's own instant
-                // (`watchdog_reset`).
-                Stop::Halt(super::Stop::WatchdogReset { at_ns }) => Some((self.time_of(at_ns as f64), Due::WatchdogReset)),
                 // A halted board runs no more; what it drove stays.
                 Stop::Halt(_) => None,
             };
@@ -253,17 +241,6 @@ impl PicoHost {
             }
         }
         changed
-    }
-
-    /// PICOWDG: the message the run fails with once `now` reaches the
-    /// instant of the watchdog reset (`WATCHDOG_RESET_REASON` first).
-    pub fn watchdog_reset(&self, now: f64) -> Option<String> {
-        match self.pending {
-            Some((at, Due::WatchdogReset)) if at <= now => Some(format!(
-                "{WATCHDOG_RESET_REASON}: the Pico's watchdog reset it at {at} s; the RP2040 model has no reset (release blocker 74)"
-            )),
-            _ => None,
-        }
     }
 
     fn show_due(&mut self, now: f64) -> bool {
@@ -290,7 +267,6 @@ impl crate::snapshot::HeapBytes for Due {
             Due::Read => 0,
             Due::Adc(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
             Due::Horizon => 0,
-            Due::WatchdogReset => 0,
         }
     }
 }

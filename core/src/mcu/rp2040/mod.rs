@@ -41,6 +41,7 @@ pub mod periph;
 pub mod pio;
 pub mod ppb;
 pub mod pwm;
+pub mod restart;
 pub mod rtc;
 pub mod sio;
 pub mod snap;
@@ -138,17 +139,12 @@ pub enum Stop {
     /// the board leaves the single-core loop for the two-core interleave
     /// (`dualcore.rs`). The step completed.
     Core1Wake,
-    /// PICOWDG (release blocker 74): the watchdog reset the chip, by CTRL
-    /// TRIGGER or by its counter reaching zero (datasheet 4.7), with WDSEL
-    /// selecting something. The port has no reset, so the program is reported
-    /// unsupported instead of running on. `at_ns` is the clock then.
-    WatchdogReset { at_ns: u64 },
 }
 
 impl Stop {
     /// Whether the step that hit this stop completed as the reference's did.
     pub fn step_completed(&self) -> bool {
-        matches!(self, Stop::Break { .. } | Stop::Idle | Stop::AdcSample | Stop::Core1Wake | Stop::WatchdogReset { .. })
+        matches!(self, Stop::Break { .. } | Stop::Idle | Stop::AdcSample | Stop::Core1Wake)
     }
 }
 
@@ -549,7 +545,11 @@ impl Rp2040 {
             }
             self.clock.alarms.remove(0);
             self.clock.nanos = at;
-            self.fire_alarm(id);
+            if self.fire_alarm(id) {
+                // PICO2C-F: a watchdog reset restarted the cores at this
+                // instant; they run on from it, so the tick ends here.
+                return;
+            }
         }
         self.clock.nanos = target;
     }
@@ -569,14 +569,23 @@ impl Rp2040 {
         self.clock_tick_to(target);
     }
 
-    fn fire_alarm(&mut self, id: clock::AlarmId) {
+    /// Fires alarm `id`; true when it reset the chip (the watchdog's).
+    fn fire_alarm(&mut self, id: clock::AlarmId) -> bool {
         // R7: only an instruction's read is the host's turn. An alarm's bus
         // read (a DMA transfer) reads the levels the circuit last set; a
         // trap there would cut no instruction short and report a read no
         // instruction made.
         let trap = std::mem::replace(&mut self.input_trap, false);
-        self.fire_alarm_untrapped(id);
+        let reset = match id {
+            clock::AlarmId::Watchdog => self.watchdog_alarm_fired(),
+            clock::AlarmId::WatchdogForce => self.watchdog_system_reset(),
+            _ => {
+                self.fire_alarm_untrapped(id);
+                false
+            }
+        };
         self.input_trap = trap;
+        reset
     }
 
     fn fire_alarm_untrapped(&mut self, id: clock::AlarmId) {
@@ -584,7 +593,7 @@ impl Rp2040 {
             clock::AlarmId::Systick => self.with_core(0, |m| m.systick_alarm_fired()),
             clock::AlarmId::Systick1 => self.with_core(1, |m| m.systick_alarm_fired()),
             clock::AlarmId::Timer(i) => self.timer_alarm_fired(i as usize),
-            clock::AlarmId::Watchdog => self.watchdog_alarm_fired(),
+            clock::AlarmId::Watchdog | clock::AlarmId::WatchdogForce => unreachable!("fire_alarm handles the watchdog's alarms"),
             clock::AlarmId::UsbRead(i) => self.usb_read_alarm_fired(i as usize),
             clock::AlarmId::UsbWrite(i) => self.usb_write_alarm_fired(i as usize),
             clock::AlarmId::UsbReset => self.usb_reset_alarm_fired(),
@@ -612,7 +621,6 @@ impl crate::snapshot::HeapBytes for Stop {
             Stop::Break { code } => crate::snapshot::HeapBytes::heap_bytes(code, w),
             Stop::Idle => 0,
             Stop::Core1Wake => 0,
-            Stop::WatchdogReset { at_ns } => crate::snapshot::HeapBytes::heap_bytes(at_ns, w),
         }
     }
 }

@@ -1356,12 +1356,6 @@ fn pico_evaluate(state: &mut PicoState, ic: &IcRecord, drivers: &[DriverId], dev
         _ => None,
     };
     state.host.service(now, powered, level, adc);
-    // CORE1R (ruling 61 (e)): a program that launched core 1 fails the run at
-    // the launch's instant, as the core's other mid-run decline does, never
-    // running on one core. PICOWDG: a watchdog reset the same way.
-    if let Some(message) = state.host.watchdog_reset(now) {
-        crate::rails::raise_cycle_failure(message);
-    }
     let over = v_supply > PICO_SUPPLY_ABS_MAX;
     if over || state.over {
         out.push(DriverRequest::SupplyOvervoltage { device, value: v_supply, limit: PICO_SUPPLY_ABS_MAX });

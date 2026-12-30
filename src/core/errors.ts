@@ -139,14 +139,6 @@ export class CoreLoadError extends Error {
  */
 export const BENCH_PSU_BACK_DRIVEN = "bench-psu-back-driven";
 
-/**
- * PICOWDG (release blocker 74): the reason a Raspberry Pi Pico gives when its
- * watchdog resets it (CTRL.TRIGGER or the counter reaching zero, RP2040
- * datasheet 4.7). The core's RP2040 has no reset yet, so the reset is
- * reported, never run past. Rust's message
- * starts with it (`mcu::rp2040::host::WATCHDOG_RESET_REASON`).
- */
-export const PICO_WATCHDOG_RESET = "pico-watchdog-reset";
 
 
 /**

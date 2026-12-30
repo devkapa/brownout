@@ -1,19 +1,20 @@
 /**
- * PICOWDG (release blocker 74, interim): the core has no RP2040 reset, so a
- * watchdog reset is reported through the mid-run decline path, never run past.
+ * PICO2C-F (blocker 74): a Pico watchdog reset restarts the program (PICOWDG's
+ * interim `mid-run:pico-watchdog-reset` decline is gone).
  *
- * References: RP2040 datasheet (build of 17 December 2026) 4.7 p.520-524 (CTRL.TRIGGER and the
- * counter reaching zero reset what WDSEL selects); MicroPython's `machine.reset`
- * (pico-sdk `watchdog_reboot`) and `machine.WDT(timeout=ms)` (pico-sdk
- * `watchdog_enable`), run on the recorded firmware fixture. WDT's timeout is in
- * milliseconds, so a 500 ms one that is not fed expires 0.5 s after it starts.
+ * References: RP2040 datasheet (build of 17 December 2026) 4.7 p.520-524
+ * (CTRL.TRIGGER and the counter reaching zero reset what WDSEL selects), 2.13.4
+ * p.166 (each PSM block selected and every one after it), 2.14.1 p.169 (a reset
+ * RESETS block holds every peripheral, so IO and pads reset and GP25 is let
+ * go); MicroPython's `machine.reset` (pico-sdk `watchdog_reboot`, which
+ * selects every PSM block but the oscillators) and `machine.WDT(timeout=ms)`
+ * (pico-sdk `watchdog_enable`), run on the recorded firmware fixture. WDT's
+ * timeout is in milliseconds, so a 500 ms longer one expires 0.5 s later.
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import { CoreEngine } from "../../src/core/engine.js";
-import { coreAdvanceFailureReason, CoreUnsupportedError } from "../../src/core.js";
-import { coreFailureReasons } from "../../src/core/select.js";
 import { initCore } from "../../src/core/wasm.js";
 import { setMcuFirmware } from "../../src/sim/engine/mcu.js";
 import type { SimCircuit } from "../../src/sim/engine/sim-engine.js";
@@ -21,6 +22,8 @@ import type { SimCircuit } from "../../src/sim/engine/sim-engine.js";
 type Part = SimCircuit["components"][number];
 const PINS = ["3v3", "gnd", ...Array.from({ length: 23 }, (_, i) => `gp${i}`), "gp25", "gp26", "gp27", "gp28"];
 const LIT = "import time\nfrom machine import Pin, WDT, reset\nPin(25, Pin.OUT).value(1)\n";
+/** GP25 driving 1 kOhm to ground through the pin's ~50 Ohm (the PICOWDG fed-watchdog figure). */
+const LIT_V = (3.3 * 1000) / 1050;
 
 function board(script: string): SimCircuit {
   return {
@@ -43,13 +46,23 @@ function load(script: string): CoreEngine {
   return core;
 }
 
-const REASON = "mid-run:pico-watchdog-reset";
+function led(core: CoreEngine): number {
+  return core.getNetV()[core.getNetIdForPin("U1", "gp25")!];
+}
 
-/** Advances in 10 ms steps to `until` s; the step's end and the reason at the first failed advance. */
-function failsAt(core: CoreEngine, until: number): { t: number; reason: string } | null {
+/**
+ * Advances in 10 ms steps to `until` s, every advance converging; the end of
+ * the first step that finds GP25 dark after it was lit (the restart let it go),
+ * or null.
+ */
+function goesDarkAt(core: CoreEngine, until: number): number | null {
+  let lit = false;
   for (let k = 1; k * 0.01 <= until; k++) {
     core.advance(k * 0.01);
-    if (!core.lastConverged) return { t: k * 0.01, reason: coreAdvanceFailureReason(core.lastAdvanceFailure) };
+    expect(core.lastConverged).toBe(true);
+    const v = led(core);
+    if (v > LIT_V - 0.05) lit = true;
+    else if (lit && v < 0.1) return k * 0.01;
   }
   return null;
 }
@@ -59,34 +72,29 @@ beforeAll(async () => {
   setMcuFirmware("raspberry_pi_pico", new Uint8Array(readFileSync(join(__dirname, "../fixtures/firmware/pico-micropython.uf2"))));
 });
 
-describe("PICOWDG: a Pico watchdog reset is reported unsupported", () => {
-  it("fails the advance on machine.reset()", () => {
-    const failed = failsAt(load(`${LIT}reset()\n`), 2);
-    expect(failed?.reason).toBe(REASON);
+describe("PICO2C-F: a Pico watchdog reset restarts the program", () => {
+  it("machine.reset() restarts the chip: GP25 is let go and the run goes on", () => {
+    // Lit for 300 ms first, so the 10 ms steps see it lit.
+    const core = load(`${LIT}time.sleep_ms(300)\nreset()\n`);
+    expect(goesDarkAt(core, 2)).not.toBeNull();
+    core.advance(2.5);
+    expect(core.lastConverged).toBe(true);
   }, 120_000);
 
-  it("fails the advance when an unfed WDT expires, its timeout after it starts", () => {
-    const short = failsAt(load(`${LIT}WDT(timeout=200)\n`), 3);
-    const long = failsAt(load(`${LIT}WDT(timeout=700)\n`), 3);
+  it("an unfed WDT restarts the chip its timeout after it starts", () => {
+    const short = goesDarkAt(load(`${LIT}WDT(timeout=200)\n`), 3);
+    const long = goesDarkAt(load(`${LIT}WDT(timeout=700)\n`), 3);
     expect(short).not.toBeNull();
     expect(long).not.toBeNull();
     // The script starts at the same instant in both runs.
-    expect(long!.t - short!.t).toBeCloseTo(0.5, 2);
-    expect([short!.reason, long!.reason]).toEqual([REASON, REASON]);
+    expect(long! - short!).toBeCloseTo(0.5, 2);
   }, 240_000);
 
-  it("runs on while the program feeds its watchdog", () => {
+  it("runs on, lit, while the program feeds its watchdog", () => {
     const core = load(`${LIT}w = WDT(timeout=200)\nwhile True:\n    w.feed()\n    time.sleep_ms(20)\n`);
-    expect(failsAt(core, 1.5)).toBeNull();
-    expect(core.lastConverged).toBe(true);
-    expect(core.getNetV()[core.getNetIdForPin("U1", "gp25")!]).toBeCloseTo((3.3 * 1000) / 1050, 2);
+    expect(goesDarkAt(core, 1.5)).toBeNull();
+    expect(led(core)).toBeCloseTo(LIT_V, 2);
   }, 120_000);
-
-  it("a failed advance reads mid-run:pico-watchdog-reset, whole", () => {
-    const message = "pico-watchdog-reset: the Pico's watchdog reset it at 0.5 s";
-    expect(coreAdvanceFailureReason({ code: -4, message })).toBe(REASON);
-    expect(coreFailureReasons(new CoreUnsupportedError(["pico-watchdog-reset"]))).toEqual(["pico-watchdog-reset"]);
-  });
 
   it("resetArduino on a Pico latches pico_reset_unsupported once and keeps running", () => {
     const core = load(LIT);

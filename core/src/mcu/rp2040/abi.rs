@@ -213,7 +213,6 @@ pub unsafe extern "C" fn rp_stop_kind(m: *mut Rp2040) -> u32 {
         Some(Stop::AdcSample) => 8,
         // PICO2C: internal to a board; a bare machine has no core 1.
         Some(Stop::Core1Wake) => 0,
-        Some(Stop::WatchdogReset { .. }) => 10,
     }
 }
 

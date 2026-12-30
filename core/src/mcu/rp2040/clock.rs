@@ -15,6 +15,9 @@ pub enum AlarmId {
     Systick1,
     Timer(u8),
     Watchdog,
+    /// PICO2C-F: CTRL.TRIGGER's reset, due at the instant of the write's
+    /// instruction (the reset cannot run inside an instruction).
+    WatchdogForce,
     UsbRead(u8),
     UsbWrite(u8),
     UsbReset,
@@ -271,6 +274,7 @@ impl crate::snapshot::HeapBytes for AlarmId {
             AlarmId::Systick1 => 0,
             AlarmId::Timer(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
             AlarmId::Watchdog => 0,
+            AlarmId::WatchdogForce => 0,
             AlarmId::UsbRead(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
             AlarmId::UsbWrite(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
             AlarmId::UsbReset => 0,

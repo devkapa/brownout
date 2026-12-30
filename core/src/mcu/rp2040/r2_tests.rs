@@ -693,16 +693,21 @@ fn watchdog_load_while_running_restarts_the_count() {
 }
 
 #[test]
-fn reference_quirk_watchdog_has_no_reset_effect_and_no_tick_count() {
+fn reference_quirk_watchdog_no_tick_count_and_it_runs_on_through_its_reset() {
     // Datasheet: a trigger resets the chip (the PSM blocks selected by
     // PSM_WDSEL and the peripherals by RESETS_WDSEL) and records REASON until
     // the next reset; TICK.CYCLES/COUNT run the 1 us tick. The reference
     // only calls its handler (a warning by default), never clears REASON on
-    // its own, and keeps the counter running past zero.
+    // its own, and keeps the counter running past zero. PICO2C-F departs
+    // from it: the reset happens (watchdog_tests.rs), and the tick that
+    // fired it ends at that instant. The watchdog itself is reset by
+    // rst_n_run only (4.7.1 p.520), so it runs on.
     let mut m = Rp2040::new();
     wr(&mut m, PSM + 8, 0x1ffff);
     wr(&mut m, WATCHDOG + 4, 10);
     wr(&mut m, WATCHDOG, 1 << 30);
+    us(&mut m, 100.0);
+    assert_eq!(m.clock.nanos, 5000.0, "the tick ends at the reset, 10 decrements at 2 MHz");
     us(&mut m, 100.0);
     assert_eq!(m.periph.watchdog.triggers, 1);
     assert_eq!(rd(&mut m, PSM + 8), 0x1ffff, "PSM WDSEL untouched");

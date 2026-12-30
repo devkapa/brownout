@@ -101,7 +101,7 @@ impl Uart {
 }
 
 impl Rp2040 {
-    fn uart_check_interrupts(&mut self, i: usize) {
+    pub(crate) fn uart_check_interrupts(&mut self, i: usize) {
         let u = &mut self.periph.uart[i];
         u.int_status |= UARTTXINTR;
         let level = u.int_status & u.int_mask != 0;
