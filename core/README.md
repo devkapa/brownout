@@ -4289,6 +4289,24 @@ records").
      while HIGH, TRIG only while LOW, `pec3.mjs:1060-1065`) would avoid the
      echoes, but a `ThresholdFn` cannot see evaluator state, and it would
      break the invariant above.
+     A node that turns faster than about 1e6 V/s (an RC of a few us) has no
+     echo: its way back is within the 1e-15 s, and its published voltage
+     stays 1e-9 V past until its partition's next solve. With TRIG, THR and
+     RST on one partition that solve comes before the chip reads them
+     again. With one of them elsewhere (TRIG on its own RC from OUT, THR on
+     the timing capacitor), the other's crossing would read the pin where
+     it was: a TRIG still "below" `vLower` holds OUT HIGH against THR, and
+     the clock stops.
+     An RST elsewhere does the same where another 555 shares the TRIG node
+     and turned it round while this one was in reset. So before a solve, a partition's event, a source's
+     edge or a rail event, such a pin published within 1.5 uV of its
+     reference is published again where its segment has it by then
+     (`ClosedFormSolver::stale_pins`); nothing is aimed again. A pin with
+     no such partner (`pair_ne555`) is not looked at. A pin whose
+     own chip's CTL moves is left to that pair's events (point 14's CTL
+     group), and a partition is looked at only from its last aim until its
+     pins are found off their references, so a board of many 555s pays
+     nothing for the ones at rest.
    - **Stepped** (W1b point 6; the promotion of point 6). A step that shows
      a crossing is bisected onto it, landing within 1e-9 V past the
      threshold, and every step re-reads its readers. Crossing times carry
