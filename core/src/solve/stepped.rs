@@ -4269,9 +4269,6 @@ struct Partition {
     /// partition its parts reach, a capacitor's far plate included.
     control_signal: bool,
     control_boundary: Vec<usize>,
-    /// The other partitions holding CTL, TRIG or THR of a 555 this one holds
-    /// one of ([`SteppedSolver::add_control_peers`]).
-    control_peers: Vec<usize>,
     /// Within a horizon clamp (`sync_partition`): a step of it left CC at
     /// its cut, and the clamp's later steps are solved in CV.
     cc_exited: bool,
@@ -4418,7 +4415,6 @@ impl Partition {
             ramp_window: Vec::new(),
             control_signal: false,
             control_boundary: Vec::new(),
-            control_peers: Vec::new(),
             cc_exited: false,
             cc_switch: false,
             pend_dense: PendDense::default(),
@@ -6916,18 +6912,6 @@ impl SteppedSolver {
         }
     }
 
-    /// The partitions of `nodes`, CTL and what one 555 compares with it, are
-    /// read together ([`Self::plan_and_schedule`]).
-    pub fn add_control_peers(&mut self, nodes: [usize; 3]) {
-        let parts = nodes.map(|n| self.node_owner.get(&n).map(|o| o.0));
-        for (p, q) in parts.iter().flat_map(|&p| parts.map(|q| (p, q))).filter_map(|(p, q)| p.zip(q)) {
-            let part = self.partitions.get_mut(&p).expect("node_owner and partitions built together");
-            if p != q && !part.control_peers.contains(&q) {
-                part.control_peers.push(q);
-            }
-        }
-    }
-
     pub fn reads_rail(&self, p: usize) -> bool {
         self.partitions.get(&p).is_some_and(|part| part.hub || part.on_rail)
     }
@@ -8207,14 +8191,7 @@ impl SteppedSolver {
         readers: &mut Vec<DeviceId>,
     ) -> Result<(), String> {
         let mut visiting = vec![p_idx];
-        self.plan_and_schedule_in(p_idx, now, catchup_drivers, drivers, live_params, voltages, currents, readers, &mut visiting)?;
-        // The 555 read here compares CTL with TRIG and THR: one left at its
-        // own last step would be compared with where another has got to since.
-        // After `p_idx`'s plan, which theirs read if it holds CTL.
-        for q in self.partitions[&p_idx].control_peers.clone() {
-            self.bring_to(q, now, catchup_drivers, drivers, live_params, voltages, currents, readers, &mut visiting)?;
-        }
-        Ok(())
+        self.plan_and_schedule_in(p_idx, now, catchup_drivers, drivers, live_params, voltages, currents, readers, &mut visiting)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -8290,51 +8267,33 @@ impl SteppedSolver {
     ) -> Result<(), String> {
         let deps = self.partitions[&p_idx].supply_deps.clone();
         for b in deps {
-            self.bring_to(b, now, catchup_drivers, drivers, live_params, voltages, currents, readers, visiting)?;
+            if visiting.contains(&b) {
+                continue;
+            }
+            let part = &self.partitions[&b];
+            if part.t >= now - 1e-15 && part.has_pend && part.pend_t > now + 1e-15 {
+                continue;
+            }
+            // Held back in this call, so already at `now` and published; its
+            // trial comes after the SoC charge (`plan_and_schedule_in`).
+            if self.deferred.contains(&b) {
+                debug_assert!(part.t >= now - 1e-15, "a held plan behind its instant");
+                continue;
+            }
+            let old_bits: Vec<u64> = part.shape.nodes.iter().map(|&n| voltages[n].to_bits()).collect();
+            self.journal(b);
+            visiting.push(b);
+            let result = (|| {
+                self.sync_partition(b, now, catchup_drivers, live_params, voltages)?;
+                Self::publish(&self.partitions[&b], self.rail, live_params, voltages, currents);
+                readers.extend(self.partitions[&b].watches.values().flatten().map(|(id, _)| *id));
+                Self::report_changed_ic_readers(&self.partitions[&b], &old_bits, voltages, &self.node_to_ic_readers, readers);
+                self.plan_and_schedule_in(b, now, catchup_drivers, drivers, live_params, voltages, currents, readers, visiting)
+            })();
+            visiting.pop();
+            result?;
         }
         Ok(())
-    }
-
-    /// Partition `b` brought to `now`, published and planned afresh, unless it
-    /// already is ([`Self::sync_supplies`]).
-    #[allow(clippy::too_many_arguments)]
-    fn bring_to(
-        &mut self,
-        b: usize,
-        now: f64,
-        catchup_drivers: &[Driver],
-        drivers: &[Driver],
-        live_params: &HashMap<usize, Vec<f64>>,
-        voltages: &mut [f64],
-        currents: &mut [f64],
-        readers: &mut Vec<DeviceId>,
-        visiting: &mut Vec<usize>,
-    ) -> Result<(), String> {
-        if visiting.contains(&b) {
-            return Ok(());
-        }
-        let part = &self.partitions[&b];
-        if part.t >= now - 1e-15 && part.has_pend && part.pend_t > now + 1e-15 {
-            return Ok(());
-        }
-        // Held back in this call, so already at `now` and published; its
-        // trial comes after the SoC charge (`plan_and_schedule_in`).
-        if self.deferred.contains(&b) {
-            debug_assert!(part.t >= now - 1e-15, "a held plan behind its instant");
-            return Ok(());
-        }
-        let old_bits: Vec<u64> = part.shape.nodes.iter().map(|&n| voltages[n].to_bits()).collect();
-        self.journal(b);
-        visiting.push(b);
-        let result = (|| {
-            self.sync_partition(b, now, catchup_drivers, live_params, voltages)?;
-            Self::publish(&self.partitions[&b], self.rail, live_params, voltages, currents);
-            readers.extend(self.partitions[&b].watches.values().flatten().map(|(id, _)| *id));
-            Self::report_changed_ic_readers(&self.partitions[&b], &old_bits, voltages, &self.node_to_ic_readers, readers);
-            self.plan_and_schedule_in(b, now, catchup_drivers, drivers, live_params, voltages, currents, readers, visiting)
-        })();
-        visiting.pop();
-        result
     }
 
     /// The Stepped partitions in `p_idx`'s `supply_deps` as trajectories over
@@ -13274,7 +13233,6 @@ impl crate::snapshot::HeapBytes for Partition {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.ramp_window, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.control_signal, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.control_boundary, w); }
-        { n += crate::snapshot::HeapBytes::heap_bytes(&self.control_peers, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.cc_exited, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.cc_switch, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.pend_dense, w); }

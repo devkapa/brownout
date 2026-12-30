@@ -395,6 +395,13 @@ fn rail_capacitor_kernel(program: &Program, device: &Device, rail: Option<RailTo
 }
 
 pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
+    build_joined(program, &mut Vec::new())
+}
+
+/// [`build`], with each pair of nodes in `tied` in one partition: comparator
+/// inputs of a wired CTL found, once every partition's kind was known, in
+/// stepped ones of their own.
+fn build_joined(program: &Program, tied: &mut Vec<(usize, usize)>) -> Result<PartitionBuild, BoError> {
     let n = program.node_count;
     let (mut fixed, mut resolved, anchor_nodes) = derive_fixed_nodes(program, n)?;
     let rail = classify_hub(program, &fixed, &resolved, &anchor_nodes)?;
@@ -532,6 +539,7 @@ pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
     // instant ([`fed_by_ramp`]).
     // Repeated, since a join can carry the signal to another 555's input.
     let control = control_pairs(program);
+    tied.iter().for_each(|&(a, b)| uf.union(a, b));
     let ramps = if control.is_empty() { Vec::new() } else { ramp_moved(program, &resolved) };
     let (partitions, local_index) = loop {
         let (partitions, local_index) = group(&mut uf, &fixed);
@@ -890,13 +898,13 @@ pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
     // (Sources point 3, R3 (b)). Membership and classification stay fixed at
     // load.
     let ramp_bound = ramp_nonlinear_readers(program, &local_index, &ramp_node, &hub, rail.filter(|t| !t.exact).map(|t| t.rail));
-    // Both inputs of a wired CTL's comparator beside a signal: stepped, so
-    // that every trial is searched for the two meeting (`stepped`'s
+    // Both inputs of a wired CTL's comparator beside a signal, or joined for
+    // being stepped (below): stepped, so that every trial is searched for the two meeting (`stepped`'s
     // `comparator_reach` and `interior_crossing`).
     let mut control_signal = vec![false; partitions.len()];
     for &(cv, pin, _) in &control {
         if let (Some((p, _)), Some((q, _))) = (local_index[cv], local_index[pin]) {
-            control_signal[p] |= p == q && fed_by_ramp(&reads[p], &ramp_node);
+            control_signal[p] |= p == q && (fed_by_ramp(&reads[p], &ramp_node) || tied.iter().any(|j| local_index[j.0].is_some_and(|(j, _)| j == p)));
         }
     }
     // R178: a Static partition stepped only for its ramp reads is stepped
@@ -970,30 +978,32 @@ pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
     // (both on the rail or neither, no ramp, pin 1 still) their difference is
     // a sum of known exponentials, whose crossing is solved exactly
     // (`closed_form::ClosedFormSolver::watch_control`). Anywhere else, and
-    // beside a stepped one, both are stepped: the reference is then the other
-    // partition's trial (`stepped::SupplyTrace`). Repeated, since one
-    // partition can hold pins of several 555s.
-    loop {
-        let mut changed = false;
-        for &(a, b, gnd) in &control {
-            let dynamic = |node: usize| local_index[node].map(|(p, _)| p).filter(|&p| kinds_by_partition[p] != PartitionKind::Static);
-            let (Some(p), Some(q)) = (dynamic(a), dynamic(b)) else { continue };
-            let pin1_still = match local_index[gnd] {
-                None => !ramp_node[gnd] && rail.is_none_or(|t| t.rail != gnd),
-                Some((g, _)) => kinds_by_partition[g] == PartitionKind::Static && !hub[g],
-            };
-            let exact = hub[p] == hub[q] && pin1_still && [p, q].iter().all(|&r| kinds_by_partition[r] == PartitionKind::ClosedForm && !reads[r].iter().any(|&n| ramp_node[n]));
-            if exact {
-                continue;
-            }
-            for r in [p, q] {
-                changed |= kinds_by_partition[r] != PartitionKind::Stepped;
-                kinds_by_partition[r] = PartitionKind::Stepped;
-            }
+    // beside a stepped one, they are stepped in one partition: a step of
+    // either would have the chip read the other at another instant, and two
+    // chips on one CTL each other's. The kinds are only known here, so the
+    // partitions are built again with the two joined, until none is left.
+    let joined = tied.len();
+    for &(a, b, gnd) in &control {
+        let dynamic = |node: usize| local_index[node].map(|(p, _)| p).filter(|&p| kinds_by_partition[p] != PartitionKind::Static);
+        let (Some(p), Some(q)) = (dynamic(a), dynamic(b)) else { continue };
+        let pin1_still = match local_index[gnd] {
+            None => !ramp_node[gnd] && rail.is_none_or(|t| t.rail != gnd),
+            Some((g, _)) => kinds_by_partition[g] == PartitionKind::Static && !hub[g],
+        };
+        let exact = hub[p] == hub[q] && pin1_still && [p, q].iter().all(|&r| kinds_by_partition[r] == PartitionKind::ClosedForm && !reads[r].iter().any(|&n| ramp_node[n]));
+        if exact {
+            continue;
         }
-        if !changed {
-            break;
+        if p != q {
+            tied.push((a, b));
         }
+        if dynamic(gnd).is_some_and(|g| g != p) {
+            tied.push((a, gnd));
+        }
+        kinds_by_partition[p] = PartitionKind::Stepped;
+    }
+    if tied.len() > joined {
+        return build_joined(program, tied);
     }
 
     // Ruling R59 (1) (B): with no rail capacitor a bench PSU in CC sets its

@@ -9,7 +9,7 @@ import { readFileSync } from "node:fs";
 import { beforeAll, describe, expect, it } from "vitest";
 import type { SimCircuit } from "../../src/sim/engine/sim-engine.js";
 import { CoreEngine } from "../../src/core/engine.js";
-import { initCore } from "../../src/core/wasm.js";
+import { coreCall, initCore } from "../../src/core/wasm.js";
 
 type Component = SimCircuit["components"][number];
 const part = (id: string, kind: string, pins: string[], params: Record<string, number | string> = {}): Component => ({ id, kind, pins: pins.map((p) => ({ id: p })), params });
@@ -487,6 +487,53 @@ describe("NE555 CTL, TRIG and THR each on a capacitor of its own", () => {
         got[k].forEach((t, i) => expect(Math.abs(t - want[k][i]!)).toBeLessThan(3e-6));
       }
     }
+  });
+
+  it.each(["bench_psu", "battery_pack"] as Supply[])("two chips on one CTL capacitor switch where they do on an ideal supply, on a %s", (supply) => {
+    // Both chips' THR pass CTL within microseconds of each other at 7.57 ms, where each chip used to add a false pulse under a us long.
+    const square = (id: string, frequency: number, offset: number, amplitude: number) => part(id, "signal_gen", ["pos", "neg"], { waveform: "square", frequency, offset, amplitude, phaseDeg: 0, rSource: 0, duty: 0.3 });
+    const board = (v: Supply): SimCircuit => ({
+      components: [part("v", v, ["pos", "neg"], v === "bench_psu" ? { voltage: 5, iLimit: 1 } : { voltage: 5 }), part("d5", "voltage_source", ["pos", "neg"], { voltage: 3 }), R("r5", 5000), C("c5", 1e-6), square("g", 400, 1.6, 1.4), square("h", 300, 2.5, 2),
+        ...["", "1"].flatMap((n, i) => [part(`t${n}`, "ne555", P8), R(`a${i}`, 1000 + 37 * i), C(`p${i}`, 100e-9), R(`b${i}`, 10_000 + 113 * i), C(`q${i}`, 20e-9)])],
+      wires: [w("d5", "neg", "v", "neg"), w("g", "neg", "v", "neg"), w("h", "neg", "v", "neg"), w("d5", "pos", "r5", "a"), w("r5", "b", "t", "5"), w("c5", "a", "t", "5"), w("c5", "b", "v", "neg"), w("t1", "5", "t", "5"),
+        ...["", "1"].flatMap((n, i) => [w(`t${n}`, "8", "v", "pos"), w(`t${n}`, "4", "v", "pos"), w(`t${n}`, "1", "v", "neg"), w(`a${i}`, "a", "g", "pos"), w(`a${i}`, "b", `t${n}`, "2"), w(`p${i}`, "a", `t${n}`, "2"), w(`p${i}`, "b", "v", "neg"),
+          w(`b${i}`, "a", "h", "pos"), w(`b${i}`, "b", `t${n}`, "6"), w(`q${i}`, "a", `t${n}`, "6"), w(`q${i}`, "b", "v", "neg")])],
+    });
+    const T = 0.01;
+    const edges = (v: Supply, frame: number) => {
+      const e = new CoreEngine();
+      e.load(board(v));
+      e.enableTrace(true);
+      for (let k = 1; k <= Math.round(T / frame); k++) e.advance(k * frame);
+      const trace = e.readTrace().filter((x) => x.t > 0);
+      return ["t", "t1"].flatMap((key) => trace.filter((x) => x.key === key).map((x) => x.t));
+    };
+    const want = edges("voltage_source", T);
+    expect(want).toHaveLength(8);
+    for (const frame of [T, 1e-5]) {
+      const got = edges(supply, frame);
+      expect(got, `${frame} s frames`).toHaveLength(8);
+      got.forEach((t, i) => expect(Math.abs(t - want[i]!)).toBeLessThan(5e-6));
+    }
+  });
+
+  it.each(["bench_psu", "battery_pack"] as Supply[])("chips sharing one CTL capacitor settle in a few steps on a %s", (supply) => {
+    // Four chips, every source steady. Each took the others through a step of its own at every step: 9.8 s for this 1.5 ms.
+    const chips = [0, 1, 2, 3];
+    const c: SimCircuit = {
+      components: [part("v", supply, ["pos", "neg"], supply === "bench_psu" ? { voltage: 5, iLimit: 1 } : { voltage: 5 }), ...([["d5", 3], ["d2", 2.5], ["d6", 2]] as const).map(([id, voltage]) => part(id, "voltage_source", ["pos", "neg"], { voltage })), R("r5", 5000), C("c5", 1e-6),
+        ...chips.flatMap((i) => [part(`t${i}`, "ne555", P8), R(`a${i}`, 1000 + 37 * i), C(`p${i}`, 100e-9), R(`b${i}`, 10_000 + 113 * i), C(`q${i}`, 20e-9)])],
+      wires: [w("d5", "neg", "v", "neg"), w("d2", "neg", "v", "neg"), w("d6", "neg", "v", "neg"), w("d5", "pos", "r5", "a"), w("r5", "b", "t0", "5"), w("c5", "a", "t0", "5"), w("c5", "b", "v", "neg"),
+        ...chips.flatMap((i) => [w(`t${i}`, "8", "v", "pos"), w(`t${i}`, "4", "v", "pos"), w(`t${i}`, "1", "v", "neg"), w(`t${i}`, "5", "t0", "5"), w(`a${i}`, "a", "d2", "pos"), w(`a${i}`, "b", `t${i}`, "2"), w(`p${i}`, "a", `t${i}`, "2"), w(`p${i}`, "b", "v", "neg"),
+          w(`b${i}`, "a", "d6", "pos"), w(`b${i}`, "b", `t${i}`, "6"), w(`q${i}`, "a", `t${i}`, "6"), w(`q${i}`, "b", "v", "neg")])],
+    };
+    const e = new CoreEngine();
+    e.load(c);
+    const steps = () => coreCall((x) => x.bo_engine_stat((e as unknown as { _handle: number })._handle, 10));
+    const before = steps();
+    e.advance(1.5e-3);
+    expect(steps() - before).toBeLessThan(5000);
+    expect(steps() - before).toBeGreaterThan(10);
   });
 });
 

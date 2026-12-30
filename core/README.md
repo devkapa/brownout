@@ -4600,11 +4600,12 @@ test/core/sine-read-by-chips.test.ts holds the core to the table.
       datum (riding on a divider) is a branch of its partition instead, which
       the ordinary stepper takes with no such search: in long frames an edge
       there can come late or be missed.
-    - **Three partitions.** On a supply that is itself solved CTL, TRIG and
-      THR can each sit in a stepped partition of its own. A step of one has
-      the chip read all three, so the others are brought to that instant with
-      it (`control_peers`): compared with where CTL had got to since, a TRIG
-      left at its last step set the output for a few tenths of a us.
+    - **One partition.** CTL and a TRIG or THR that would each be stepped in a
+      partition of its own (one on the rail and one not, a diode in the timing
+      path) are joined into one (`build_joined`) and searched like the ones
+      beside a signal. Apart, a step of CTL had the chip compare it with TRIG
+      as TRIG stood at its last step, which set the output for a few tenths of
+      a us, and chips sharing a CTL took each other through millions of steps.
     - **Pin 1 off ground.** A pin 1 behind a resistor moves by up to a
       microvolt or so when OUT switches, so a swept comparator lands 1 uV past
       there too. A load OUT sinks through that resistor moves it by
