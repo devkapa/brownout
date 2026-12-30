@@ -2112,6 +2112,22 @@ fn pico_run_pullup(ic: &IcRecord) -> Option<usize> {
 #[cfg(all(feature = "avr", feature = "rp2040"))]
 const PICO_RUN_PULLUP_OHMS: f64 = 65e3;
 
+/// PICO2C-J: RUN's pull-up driver, out of `register`'s body. Inline there
+/// (c8926f60) it grew the frame of the call that creates the first
+/// `HashMap`, and on wasm32-unknown-unknown std seeds every `RandomState`
+/// from that stack address (no entropy source): every map's hashing moved,
+/// so node_owner's probe lengths and walk order did, and adc-pot's counted
+/// work rose 0.6 % with identical results and call counts.
+#[cfg(all(feature = "avr", feature = "rp2040"))]
+#[inline(never)]
+fn add_pico_run_pullup<S: PartitionSolver, E: DeviceEvaluator>(kernel: &mut Kernel<S, E>, record: &IcRecord, node: usize, device_index: usize) -> DriverId {
+    let partition = kernel.solver().partition_of_node(node).or_else(|| kernel.solver().partition_of_node(record.vcc.node));
+    let mut driver = Driver::new_ic_output(node, record.vcc.node, record.gnd.node, device_index, false);
+    driver.stage = DriverStage::Pullup;
+    driver.conductance = 1.0 / PICO_RUN_PULLUP_OHMS;
+    kernel.add_driver(driver, partition)
+}
+
 /// RESETAREF: AREF's reference input resistance, RREF 50 kohm typical
 /// (Atmel-42735B Table 32-11 p.374; the 7810D-AVR-01/15 datasheet's Table
 /// 28-8 gives 22.4 / 32 / 41.6 kohm). The ADC's reference ladder from AREF
@@ -2936,11 +2952,7 @@ pub fn register<S: PartitionSolver, E: DeviceEvaluator>(kernel: &mut Kernel<S, E
         // pads' pulls: `pico_evaluate` finds it at twice the logic pins.
         #[cfg(all(feature = "avr", feature = "rp2040"))]
         if let Some(node) = pico_run_pullup(&record) {
-            let partition = kernel.solver().partition_of_node(node).or_else(|| kernel.solver().partition_of_node(record.vcc.node));
-            let mut driver = Driver::new_ic_output(node, record.vcc.node, record.gnd.node, device_index, false);
-            driver.stage = DriverStage::Pullup;
-            driver.conductance = 1.0 / PICO_RUN_PULLUP_OHMS;
-            output_drivers.push(kernel.add_driver(driver, partition));
+            output_drivers.push(add_pico_run_pullup(kernel, &record, node, device_index));
         }
 
         let slot_count = kinds::shape(record.kind).map_or(0, |s| (s.digital_slots)(record.logic.len() + 2));
