@@ -1,0 +1,146 @@
+//! PICO2C-G (blocker 74): AIRCR.SYSRESETREQ resets the issuing core only.
+//!
+//! References (none is classic, which has no RP2040 reset): RP2040
+//! Datasheet (build 17/12/2026), "p." the printed page:
+//! - 2.4.2.9 p.71: "The NVIC only resets the Cortex-M0+ processor core (not
+//!   the Debug or PMU)"; each core has its own NVIC (2.3.2 p.64), so a
+//!   request resets the core that wrote it (review R-B);
+//! - Table 108 p.89 (M0PLUS AIRCR, offset 0xed0c): bit 2 SYSRESETREQ; "write
+//!   0x05FA to VECTKEY, otherwise the write is ignored";
+//! - 2.8.1.1 p.131 and pico-bootrom-rp2040 `bootrom/bootrom_rt0.S`: a
+//!   restarted core 0 takes the watchdog-boot vector (scratch4-7); 2.8.2
+//!   p.132 and `wait_for_vector`: a restarted core 1 runs its ROM, which
+//!   pushes a 0 to core 0 and waits for a launch.
+//!
+//! The image is `reset_tests.s` (assembly and build commands there).
+//! Everything here compiles on the base commit, for the fail-first run.
+
+use super::board::{PicoBoard, Stop as BoardStop};
+use super::*;
+
+const RAM: u32 = 0x2000_0000;
+const CODE: u32 = 0x2000_1000;
+const STACK: u32 = 0x2000_8000;
+const VARS: u32 = 0x2000_3000;
+const BOOTS: u32 = VARS;
+const C1_COUNT: u32 = VARS + 4;
+const C1_WROTE: u32 = VARS + 8;
+const IDLE: u32 = VARS + 0xc;
+const MODE: u32 = VARS + 0x10;
+const AIRCR_VALUE: u32 = VARS + 0x14;
+const SYSRESETREQ: u32 = 0x05fa_0004;
+const TIMER_INTE: u32 = 0x4005_4038;
+const SIO_FIFO_ST: u32 = 0xd000_0050;
+const SIO_FIFO_RD: u32 = 0xd000_0058;
+const MAGIC: u32 = 0xb007_c0d3;
+
+const IMAGE: &[u32] = &[
+    0x68384f2f, 0x60383001, 0x492f4d2e, 0x4b2f61e9, 0x405a424a, 0x492e622a, 0x62ab6269, 0xd10f2801,
+    0x2e00693e, 0x4c2bd009, 0x08496d21, 0x6da1d3fc, 0xf000a51d, 0x2e02f809, 0x6979d002, 0x60014826,
+    0x300168f8, 0xe7fb60f8, 0x461d462b, 0x68282606, 0xd1052800, 0x08496d21, 0x6da1d301, 0xbf40e7fa,
+    0x08896d21, 0x6560d3fc, 0x6d21bf40, 0xd2010849, 0xe7fabf20, 0x42816da1, 0x3504d1e7, 0xd1e63e01,
+    0x693e4f0f, 0x4f0e4770, 0x2e02693e, 0x68b8d107, 0xd1042800, 0x60b82001, 0x480f6979, 0x68786001,
+    0x60783001, 0x46c0e7fb, 0x00000000, 0x00000000, 0x00000001, 0x20000000, 0x20041000, 0x20001087,
+    0x20003000, 0x40058000, 0xb007c0d3, 0x20001001, 0x20008000, 0xd0000000, 0xe000ed0c,
+];
+
+fn load(m: &mut Rp2040, mode: u32, aircr: u32) {
+    let mut o = (CODE - RAM) as usize;
+    for w in IMAGE {
+        m.sram[o..o + 4].copy_from_slice(&w.to_le_bytes());
+        o += 4;
+    }
+    m.write_u32(MODE, mode);
+    m.write_u32(AIRCR_VALUE, aircr);
+    m.cpu.vtor = RAM;
+    m.cpu.r[15] = CODE;
+    m.cpu.set_sp(STACK);
+}
+
+/// A bare machine (core 0 only) running the image in MODE 0.
+fn machine(aircr: u32) -> Rp2040 {
+    let mut m = Rp2040::new();
+    load(&mut m, 0, aircr);
+    m
+}
+
+/// A board with the boot ROM (core 1 boots it to its wait) and the image.
+fn board(mode: u32, aircr: u32) -> PicoBoard {
+    let mut m = Rp2040::new();
+    m.load_bootrom(&super::r7_tests::bootrom());
+    load(&mut m, mode, aircr);
+    PicoBoard::from_machine(m)
+}
+
+fn run_bare(m: &mut Rp2040, nanos: f64) {
+    while m.stop.is_none() && m.clock.nanos < nanos {
+        m.step();
+    }
+}
+
+fn run_to(b: &mut PicoBoard, end: f64) -> String {
+    loop {
+        match b.advance(end, false) {
+            BoardStop::Deadline => return "Deadline".into(),
+            BoardStop::Halt(h) => return format!("{h:?}"),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn sysresetreq_restarts_core0_and_resets_no_peripheral() {
+    let mut m = machine(SYSRESETREQ);
+    m.write_u32(TIMER_INTE, 0xf);
+    run_bare(&mut m, 1e5);
+    assert_eq!(format!("{:?}", m.stop), "None");
+    assert_eq!(m.read_u32(BOOTS), 2, "core 0 restarted once (boot 2 does not request)");
+    assert!(m.read_u32(IDLE) > 100);
+    assert_eq!(m.read_u32(TIMER_INTE), 0xf, "the TIMER is not reset (2.4.2.9 p.71)");
+    let wd = &m.periph.watchdog;
+    assert_eq!(wd.reason, 0, "no watchdog REASON (Table 569 p.523)");
+    assert_eq!(wd.scratch[4], MAGIC, "boot 2 wrote the vector again after the ROM zeroed it");
+    assert_eq!(m.cpu.sp_main() & !7, STACK & !7);
+}
+
+#[test]
+fn an_aircr_write_without_the_key_or_the_bit_is_ignored() {
+    // Table 108 p.89: a VECTKEY other than 0x05FA ignores the write.
+    for aircr in [0x0000_0004, 0x05fb_0004, 0x05fa_0000] {
+        let mut m = machine(aircr);
+        run_bare(&mut m, 1e5);
+        assert_eq!(format!("{:?}", m.stop), "None");
+        assert_eq!(m.read_u32(BOOTS), 1, "{aircr:#x}");
+        assert!(m.read_u32(IDLE) > 100);
+    }
+}
+
+#[test]
+fn core0_sysresetreq_leaves_core1_running() {
+    let mut b = board(1, SYSRESETREQ);
+    assert_eq!(run_to(&mut b, 0.3e6), "Deadline");
+    assert_eq!(b.m.read_u32(BOOTS), 2, "core 0 restarted");
+    let c1 = b.m.read_u32(C1_COUNT);
+    assert!(c1 > 100, "core 1 was launched: {c1}");
+    assert_eq!(run_to(&mut b, 0.4e6), "Deadline");
+    assert!(b.m.read_u32(C1_COUNT) > c1 + 1000, "core 1 runs on");
+    assert!(b.m.read_u32(IDLE) > 1000, "core 0 idles");
+    b.m.switch_to(0);
+    assert_eq!(b.m.read_u32(SIO_FIFO_ST) & 1, 0, "core 1's ROM did not run again (no handshake 0)");
+}
+
+#[test]
+fn core1_sysresetreq_reboots_core1_only() {
+    let mut b = board(2, SYSRESETREQ);
+    assert_eq!(run_to(&mut b, 0.3e6), "Deadline");
+    assert_eq!(b.m.read_u32(C1_WROTE), 1, "core 1 wrote AIRCR");
+    let c1 = b.m.read_u32(C1_COUNT);
+    let idle = b.m.read_u32(IDLE);
+    assert_eq!(run_to(&mut b, 0.4e6), "Deadline");
+    assert_eq!(b.m.read_u32(C1_COUNT), c1, "core 1 is back in its ROM's wait");
+    assert_eq!(b.m.read_u32(BOOTS), 1, "core 0 was not reset");
+    assert!(b.m.read_u32(IDLE) > idle + 1000, "core 0 runs on");
+    b.m.switch_to(0);
+    assert_eq!(b.m.read_u32(SIO_FIFO_ST) & 1, 1, "core 1's ROM pushed its 0 (wait_for_vector)");
+    assert_eq!(b.m.read_u32(SIO_FIFO_RD), 0);
+}

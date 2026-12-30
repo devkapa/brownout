@@ -18,6 +18,9 @@ pub enum AlarmId {
     /// PICO2C-F: CTRL.TRIGGER's reset, due at the instant of the write's
     /// instruction (the reset cannot run inside an instruction).
     WatchdogForce,
+    /// PICO2C-G: AIRCR.SYSRESETREQ from core k, due at the instant of the
+    /// write's instruction.
+    CoreReset(u8),
     UsbRead(u8),
     UsbWrite(u8),
     UsbReset,
@@ -275,6 +278,7 @@ impl crate::snapshot::HeapBytes for AlarmId {
             AlarmId::Timer(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
             AlarmId::Watchdog => 0,
             AlarmId::WatchdogForce => 0,
+            AlarmId::CoreReset(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
             AlarmId::UsbRead(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
             AlarmId::UsbWrite(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
             AlarmId::UsbReset => 0,

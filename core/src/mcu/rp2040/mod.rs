@@ -84,6 +84,8 @@ mod core1_tests;
 #[cfg(test)]
 mod watchdog_tests;
 #[cfg(test)]
+mod reset_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod upstream_tests;
@@ -569,7 +571,8 @@ impl Rp2040 {
         self.clock_tick_to(target);
     }
 
-    /// Fires alarm `id`; true when it reset the chip (the watchdog's).
+    /// Fires alarm `id`; true when it reset a core (the watchdog's, or
+    /// AIRCR.SYSRESETREQ's).
     fn fire_alarm(&mut self, id: clock::AlarmId) -> bool {
         // R7: only an instruction's read is the host's turn. An alarm's bus
         // read (a DMA transfer) reads the levels the circuit last set; a
@@ -579,6 +582,7 @@ impl Rp2040 {
         let reset = match id {
             clock::AlarmId::Watchdog => self.watchdog_alarm_fired(),
             clock::AlarmId::WatchdogForce => self.watchdog_system_reset(),
+            clock::AlarmId::CoreReset(k) => self.core_reset_request(k as usize),
             _ => {
                 self.fire_alarm_untrapped(id);
                 false
@@ -593,7 +597,9 @@ impl Rp2040 {
             clock::AlarmId::Systick => self.with_core(0, |m| m.systick_alarm_fired()),
             clock::AlarmId::Systick1 => self.with_core(1, |m| m.systick_alarm_fired()),
             clock::AlarmId::Timer(i) => self.timer_alarm_fired(i as usize),
-            clock::AlarmId::Watchdog | clock::AlarmId::WatchdogForce => unreachable!("fire_alarm handles the watchdog's alarms"),
+            clock::AlarmId::Watchdog | clock::AlarmId::WatchdogForce | clock::AlarmId::CoreReset(_) => {
+                unreachable!("fire_alarm handles the reset alarms")
+            }
             clock::AlarmId::UsbRead(i) => self.usb_read_alarm_fired(i as usize),
             clock::AlarmId::UsbWrite(i) => self.usb_write_alarm_fired(i as usize),
             clock::AlarmId::UsbReset => self.usb_reset_alarm_fired(),

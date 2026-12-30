@@ -27,6 +27,14 @@
 //!   (scratch4 is then zeroed); otherwise the ROM copies the 256-byte boot
 //!   stage 2 into SRAM5 at 0x20041f00 and runs the flash from 0x10000000.
 //!
+//! - 2.4.2.9 p.71: AIRCR.SYSRESETREQ (Table 108 p.89): "The NVIC only
+//!   resets the Cortex-M0+ processor core (not the Debug or PMU)"; each
+//!   core has its own NVIC (2.3.2 p.64), so the request restarts the core
+//!   that wrote it and nothing else: no peripheral, no SIO, no other core,
+//!   no watchdog REASON (review R-B). The restarted core boots the ROM as
+//!   after any processor reset: core 0 takes the watchdog-boot vector or
+//!   boot2 (below), core 1 goes to `wait_for_vector`.
+//!
 //! Model choices, all stated where they apply: the RESETS register holds
 //! nothing in reset (the port's, from rp2040js), so a reset peripheral runs
 //! again from its reset state at once, where the chip holds it until the
@@ -90,6 +98,23 @@ impl Rp2040 {
         }
         let resets = if psm & PSM_RESETS != 0 { RESETS_ALL } else { selected };
         self.system_reset(psm, resets);
+        true
+    }
+
+    /// AIRCR.SYSRESETREQ from core `k` (module doc): only that core's
+    /// processor restarts. Returns whether it did (core 1 held in reset by
+    /// PSM FRCE_OFF since the write, or absent, does not).
+    pub(crate) fn core_reset_request(&mut self, k: usize) -> bool {
+        if k == 0 {
+            self.core0_restart();
+            return true;
+        }
+        if self.other.is_none() || self.core1_held {
+            return false;
+        }
+        // Core 1 boots its ROM for real, to its WFE wait (R-A).
+        self.core1_power_on();
+        self.halt(super::Stop::Core1Wake);
         true
     }
 
