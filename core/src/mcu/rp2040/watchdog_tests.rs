@@ -333,3 +333,133 @@ fn micropython_machine_reset_reboots_the_firmware() {
     let after = &s[s.find(">OK").expect("the script reached the raw REPL")..];
     assert!(after.contains("42"), "{after:?}");
 }
+
+/// PICO2C-J (R-D): one writable register per block the watchdog can reset,
+/// (block, address, value written, power-on value, RESETS bit (Table 202
+/// p.171) or `None` for a PSM block). Power-on values from the register
+/// tables of the RP2040 datasheet (build of 17 December 2026): ADC DIV 0
+/// (Table 593 p.542); BUSCTRL PERFSEL0 0x1f (Table 9 p.20); DMA
+/// CH0_READ_ADDR 0 (Table 122 p.111); I2C IC_SAR 0x055 (Table 476 p.453)
+/// and IC_CON 0x65 (Table 474 p.451: SLAVE_DISABLE 1, RESTART_EN 1, SPEED
+/// 2, MASTER_MODE 1); IO_BANK0 GPIO0_CTRL FUNCSEL 0x1f (Table 286 p.240);
+/// IO_QSPI GPIO_QSPI_SCLK_CTRL FUNCSEL 0x1f (Table 329 p.279); PADS_BANK0
+/// GPIO0 and PADS_QSPI GPIO_QSPI_SCLK 0x56 (Tables 346 p.292 and 351 p.294:
+/// IE 1, DRIVE 1, PDE 1, SCHMITT 1); PIO SM0_CLKDIV 0x00010000 (Table 390
+/// p.361) and SM0_PINCTRL 0x14000000 (Table 395 p.363: SET_COUNT 5); PWM
+/// CH0_TOP 0xffff (Table 542 p.508); RTC SETUP_0 0 (Table 575 p.529); SPI
+/// SSPCPSR 0 (Table 522 p.493); SYSCFG PROC0_NMI_MASK 0 (Table 362 p.299);
+/// TIMER INTE 0 (Table 563 p.519); UART UARTIBRD 0 (Table 451 p.417);
+/// USBCTRL ADDR_ENDP 0 (Table 419 p.389); XOSC COUNT 0 (Table 264 p.216:
+/// STARTUP and CTRL reset "undef", so not used); CLOCKS CLK_GPOUT0_DIV
+/// 0x100 (Table 210 p.191: INT 1); SSI BAUDR 0 (Table 609 p.575); SIO
+/// GPIO_OUT 0 (Table 21 p.47).
+const MARKS: [(&str, u32, u32, u32, Option<u32>); 26] = [
+    ("ADC", 0x4004_c010, 0x100, 0, Some(0)),
+    ("BUSCTRL", 0x4003_000c, 0x3, 0x1f, Some(1)),
+    ("DMA", 0x5000_0000, 0x2000_0100, 0, Some(2)),
+    ("I2C0", 0x4004_4008, 0x22, 0x55, Some(3)),
+    ("I2C1", 0x4004_8008, 0x22, 0x55, Some(4)),
+    ("IO_BANK0", 0x4001_4004, 5, 0x1f, Some(5)),
+    ("IO_QSPI", IO_QSPI_SCLK_CTRL, 5, 0x1f, Some(6)),
+    ("PADS_BANK0", 0x4001_c004, 0x10, 0x56, Some(8)),
+    ("PADS_QSPI", 0x4002_0004, 0x10, 0x56, Some(9)),
+    ("PIO0", 0x5020_00c8, 0x0002_0000, 0x0001_0000, Some(10)),
+    ("PIO1", 0x5030_00c8, 0x0002_0000, 0x0001_0000, Some(11)),
+    ("PWM", 0x4005_0010, 0x1234, 0xffff, Some(14)),
+    ("RTC", 0x4005_c004, 0x007e_5101, 0, Some(15)),
+    ("SPI0", 0x4003_c010, 2, 0, Some(16)),
+    ("SPI1", 0x4004_0010, 2, 0, Some(17)),
+    ("SYSCFG", 0x4000_4000, 1, 0, Some(18)),
+    ("TIMER", TIMER_INTE, 0xf, 0, Some(21)),
+    ("UART0", 0x4003_4024, 0x1234, 0, Some(22)),
+    ("UART1", 0x4003_8024, 0x1234, 0, Some(23)),
+    ("USBCTRL", 0x5011_0000, 5, 0, Some(24)),
+    ("XOSC", 0x4002_401c, 0x80, 0, None),
+    ("CLOCKS", 0x4000_8004, 0x200, 0x100, None),
+    ("XIP", 0x1800_0014, 4, 0, None),
+    ("SIO", 0xd000_0010, 1, 0, None),
+    // Two more blocks' second register, so a RESETS arm that resets its
+    // neighbour's block (bit 3 vs 4, 10 vs 11, ...) is caught both ways.
+    ("I2C1 IC_CON", 0x4004_8000, 0x63, 0x65, Some(4)),
+    ("PIO1 SM0_PINCTRL", 0x5030_00dc, 0, 0x1400_0000, Some(11)),
+];
+
+const IO_QSPI_SCLK_CTRL: u32 = 0x4001_8004;
+
+/// A mark's register. IO_QSPI is not on the model's bus (an unimplemented
+/// block, as in rp2040js), so GPIO_QSPI_SCLK_CTRL is the model's own field.
+fn mark_get(m: &mut Rp2040, at: u32) -> u32 {
+    if at == IO_QSPI_SCLK_CTRL { m.sio.qspi[0].ctrl } else { m.read_u32(at) }
+}
+
+fn mark_set(m: &mut Rp2040, at: u32, v: u32) {
+    if at == IO_QSPI_SCLK_CTRL { m.sio.qspi[0].ctrl = v } else { m.write_u32(at, v) }
+}
+
+/// `image` (CTRL TRIGGER while the boot count is below `boots`) with every
+/// mark written; panics if a mark does not read back as written.
+fn marked(psm: u32, resets: u32, boots: u8) -> Rp2040 {
+    let mut m = machine(&image(psm, resets, 0, TRIGGER, boots));
+    for (name, at, v, _, _) in MARKS {
+        mark_set(&mut m, at, v);
+        assert_eq!(mark_get(&mut m, at), v, "{name} reads back");
+    }
+    m
+}
+
+/// The marks that are not as `reset` says (power-on for the named blocks,
+/// as written for the rest), one line each.
+fn wrong_marks(m: &mut Rp2040, case: &str, reset: impl Fn(&str, Option<u32>) -> bool) -> Vec<String> {
+    let mut out = Vec::new();
+    for (name, at, v, po, bit) in MARKS {
+        let want = if reset(name, bit) { po } else { v };
+        let got = mark_get(m, at);
+        if got != want {
+            out.push(format!("{case}: {name} {got:#x}, want {want:#x} ({})", if want == po { "reset" } else { "kept" }));
+        }
+    }
+    out
+}
+
+#[test]
+fn each_resets_wdsel_bit_resets_its_own_block_alone() {
+    // RESETS WDSEL (Table 204 p.172) selects one peripheral per bit, the
+    // bits of RESETS itself (Table 202 p.171); the PSM is not involved, so
+    // the core runs on and the PSM blocks keep.
+    let mut wrong = Vec::new();
+    let mut bits: Vec<u32> = MARKS.iter().filter_map(|m| m.4).collect();
+    bits.sort_unstable();
+    bits.dedup();
+    for b in bits {
+        let mut m = marked(0, 1 << b, 9);
+        run_to(&mut m, 1e5);
+        assert_eq!(stop(&m), "None");
+        assert_eq!(boots(&mut m), 1, "RESETS bit {b}: the core was not restarted");
+        wrong.extend(wrong_marks(&mut m, &format!("RESETS bit {b}"), |_, bit| bit == Some(b)));
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn psm_wdsel_xosc_clocks_xip_and_proc0_reset_their_block_and_those_after_it() {
+    // The power-on sequence (Figure 27 p.165, 2.13.2): ROSC, XOSC, CLOCKS,
+    // RESETS, the SRAMs and XIP, BUSFABRIC, SIO, PROC0, PROC1. Each WDSEL
+    // bit resets its block and every one after it (2.13.4 p.166); RESETS
+    // resets every peripheral it holds (2.14.1 p.169). Every case here
+    // reaches PROC0, so the program boots again.
+    let cases: [(&str, u32, &[&str]); 4] = [
+        ("XOSC", 1 << 1, &["XOSC", "CLOCKS", "RESETS", "XIP", "SIO"]),
+        ("CLOCKS", 1 << 2, &["CLOCKS", "RESETS", "XIP", "SIO"]),
+        ("XIP", 1 << 12, &["XIP", "SIO"]),
+        ("PROC0", 1 << 15, &[]),
+    ];
+    let mut wrong = Vec::new();
+    for (case, psm, blocks) in cases {
+        let mut m = marked(psm, 0, 2);
+        run_to(&mut m, 1e5);
+        assert_eq!(stop(&m), "None");
+        assert_eq!(boots(&mut m), 2, "PSM {case}: the processors restart");
+        wrong.extend(wrong_marks(&mut m, &format!("PSM {case}"), |name, bit| if bit.is_some() { blocks.contains(&"RESETS") } else { blocks.contains(&name) }));
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
