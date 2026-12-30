@@ -89,13 +89,17 @@ pub const CTL_RESOLUTION_V: f64 = 1e-3;
 /// upper comparator's inputs are NPN Darlingtons (Philips NE/SA/SE555, 31
 /// August 1994, page 347, Q1 to Q4), which carry nothing with both this near
 /// pin 1. TRIG's are PNP and work down to it: they are not held. The value is
-/// chosen, not a data sheet's: well under two base-emitter drops, twice a 100
-/// mV ESR drop (10 ohm at 10 mA), and passed by 10 nF on CTL in 2 us.
+/// chosen, not a data sheet's: well under two base-emitter drops, twice the ESR
+/// drop it is to stand (a reset takes that off TRIG, and past this TRIG sets
+/// under half of CTL: 100 mV, 10 ohm at 10 mA), and passed by 10 nF on CTL in
+/// 2 us.
 pub const CTL_POWER_ON_V: f64 = 0.2;
 
-/// How far above a wired CTL THR has to stand to reset the chip.
-fn reset_margin(ic: &IcRecord, voltages: &[f64]) -> f64 {
-    if voltages[ic.logic[CV].node] - voltages[ic.reference()] < CTL_POWER_ON_V {
+/// How far above a wired CTL THR has to stand to reset the chip. `past` for a
+/// search whose landing is solved again and moves by about that: CTL has left
+/// only that far past [`CTL_POWER_ON_V`].
+fn reset_margin(ic: &IcRecord, voltages: &[f64], past: f64) -> f64 {
+    if voltages[ic.logic[CV].node] - voltages[ic.reference()] < CTL_POWER_ON_V + past {
         CTL_POWER_ON_V
     } else {
         0.0
@@ -107,7 +111,7 @@ fn reset_margin(ic: &IcRecord, voltages: &[f64]) -> f64 {
 pub fn reset_waits(ic: &IcRecord, voltages: &[f64]) -> bool {
     let at = |li: usize| voltages[ic.logic[li].node] - voltages[ic.reference()];
     // A search that lands on the margin is past it.
-    ic.ctl && voltages[ic.logic[RST].node] - voltages[ic.gnd.node] >= 0.5 && at(THR) - at(CV) < reset_margin(ic, voltages) - CROSS_NUDGE_V
+    ic.ctl && voltages[ic.logic[RST].node] - voltages[ic.gnd.node] >= 0.5 && at(THR) - at(CV) < reset_margin(ic, voltages, 0.0) - CROSS_NUDGE_V
 }
 
 /// Whether a wired CTL stands on pin 1, its capacitor yet to charge.
@@ -304,8 +308,8 @@ pub fn watch_thresholds(logic_index: usize, v_vcc: f64, v_gnd: f64) -> Vec<Thres
 /// are the supply's, bit for bit. `held` for a search
 /// over a whole closed-form curve, which has to meet a power-on's held pin
 /// ([`CTL_RESOLUTION_V`]); a partition in small steps reads its 555 again at
-/// every one.
-pub fn pin_thresholds(ic: &IcRecord, logic_index: usize, voltages: &[f64], held: bool) -> Vec<Threshold> {
+/// every one. `past` as for [`reset_margin`].
+pub fn pin_thresholds(ic: &IcRecord, logic_index: usize, voltages: &[f64], held: bool, past: f64) -> Vec<Threshold> {
     let v_gnd = voltages[ic.reference()];
     match control_share(ic, logic_index) {
         Some(share) => {
@@ -316,7 +320,8 @@ pub fn pin_thresholds(ic: &IcRecord, logic_index: usize, voltages: &[f64], held:
             let reference = t.value;
             t.value += side * overdrive_reach(over, held && unreferenced(ic, voltages));
             if share == 1.0 {
-                at.push(Threshold { value: reference + reset_margin(ic, voltages), rising: true });
+                let margin = reset_margin(ic, voltages, past);
+                at.push(Threshold { value: reference + margin + if margin > 0.0 { past } else { 0.0 }, rising: true });
             }
             at
         }
@@ -334,6 +339,14 @@ pub fn control_share(ic: &IcRecord, logic_index: usize) -> Option<f64> {
     }
 }
 
+/// Where a wired CTL crosses [`CTL_POWER_ON_V`], `past` it on the way up as
+/// for [`reset_margin`].
+pub fn power_on_thresholds(v_gnd: f64, past: f64) -> Vec<Threshold> {
+    let mut at = both(v_gnd + CTL_POWER_ON_V);
+    at.iter_mut().filter(|t| t.rising).for_each(|t| t.value += past);
+    at
+}
+
 /// Where a wired CTL itself crosses the comparator of `against` (TRIG or
 /// THR), that pin standing still: the reference climbing past the pin flips
 /// the comparator as the pin falling past the reference does. And where
@@ -347,8 +360,11 @@ pub fn control_thresholds(ic: &IcRecord, against: usize, voltages: &[f64]) -> Ve
         let pin = voltages[ic.logic[against].node];
         let mut at = both(v_gnd + (pin - v_gnd) / share);
         at.extend(both(v_gnd + CTL_RESOLUTION_V));
+        // Where a change held on less than the resolution is decided.
+        let side = if share == 1.0 { -1.0 } else { 1.0 };
+        at.push(Threshold { value: v_gnd + (pin - v_gnd + side * CTL_RESOLUTION_V) / share, rising: side > 0.0 });
         if share == 1.0 {
-            at.extend(both(v_gnd + CTL_POWER_ON_V));
+            at.extend(power_on_thresholds(v_gnd, 0.0));
             at.push(Threshold { value: pin - CTL_POWER_ON_V, rising: false });
         }
         at
@@ -686,12 +702,12 @@ mod tests {
             let (lower, upper) = references(&ic, &met, 5.0);
             let want = 1.0 + if against == THR { upper } else { lower };
             assert!((want - v[ic.logic[against].node]).abs() < 1e-15, "pin {against}: {want}");
-            assert!((pin_thresholds(&ic, against, &v, false)[0].value - (1.0 + if against == THR { 2.4 } else { 1.2 })).abs() < 1e-15);
+            assert!((pin_thresholds(&ic, against, &v, false, 0.0)[0].value - (1.0 + if against == THR { 2.4 } else { 1.2 })).abs() < 1e-15);
         }
         assert!(control_thresholds(&ic, RST, &v).is_empty(), "RST has its own 0.5 V reference");
         assert!(control_thresholds(&test_ic(), THR, &v).is_empty());
         for li in [TRIG, THR, RST] {
-            let bare = pin_thresholds(&test_ic(), li, &v, true);
+            let bare = pin_thresholds(&test_ic(), li, &v, true, 0.0);
             let supply = watch_thresholds(li, v[1], v[0]);
             assert!(bare.iter().zip(&supply).all(|(a, b)| a.value.to_bits() == b.value.to_bits() && a.rising == b.rising), "a bare 555 keeps the supply's thresholds");
         }
@@ -723,13 +739,14 @@ mod tests {
         let ic = wired_ic();
         let waits = |cv: f64, thr: f64| reset_waits(&ic, &volts(1.0, 6.0, 1.0, 6.0, 1.0 + cv, 1.0 + thr));
         assert!(waits(0.0, 2.5e-3) && waits(0.1, 0.25));
-        assert!(!waits(0.0, 0.21) && !waits(0.1, 0.31));
+        assert!(!waits(0.1, 0.31));
+        assert!(!waits(0.0, 0.21));
         assert!(!waits(0.21, 0.211), "CTL has left");
         assert!(!reset_waits(&ic, &volts(1.0, 6.0, 1.0, 1.2, 1.0, 1.0)), "a reset pulled low is a reset");
         assert!(!reset_waits(&test_ic(), &volts(1.0, 6.0, 1.0, 6.0, 1.0, 1.0)), "a bare CTL never waits");
         // Where each pin finds it: THR at the margin, CTL where it leaves and where it falls that far under THR.
         let v = volts(1.0, 6.0, 1.0, 6.0, 1.1, 1.25);
-        assert!(pin_thresholds(&ic, THR, &v, true).iter().any(|t| t.rising && (t.value - 1.3).abs() < 1e-12));
+        assert!(pin_thresholds(&ic, THR, &v, true, 0.0).iter().any(|t| t.rising && (t.value - 1.3).abs() < 1e-12));
         let at = control_thresholds(&ic, THR, &v);
         for (value, rising) in [(1.2, true), (1.2, false), (1.05, false), (1.001, true), (1.001, false)] {
             assert!(at.iter().any(|t| t.rising == rising && (t.value - value).abs() < 1e-12), "{value} {rising}");

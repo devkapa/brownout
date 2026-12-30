@@ -934,7 +934,11 @@ impl ClosedFormSolver {
             let apart = c0 + terms.iter().map(|&(a, b)| if matches!(b, rails::Basis::Exp(_)) { a } else { 0.0 }).sum::<f64>();
             let side = w.share == 1.0;
             let unreferenced = Self::node_at(other, w.control.1, other.seg_t0).is_some_and(|v| v - voltages[w.gnd] < ne555::CTL_RESOLUTION_V);
-            let level = ne555::overdrive_reach(if side { apart } else { -apart }, unreferenced);
+            let over = if side { apart } else { -apart };
+            // One already past it by less than the resolution may have been
+            // held there (`ne555::undecided`), and is decided at that.
+            let held = over >= 0.5 * CROSS_NUDGE_V && over < ne555::CTL_RESOLUTION_V - 0.5 * CROSS_NUDGE_V;
+            let level = ne555::overdrive_reach(over, unreferenced || held);
             // The reference itself is looked for as well, both ways: a node that
             // left on the other side comes back to cross it.
             for (rising, level) in [(true, 0.0), (false, 0.0), (side, level)].into_iter().take(if level > 0.0 { 3 } else { 2 }) {

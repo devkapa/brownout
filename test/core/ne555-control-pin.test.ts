@@ -866,6 +866,52 @@ describe("NE555 CTL under 0.2 V, where a reset waits", () => {
       expect(rel(changes[0]![0], Math.max(release, left)), JSON.stringify(options)).toBeLessThan(1e-3);
     }
   });
+
+  it("sets a second 555 again whose TRIG the first pulls to half of the CTL they share", () => {
+    // OUT LOW is 0.1 V, half of 0.2 V: both reset as CTL gets there, and TRIG then stands on its reference.
+    const c: SimCircuit = {
+      components: [source("voltage_source"), part("t0", "ne555", P8), part("t", "ne555", P8), C("cc", 100e-9), R("r", 10_000), C("c", 21e-9)],
+      wires: [...to("v.pos", "t0.8", "t0.4", "t0.2", "t.8", "t.4", "r.a"), ...to("v.neg", "t0.1", "t.1", "cc.b", "c.b"), ...to("t.5", "t0.5", "cc.a"), ...to("t0.3", "t.2"), ...to("t.6", "t0.6", "r.b", "c.a")],
+    };
+    const left = (R_CTL / 2) * 100e-9 * -Math.log(1 - 0.2 / (10 / 3));
+    for (const [supply, options] of [["voltage_source", {}], ["voltage_source", { frame: 1e-6 }], ["voltage_source", { forceStepped: true }], ["bench_psu", {}], ["bench_psu", { noRailShortcut: true }], ["battery_pack", {}]] as const) {
+      const { e, changes } = flips({ ...c, components: [source(supply), ...c.components.slice(1)] }, 1e-3, options);
+      const at = `${supply} ${JSON.stringify(options)}`;
+      expect(e.digitalState.t, at).toBe(1);
+      for (const [t] of changes) expect(Math.abs(t - left), at).toBeLessThan(0.15e-6);
+    }
+  });
+
+  it("resets a THR that waits as CTL leaves 0.2 V, though CTL climbs past it within the same step", () => {
+    // CTL is held at 0.143 V by a switch, THR waits at 0.22 V as the switch opens. The rail solved as a node takes 10 us steps.
+    const c: SimCircuit = {
+      components: [source("bench_psu"), part("t", "ne555", P8), R("ra", 9825), R("rb", 9825), C("ct", 421.6e-9), C("cc", 44.4e-9), part("sw", "switch", ["a", "b"], { closed: 1 }), R("rsw", 150)],
+      wires: [...to("v.pos", "t.8", "t.4", "t.2", "ra.a"), ...to("v.neg", "t.1", "ct.b", "cc.b", "rsw.b"), ...to("ra.b", "rb.a"), ...to("t.6", "rb.b", "ct.a"), ...to("t.5", "cc.a", "sw.a"), ...to("sw.b", "rsw.a")],
+    };
+    const [low, open] = [(5 / 5000) / (1 / R_CTL + 1 / 150), 380e-6];
+    const left = open - R_CTL * 44.4e-9 * Math.log((10 / 3 - 0.2) / (10 / 3 - low));
+    for (const options of [{}, { noRailShortcut: true }, { forceStepped: true }]) {
+      const e = new CoreEngine();
+      e.load(c, undefined, options);
+      e.enableTrace(true);
+      e.advance(open);
+      e.setParams([{ componentId: "sw", params: { closed: 0 } }]);
+      for (let k = 1; k <= 20; k++) e.advance(open + k * 10e-6);
+      const changes = e.readTrace().filter((x) => x.key === "t" && x.t > 0);
+      expect(changes.map((x) => x.value), JSON.stringify(options)).toEqual([0]);
+      expect(Math.abs(changes[0]!.t - left), JSON.stringify(options)).toBeLessThan(0.05e-6);
+    }
+  });
+
+  it.each([1e-6, 20e-6, 1e-4, 1e-3])("resets as CTL leaves 0.2 V on a battery with 3 ohm under pin 1, in %d s frames", (frame) => {
+    const c: SimCircuit = {
+      components: [source("battery_pack"), part("t", "ne555", P8), part("t1", "ne555", P8), C("cc", 100e-9), C("cd", 100e-9), R("r", 14_050), C("ct", 22e-9), R("rg", 3)],
+      wires: [...to("v.pos", "t.8", "t.4", "t.2", "r.a", "t1.8", "t1.4"), ...to("v.neg", "cc.b", "cd.b", "ct.b", "rg.b"), ...to("rg.a", "t.1", "t1.1"), ...to("cc.a", "t.5"), ...to("cd.a", "t1.5"), ...to("t.6", "r.b", "ct.a"), ...to("t.3", "t1.2", "t1.6")],
+    };
+    const { changes } = flips(c, 1e-3, { frame });
+    expect(changes[0]![1]).toBe(0);
+    expect(rel(changes[0]![0], 23.708e-6)).toBeLessThan(5e-3);
+  });
 });
 
 describe("NE555 CTL tied to ground", () => {

@@ -5292,13 +5292,13 @@ impl PartitionedSolver {
             let ic = ic.clone();
             if swept {
                 Box::new(move |voltages: &[f64]| {
-                    let mut at = digital::ne555::pin_thresholds(&ic, against, voltages, true);
+                    let mut at = digital::ne555::pin_thresholds(&ic, against, voltages, true, margin);
                     at.retain(|t| t.rising || against == digital::NE555_TRIG);
                     at.iter_mut().for_each(|t| t.value += if t.rising { margin } else { -margin });
                     at
                 })
             } else if watched == pin {
-                Box::new(move |voltages: &[f64]| digital::ne555::pin_thresholds(&ic, against, voltages, held))
+                Box::new(move |voltages: &[f64]| digital::ne555::pin_thresholds(&ic, against, voltages, held, margin))
             } else {
                 Box::new(move |voltages: &[f64]| digital::ne555::control_thresholds(&ic, against, voltages))
             }
@@ -5313,6 +5313,13 @@ impl PartitionedSolver {
         }
         if switch {
             self.stepped.watch_node(watched, reader, make(false));
+        }
+        // In one step CTL can leave 0.2 V under a THR that waits and climb
+        // past it as well: THR is then short of what it is held to at both
+        // ends, so CTL's leaving is a landing of its own.
+        if watched == pin && against == digital::NE555_THR && on_control.is_some() && (switch || self.partition_kinds[p] == PartitionKind::Stepped) {
+            self.stepped.watch_node(control, reader, Box::new(move |voltages: &[f64]| digital::ne555::power_on_thresholds(voltages[gnd], margin)));
+            self.stepped.add_supply_dependency(control, gnd);
         }
         if switch || self.partition_kinds[p] == PartitionKind::Stepped {
             self.stepped.add_supply_dependency(watched, other);

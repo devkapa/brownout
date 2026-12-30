@@ -4643,18 +4643,22 @@ test/core/sine-read-by-chips.test.ts holds the core to the table.
       Darlington inputs carry nothing that near pin 1. So while CTL stands
       under `CTL_POWER_ON_V` (0.2 V, a chosen value), at load or later, a reset
       waits until THR is that far above it (`reset_waits`): OUT is high from
-      the first instant with no pulse for a counter behind it. It is looked for
-      where THR gets there and where CTL crosses 0.2 V (`pin_thresholds`,
-      `control_thresholds`, `closed_form::control_crossing`). TRIG's inputs are
+      the first instant with no pulse for a counter behind it, unless THR is
+      that far up already (a pin on the supply). It is looked for where THR
+      gets there and where CTL crosses 0.2 V (`pin_thresholds`,
+      `control_thresholds`, `power_on_thresholds`,
+      `closed_form::control_crossing`). TRIG's inputs are
       PNP and work down to pin 1: a set does not wait.
     - **One instant.** Elsewhere a comparator is not asked to change its mind
       twice in one instant on less than `CTL_RESOLUTION_V` (1 mV): a stepped
       partition's seed set and reset it for ever. Nor on less than that at all
       while CTL is under 1 mV. The 555 is read again as CTL leaves, which RST's
       release needs: it reads CTL as it was at its last crossing.
-    - **ESR limit.** A drop of more than about 0.2 V across the timing
-      capacitor's own resistance (40 ohm at 5 mA) still has no consistent
-      state beside a CTL capacitor, and stops with -7, mostly at load. An ESR beside an open CTL
+    - **ESR limit.** Once CTL is past 0.2 V a reset that takes more than half
+      of it off TRIG sets the chip again. So a drop of more than 0.1 V across
+      the timing capacitor's own resistance (20 ohm at 5 mA) can have no
+      consistent state beside a CTL capacitor, and stops with -7: from 0.2 V
+      at load, under it where THR is just over CTL as that passes 0.2 V. An ESR beside an open CTL
       does so only from a third of the supply.
     - **CTL on ground.** The upper reference is 0 V and nothing is below half
       of it, so OUT stays LOW. It powers up set like any other, and resets once
