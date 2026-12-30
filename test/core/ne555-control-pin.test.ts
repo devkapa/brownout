@@ -214,12 +214,13 @@ describe("NE555 CTL: a threshold that moves past a still input", () => {
 describe("NE555 CTL against a signal", () => {
   type Wave = (t: number, high: boolean) => number;
   /** Every OUT edge to `T` with CTL at `ctl(t)` and TRIG and THR together on `pin`, or on the astable's capacitor `ct`: the drawn waveforms scanned every `h` and each crossing bisected. */
-  function edges(ctl: Wave, on: { ct: number } | { pin: Wave }, T: number, h: number): number[] {
+  function edges(ctl: Wave, on: { ct: number; rb?: number } | { pin: Wave }, T: number, h: number): number[] {
     const out: number[] = [];
     let t0 = 0, v0 = 0, high = true;
     const pinAt = (t: number): number => {
       if ("pin" in on) return on.pin(t, high);
-      const [to, tau] = high ? [5, (RA + RB) * on.ct] : [K * 5, R_LOW * on.ct];
+      const rb = on.rb ?? RB, low = rb + (RA * DIS) / (RA + DIS);
+      const [to, tau] = high ? [5, (RA + rb) * on.ct] : [K * 5, low * on.ct];
       return to + (v0 - to) * Math.exp(-(t - t0) / tau);
     };
     const past = (t: number) => (high ? pinAt(t) > ctl(t, high) : pinAt(t) < ctl(t, high) / 2);
@@ -332,6 +333,61 @@ describe("NE555 CTL against a signal", () => {
     const probe = run(c, 0.1, { frame: 0.1 }).e;
     expect(volts(probe, "t", "6"), "the triangle this test draws is the generator's").toBeCloseTo(tri(0.1, true), 6);
     check(c, edges(behind(22_020, (_t, high) => (high ? 4.9 : 0.1)), { pin: tri }, 1, 1e-4), 1, 1e-6);
+  });
+
+  /** A monostable: 10 k and 100 nF on THR and DIS, TRIG on its own 100 Hz generator, 10 nF on CTL. */
+  const monostable = (supply: Supply, waveform: string): SimCircuit => {
+    const c = astable({ supply, extra: [gen("g", 100, 2.5, 2.4, 0, waveform), C("cc", 10e-9)], wires: [w("cc", "a", "t", "5"), w("cc", "b", "v", "neg"), w("g", "neg", "v", "neg"), w("g", "pos", "t", "2"), w("t", "6", "t", "7")] });
+    c.wires = c.wires.filter((x) => !(x.from_component === "t" && x.from_pin === "2") && x.from_component !== "rb");
+    c.components = c.components.filter((x) => x.id !== "rb");
+    c.components.find((x) => x.id === "ra")!.params!.resistance = 10_000;
+    return c;
+  };
+  it.each([
+    ["voltage_source", "triangle", 1e-7], ["voltage_source", "sine", 1e-7],
+    ["bench_psu", "triangle", 5e-6], ["battery_pack", "sine", 5e-6],
+  ] as [Supply, string, number][])("on a %s, a TRIG apart from THR ends the pulse as its %s climbs past half of CTL", (supply, waveform, tol) => {
+    // THR is over CTL already (its capacitor passed 3.33 V at 1.1 ms), so the output falls the moment TRIG lets go.
+    const x = (5 / 3 - 2.5) / 2.4;
+    const want = waveform === "triangle" ? ((x + 1) / 4) / 100 : 0.005 + Math.asin(-x) / (2 * Math.PI * 100);
+    const start = waveform === "triangle" ? 0 : 0.0045;
+    for (const frame of [0.02, 0.001, 1e-5]) {
+      const fall = run(monostable(supply, waveform), 0.02, { frame }).falls.find((t) => t > start)!;
+      if (waveform === "triangle") expect(Math.abs(fall - want), `${frame} s frames`).toBeLessThan(supply === "voltage_source" ? tol : 1e-4);
+      const fine = run(monostable(supply, waveform), 0.02, { frame: 2e-6 }).falls.find((t) => t > start)!;
+      expect(Math.abs(fall - fine), `${frame} s frames against 2 us`).toBeLessThan(tol);
+    }
+  });
+
+  it.each(["voltage_source", "bench_psu"] as Supply[])("two chips on one swept CTL each keep their own edges, on a %s", (supply) => {
+    const T = 0.02, r = 50, sweep = sine(2.8, 0.9, 200);
+    const c = astable({ supply, extra: [gen("g", 200, 2.8, 0.9, r), part("t2", "ne555", P8), R("ra2", RA), R("rb2", 4700), C("ct2", 220e-9)],
+      wires: [w("g", "pos", "t", "5"), w("g", "neg", "v", "neg"), w("t2", "5", "t", "5"), w("t2", "8", "v", "pos"), w("t2", "1", "v", "neg"), w("t2", "4", "v", "pos"),
+        w("ra2", "a", "v", "pos"), w("ra2", "b", "t2", "7"), w("rb2", "a", "t2", "7"), w("rb2", "b", "t2", "6"), w("t2", "2", "t2", "6"), w("ct2", "a", "t2", "6"), w("ct2", "b", "v", "neg")] });
+    // Two ladders on the net: 3.33 V behind half of 3.33 kohm.
+    const ctl: Wave = (t, high) => (sweep(t, high) * (R_CTL / 2) + (10 / 3) * r) / (R_CTL / 2 + r);
+    for (const frame of [T, T / 20, T / 2000]) {
+      const e = new CoreEngine();
+      e.load(c);
+      e.enableTrace(true);
+      for (let k = 1; (k - 1) * frame < T - 1e-12; k++) e.advance(Math.min(T, k * frame));
+      const trace = e.readTrace().filter((x) => x.t > 0);
+      for (const [id, ct, rb] of [["t", 100e-9, RB], ["t2", 220e-9, 4700]] as const) {
+        const want = edges(ctl, { ct, rb }, T, 1e-7), got = trace.filter((x) => x.key === id).map((x) => x.t);
+        expect(got).toHaveLength(want.length);
+        expect(Math.max(...got.map((t, i) => Math.abs(t - want[i]!))), `${id}, ${frame} s frames`).toBeLessThan(supply === "voltage_source" ? 1e-7 : 2e-6);
+      }
+    }
+  });
+
+  it("pin 1 on a triangle of its own is read where it stands, not where the step began", () => {
+    const c = astable({ ct: 180e-9, extra: [gen("gl", 1341, 0.5, 0.3, 0, "triangle"), gen("gc", 589, 2.7, 1.2, 50)], wires: [w("gl", "neg", "v", "neg"), w("gl", "pos", "t", "1"), w("gc", "neg", "v", "neg"), w("gc", "pos", "t", "5")] });
+    c.wires = c.wires.filter((x) => !(x.from_component === "t" && x.from_pin === "1"));
+    const all = [0.02, 0.001, 3e-6].map((frame) => { const { falls, rises } = run(c, 0.02, { frame }); return [...falls, ...rises].sort((x, y) => x - y); });
+    for (const other of all) {
+      expect(other).toHaveLength(all[2]!.length);
+      other.forEach((t, i) => expect(Math.abs(t - all[2]![i]!)).toBeLessThan(2e-7));
+    }
   });
 
   it("on a battery the output flips where the pins meet, not at the end of the step after", () => {

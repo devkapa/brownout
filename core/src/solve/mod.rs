@@ -5278,8 +5278,9 @@ impl PartitionedSolver {
             (None, None) => return,
         };
         // Beside a signal every step is searched for the two meeting, so only
-        // the direction the latch acts on is asked: THR rising past its
-        // reference, TRIG falling below its own. On a supply rail the step's
+        // the directions the latch acts on are asked: THR rising past its
+        // reference, TRIG falling below its own, and TRIG climbing back past
+        // it, which lets a THR already over CTL reset the output. On a supply rail the step's
         // end is solved again with the rail after it lands, which moves both
         // inputs by some nanovolts: it lands `SWEPT_RAIL_MARGIN_V` past, or
         // the 555 would read the pin short of the reference the search has
@@ -5291,7 +5292,7 @@ impl PartitionedSolver {
             if swept {
                 Box::new(move |voltages: &[f64]| {
                     let mut at = digital::ne555::pin_thresholds(&ic, against, voltages, true);
-                    at.retain(|t| t.rising == (against == digital::NE555_THR));
+                    at.retain(|t| t.rising || against == digital::NE555_TRIG);
                     at.iter_mut().for_each(|t| t.value += if t.rising { margin } else { -margin });
                     at
                 })
@@ -5315,6 +5316,9 @@ impl PartitionedSolver {
         if switch || self.partition_kinds[p] == PartitionKind::Stepped {
             self.stepped.add_supply_dependency(watched, other);
             self.stepped.add_supply_dependency(watched, gnd);
+        }
+        if swept {
+            self.stepped.read_fixed_in_time(p, gnd);
         }
     }
 

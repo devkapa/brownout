@@ -4568,8 +4568,9 @@ test/core/sine-read-by-chips.test.ts holds the core to the table.
       both.
     - **Stepped.** The pin is watched against CTL's trial at the trial's own
       instant, as against a moving supply.
-    - **A signal.** Where a generator's ramp or sine moves CTL, TRIG or THR of
-      a 555 whose CTL is wired, all three are unknowns of one Stepped
+    - **A signal.** Where a generator tied to the datum (directly or through
+      other sources) moves CTL, TRIG or THR of a 555 whose CTL is wired with a
+      ramp or a sine, all three are unknowns of one Stepped
       partition (`PartitionBuild::control_signal`), so that one solution holds
       both sides of each comparison at every instant. An input whose net the
       generator fixes outright has no unknown to give: `Engine::load` puts it
@@ -4580,7 +4581,11 @@ test/core/sine-read-by-chips.test.ts holds the core to the table.
       solution, the step halved until its quarter points agree with a parabola
       through its ends and middle (`follows`), and a crest that passes the
       threshold and comes back within the step is found at its turning point
-      (`interior_crossing`). A sine is sampled at least 8 times a period. On a
+      (`interior_crossing`). A step cut at one crossing is searched again for
+      the others, since two chips may share it and a straight line between its
+      ends does not say which came first. TRIG is watched both ways: climbing
+      back past half of CTL it lets a THR already over CTL reset the output. A
+      sine is sampled at least 8 times a period. On a
       `bench_psu` or battery the ordinary stepper does it, at least 16 steps a
       period, landing 1 uV past the threshold (`SWEPT_RAIL_MARGIN_V`) because
       the rail is solved again after the step. Edges agree with the drawn
@@ -4588,7 +4593,9 @@ test/core/sine-read-by-chips.test.ts holds the core to the table.
       `ne555-control-pin.test.ts`, whatever the frames, and between frame
       sizes to about 10 us at worst on a supply that is itself solved. Such a
       555 costs tens of times what a free-running one does; no other board is
-      tapped, joined or sampled.
+      tapped, joined or sampled. A generator with neither pin tied to the
+      datum (riding on a divider) is a branch of its partition instead, which
+      the ordinary stepper takes in small steps.
     - **Power-on.** CTL's capacitor holds it at 0 V, where a timing capacitor
       also stands: neither is ahead. A comparator is not asked to decide on
       less than `CTL_RESOLUTION_V` (1 mV) while CTL is that near pin 1, at
