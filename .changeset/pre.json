@@ -8,8 +8,12 @@
     "arduino-boards-on-the-core",
     "core-boards-reset-sleep-exact",
     "core-declines-transistor-loops",
+    "erased-avr-flash",
     "mcu-chip-chains-and-eeprom-writes",
     "open-inputs-by-family",
-    "sram-watchdog-exact"
+    "pico-two-cores-and-resets",
+    "pulse-cycle-start-rounding",
+    "sram-watchdog-exact",
+    "usart-transmitter-enable"
   ]
 }
