@@ -9,6 +9,7 @@
     "core-boards-reset-sleep-exact",
     "core-declines-transistor-loops",
     "mcu-chip-chains-and-eeprom-writes",
-    "open-inputs-by-family"
+    "open-inputs-by-family",
+    "sram-watchdog-exact"
   ]
 }
