@@ -587,8 +587,10 @@ pub struct ClosedFormSolver {
     /// each group ascending: they are aimed and published at one instant, so
     /// a 555 never compares a pin at one time with CTL at another. Empty with
     /// no such watch.
-    /// ([`Self::add_control_peers`]).
     control_groups: Vec<Vec<usize>>,
+    /// The group each partition is in, by global index: `u32::MAX` for none,
+    /// and empty with no group at all.
+    control_group_of: Vec<u32>,
     /// The partitions aimed in this instant whose crossing against a moving
     /// CTL is still to be scheduled ([`Self::finish_schedules`]): only the
     /// last aim's counts. Empty between instants.
@@ -767,6 +769,7 @@ impl ClosedFormSolver {
             scheduled: Vec::new(),
             node_to_ic_readers: node_to_ic_readers.into(),
             control_groups: Vec::new(),
+            control_group_of: Vec::new(),
             control_due: Vec::new(),
             window: false,
             journal: Vec::new(),
@@ -890,6 +893,12 @@ impl ClosedFormSolver {
         group.sort_unstable();
         group.dedup();
         self.control_groups.push(group);
+        self.control_group_of = vec![u32::MAX; self.slot_of.len()];
+        for (i, group) in self.control_groups.iter().enumerate() {
+            for &p in group {
+                self.control_group_of[p] = i as u32;
+            }
+        }
     }
 
     /// Adds to `list` every partition a moving CTL ties to one already in it,
@@ -898,12 +907,14 @@ impl ClosedFormSolver {
     /// closed under this. A CTL that has settled ([`Self::settled_control`])
     /// is a constant, and is left as it stands until its own next aim.
     pub(crate) fn add_control_peers(&self, list: &mut Vec<usize>) {
-        for group in &self.control_groups {
-            if group.iter().any(|p| list.contains(p)) {
-                for &p in group {
-                    if !list.contains(&p) && self.slot(p).is_some() && !self.settled_control(p, group) {
-                        list.push(p);
-                    }
+        if self.control_groups.is_empty() {
+            return;
+        }
+        for i in 0..list.len() {
+            let Some(group) = self.control_group_of.get(list[i]).and_then(|&g| self.control_groups.get(g as usize)) else { continue };
+            for &p in group {
+                if !list.contains(&p) && self.slot(p).is_some() && !self.settled_control(p, group) {
+                    list.push(p);
                 }
             }
         }
@@ -4567,6 +4578,8 @@ impl crate::snapshot::HeapBytes for ClosedFormSolver {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.scheduled, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.node_to_ic_readers, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.control_groups, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.control_group_of, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.control_due, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.window, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.journal, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.window_scheduled, w); }
