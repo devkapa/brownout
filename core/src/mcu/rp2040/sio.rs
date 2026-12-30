@@ -122,6 +122,9 @@ impl Pin {
             // reset state (InputPullDown).
             last_value: PIN_INPUT,
             ctrl: 0x1f,
+            // rp2040js's reset for every pad (IE clear, DRIVE 12 mA); the
+            // QSPI pads keep it. GPIO pads take the datasheet value in
+            // `Sio::new` (PAD_RESET_GPIO).
             pad_value: 0b0110110,
             irq_enable_mask: 0,
             irq_force_mask: 0,
@@ -185,11 +188,18 @@ impl Default for Sio {
     }
 }
 
+/// PADS_BANK0 GPIO0..GPIO29 reset (RP2040 datasheet 2.19.6.3 Table 346
+/// p.292): OD 0, IE 1, DRIVE 1 (4 mA), PUE 0, PDE 1, SCHMITT 1, SLEWFAST 0.
+/// The model reads IE, PUE and PDE; OD, DRIVE, SCHMITT and SLEWFAST are
+/// stored and read back only.
+pub const PAD_RESET_GPIO: u32 = 0x56;
+
 impl Sio {
     pub fn new() -> Self {
         let mut gpio = [Pin::new(0); NUM_GPIO];
         for (i, p) in gpio.iter_mut().enumerate() {
             *p = Pin::new(i as u32);
+            p.pad_value = PAD_RESET_GPIO;
         }
         let mut qspi = [Pin::new(0); NUM_QSPI];
         for (i, p) in qspi.iter_mut().enumerate() {

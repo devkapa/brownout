@@ -1336,6 +1336,10 @@ function jsSide() {
   const sim = new Simulator();
   const rp = sim.rp2040;
   rp.logger = new ConsoleLogger(LogLevel.Error, true);
+  // PICO2C-D: the port resets the GPIO pads to the datasheet's 0x56 (IE on,
+  // RP2040 datasheet Table 346 p.292); rp2040js resets them to 0x36. Give the
+  // reference the datasheet value so the comparison starts from one state.
+  for (const p of rp.gpio) p.padValue = 0x56;
   let breakCode = null;
   let wdTriggers = 0;
   rp.peripherals[0x40058].onWatchdogTrigger = () => {
