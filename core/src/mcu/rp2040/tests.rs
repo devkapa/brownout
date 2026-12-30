@@ -965,11 +965,11 @@ fn gpio_out_and_oe_set_clr_xor() {
     assert_eq!(m.sio_read(0x020), 1 << 25);
     m.sio_write(0x02c, 1 << 25); // OE XOR
     assert_eq!(m.sio_read(0x020), 0);
-    // The SET/CLR/XOR aliases read 0; GPIO_IN reads 0 with input buffers
-    // disabled at reset (pads IE = 0).
+    // The SET/CLR/XOR aliases read 0. GPIO_IN passes a held level: the input
+    // buffers are on at reset (pads IE = 1, datasheet Table 346 p.292).
     assert_eq!(m.sio_read(0x014), 0);
     m.set_input_value(3, true);
-    assert_eq!(m.sio_read(0x004), 0);
+    assert_eq!(m.sio_read(0x004), 1 << 3);
 }
 
 #[test]

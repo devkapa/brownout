@@ -427,16 +427,18 @@ export function bootloaderNotRunWarning(componentId: string, kind: string, since
 }
 
 /**
- * PICOWDG (release blocker 74 interim): the host reset a Raspberry Pi Pico, whose RP2040 reset the core does not model
- * yet; the board runs on. Latched once per board at the first such call (`since`). Not classic's.
+ * An Uno's or Nano's program counter entered erased flash (0xFFFF) below the boot section: the sketch ran off its end,
+ * or jumped into flash it never filled. The AVR Instruction Set Manual (DS40002198B) defines no instruction 0xFFFF;
+ * the core steps over it (PC + 1, one cycle) and says so. Raised once per run at that instant (`since`), from the
+ * board's report (`bo_engine_board_call` op 19). Not classic's.
  */
-export function picoResetUnsupportedWarning(componentId: string, since: number): SimWarning {
+export function erasedFlashExecutedWarning(componentId: string, since: number): SimWarning {
   return {
     componentId,
-    code: "pico_reset_unsupported",
+    code: "avr_erased_flash_executed",
     since,
-    message: `${componentId} was not reset: the Raspberry Pi Pico's reset is not modelled yet, so its program kept running.`,
-    detail: "Reload the circuit to start the program again.",
+    message: `${componentId} ran into empty flash memory: the sketch ran past its last instruction or jumped to an address that holds no code. What a real chip does there is not defined.`,
+    detail: "Erased flash reads 0xFFFF, which the AVR instruction set does not define (DS40002198B); the simulator runs it as a one-cycle no-operation.",
   };
 }
 

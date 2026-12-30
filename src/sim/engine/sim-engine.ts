@@ -703,7 +703,7 @@ export type SimWarningCode =
   | "rail_ic_power_chatter"
   | "gate_loop_oscillation"
   | "bootloader_not_run"
-  | "pico_reset_unsupported";
+  | "avr_erased_flash_executed";
 
 /**
  * A latched, session-only advisory: a condition the engine measured (or saw

@@ -25,7 +25,11 @@
  * writing a one to it or by its interrupt, not when the next frame starts. UDRE is a level: entering its interrupt
  * leaves it set, so the handler runs until it fills UDR or turns UDRIE off. Writing UCSRA no longer clears UDRE and
  * RXC (avr8js stores only MPCM and U2X), since those flags are read-only on the chip. A byte is reported to the host
- * when its frame starts on the wire, not when it is written to UDR.
+ * when its frame starts on the wire, not when it is written to UDR. avr8js sends whether or not TXEN is set; here a
+ * byte written while the transmitter is off waits in UDR (UDRE clear) until TXEN is set: the datasheet empties the
+ * buffer only when "the Transmitter is enabled"; that the waiting byte then goes out is this model's reading. Clearing
+ * TXEN turns the transmitter off once the shift register and UDR are both empty, so a byte written while a frame is
+ * still going out is sent too. PRR.PRUSART0, which stops the USART's clock, is not modelled.
  *
  * USART receive. avr8js holds one received byte, sets RXC when the whole frame has arrived, and lets the next frame
  * overwrite a byte nobody read. The 328P samples each bit at its middle (samples 8, 9 and 10 of 16, or 4, 5 and 6 of
@@ -99,6 +103,7 @@ const UCSRA_DOR = 0x8;
 const UCSRA_U2X = 0x2;
 const UCSRA_MPCM = 0x1;
 const UCSRB_RXEN = 0x10;
+const UCSRB_TXEN = 0x8;
 // usart.js's UCSRA_CFG_MASK: the bits whose change is a configuration change.
 const UCSRA_CFG_MASK = UCSRA_U2X;
 
@@ -316,6 +321,11 @@ export class Usart328 {
         this.rxGeneration++;
       }
       this.updateRx();
+      if (value & UCSRB_TXEN && !this.shifting && this.pending >= 0) {
+        const waiting = this.pending;
+        this.pending = -1;
+        this.begin(waiting);
+      }
       if (this.pending < 0) cpu.setInterruptFlag(this.udre);
       else cpu.clearInterrupt(this.udre);
       if (value & UCSRB_RXEN && !(oldValue & UCSRB_RXEN)) this.feed();
@@ -339,7 +349,7 @@ export class Usart328 {
   // interrupt-fed stream (HardwareSerial's) would stop after one byte.
   private write(value: number): void {
     if (this.pending >= 0) return; // UDRE clear: the datasheet has the transmitter ignore the write
-    if (!this.shifting) {
+    if (!this.shifting && this.cpu.data[UCSRB]! & UCSRB_TXEN) {
       this.begin(value);
       this.cpu.setInterruptFlag(this.udre);
       return;

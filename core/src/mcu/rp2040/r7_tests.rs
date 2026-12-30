@@ -75,8 +75,6 @@ fn an_input_read_stops_before_the_instruction_and_reads_the_level_set_then() {
     // GP14 as an input (FUNCSEL SIO, IE is on at reset); the host's level
     // at this instant is what the instruction reads.
     b.m.write_u32(IO_BANK0 + 8 * 14 + 4, 5);
-    // Reference quirk: the pad resets with IE clear (0x36, datasheet 0x56).
-    b.m.write_u32(0x4001_c000 + 4 + 4 * 14, 0x56);
     b.set_input(14, true);
     assert_eq!(b.advance(1e6, true), Stop::Deadline);
     assert_eq!(b.m.cpu.r[2] & (1 << 14), 1 << 14);
@@ -99,7 +97,7 @@ fn an_io_bank_status_read_is_an_input_read_too() {
 fn an_output_reads_back_the_level_it_drives() {
     // set; read GPIO_IN into r2; spin.
     let mut m = led_machine(&[str_imm(1, 0, 5), ldr_imm(2, 0, 1), B_SELF]);
-    // IE on, as pico-sdk's gpio_set_function leaves it (the reference resets it clear).
+    // IE on, as pico-sdk's gpio_set_function leaves it (also the reset value, Table 346 p.292).
     m.write_u32(0x4001_c000 + 4 + 4 * LED, 0x56);
     let mut b = PicoBoard::from_machine(m);
     while b.advance(1e6, true) != Stop::Deadline {}
@@ -113,8 +111,12 @@ fn an_output_reads_back_the_level_it_drives() {
 fn a_level_the_input_buffer_does_not_pass_on_latches_no_edge() {
     let mut b = PicoBoard::from_machine(led_machine(&[B_SELF]));
     assert_eq!(b.m.sio.gpio[14].irq_status, 1);
+    // IE is set at reset (Table 346 p.292): clear it. The IE change re-feeds
+    // the (low) level, latching EDGE_LOW as rp2040js's setInputValue does.
+    b.m.write_u32(0x4001_c000 + 4 + 4 * 14, 0x16);
+    let before = b.m.sio.gpio[14].irq_status;
     b.set_input(14, true);
-    assert_eq!(b.m.sio.gpio[14].irq_status, 1);
+    assert_eq!(b.m.sio.gpio[14].irq_status, before);
 }
 
 #[test]

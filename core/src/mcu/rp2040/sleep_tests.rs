@@ -52,6 +52,15 @@ pub(super) fn micropython_sleeps(script: &str, from_nanos: f64, until_nanos: f64
             if before >= from_nanos { log.waited += 1; log.asleep_nanos += dn; }
             continue;
         }
+        if b.m.stop == Some(Stop::Core1Wake) {
+            // PICO2C: an SEV woke core 1 in its boot ROM wait; it runs (with
+            // core 0, as the board would) until it sleeps again.
+            b.m.stop = None;
+            b.m.dual_enter();
+            while b.m.core_runnable(1) && b.m.step_dual() {}
+            b.m.switch_to(0);
+            continue;
+        }
         if let Some(s) = b.m.stop {
             panic!("stopped {s:?} at {} ns", b.m.clock.nanos);
         }

@@ -42,12 +42,12 @@ const SPINLOCK_ST: u32 = 0x05c;
 const FIFO_ST: u32 = 0x050;
 const FIFO_WR: u32 = 0x054;
 const FIFO_RD: u32 = 0x058;
-const FIFO_ST_VLD: u32 = 1 << 0;
-const FIFO_ST_RDY: u32 = 1 << 1;
-const FIFO_ST_WOF: u32 = 1 << 2;
-const FIFO_ST_ROE: u32 = 1 << 3;
+pub(crate) const FIFO_ST_VLD: u32 = 1 << 0;
+pub(crate) const FIFO_ST_RDY: u32 = 1 << 1;
+pub(crate) const FIFO_ST_WOF: u32 = 1 << 2;
+pub(crate) const FIFO_ST_ROE: u32 = 1 << 3;
 /// Each FIFO is eight words deep (2.3.1.4 p.30).
-const FIFO_DEPTH: usize = 8;
+pub(crate) const FIFO_DEPTH: usize = 8;
 const SPINLOCK0: u32 = 0x100;
 const SPINLOCK31: u32 = 0x17c;
 /// INTERP0 occupies 0x080..0x0bf, INTERP1 the same layout at 0x0c0.
@@ -102,6 +102,10 @@ pub struct Pin {
     pub irq_enable_mask: u32,
     pub irq_force_mask: u32,
     pub irq_status: u32,
+    /// PICO2C: core 1's PROC1_INTE/INTF bits for this pin (Table 284 p.239);
+    /// the two above are PROC0's. The status (INTR) is shared.
+    pub irq1_enable_mask: u32,
+    pub irq1_force_mask: u32,
     /// GATE3J: the level the input buffer last passed on through
     /// [`Rp2040::board_set_input_value`] (classic `latchEdgesOnChange`'s `last`).
     pub fed_level: bool,
@@ -118,10 +122,15 @@ impl Pin {
             // reset state (InputPullDown).
             last_value: PIN_INPUT,
             ctrl: 0x1f,
+            // rp2040js's reset for every pad (IE clear, DRIVE 12 mA).
+            // `Sio::new` replaces it with the datasheet values
+            // (PAD_RESET_GPIO, PAD_RESET_QSPI).
             pad_value: 0b0110110,
             irq_enable_mask: 0,
             irq_force_mask: 0,
             irq_status: 0,
+            irq1_enable_mask: 0,
+            irq1_force_mask: 0,
             fed_level: false,
         }
     }
@@ -136,6 +145,11 @@ impl Pin {
     }
     fn irq_value(&self) -> bool {
         apply_override(self.raw_interrupt(), (self.ctrl >> 28) & 0x3)
+    }
+    /// Core 1's interrupt from this pin: its PROC1 masks, the same CTRL
+    /// IRQOVER as PROC0's (the reference's rule, applied to each core).
+    pub(crate) fn irq1_value(&self) -> bool {
+        apply_override((self.irq_status & self.irq1_enable_mask) | self.irq1_force_mask != 0, (self.ctrl >> 28) & 0x3)
     }
 }
 
@@ -158,20 +172,14 @@ pub struct Sio {
     pub interp1: Interpolator,
     pub gpio: [Pin; NUM_GPIO],
     pub qspi: [Pin; NUM_QSPI],
-    /// CORE1R (blocker 69): core 0's RX FIFO (core 1 -> core 0), oldest
-    /// first, `fifo_rx_len` words valid. Core 1 is never run: it is held in
-    /// its bootrom wait (2.8.2 p.132), which echoes every word core 0 sends
-    /// (`Rp2040::fifo_write`).
+    /// The running core's RX FIFO (written by the other core), oldest
+    /// first, `fifo_rx_len` words valid (PICO2C: the parked core's is in
+    /// `Rp2040::other`).
     pub fifo_rx: [u32; FIFO_DEPTH],
     pub fifo_rx_len: u32,
-    /// The sticky ROE and WOF bits of core 0's FIFO_ST (Table 37 p.52).
+    /// The sticky ROE and WOF bits of the running core's FIFO_ST (Table 37
+    /// p.52).
     pub fifo_sticky: u32,
-    /// How far the words core 0 sent match the launch sequence
-    /// `0, 0, 1, VTOR, SP, entry` (2.8.2 p.132-133), and the VTOR and SP
-    /// received.
-    pub launch_seq: u32,
-    pub launch_vtor: u32,
-    pub launch_sp: u32,
 }
 
 impl Default for Sio {
@@ -180,15 +188,31 @@ impl Default for Sio {
     }
 }
 
+/// PADS_BANK0 GPIO0..GPIO29 reset (RP2040 datasheet 2.19.6.3 Table 346
+/// p.292): OD 0, IE 1, DRIVE 1 (4 mA), PUE 0, PDE 1, SCHMITT 1, SLEWFAST 0.
+/// The model reads IE, PUE and PDE; OD, DRIVE, SCHMITT and SLEWFAST are
+/// stored and read back only.
+pub const PAD_RESET_GPIO: u32 = 0x56;
+
+/// PADS_QSPI reset per pad, in register order (0x04 SCLK, 0x08-0x14 SD0-SD3,
+/// 0x18 SS), which is the `qspi` array's order for the pad registers (RP2040
+/// datasheet 2.19.6.4 Tables 351-356 pp.294-297). All: OD 0, IE 1, DRIVE 1
+/// (4 mA), SCHMITT 1, SLEWFAST 0. SCLK pulls down (0x56), SD0-SD3 have no
+/// pull (0x52), SS pulls up (0x5a). Nothing drives a QSPI pin's input in the
+/// model, so the pulls are stored and read back only.
+pub const PAD_RESET_QSPI: [u32; NUM_QSPI] = [0x56, 0x52, 0x52, 0x52, 0x52, 0x5a];
+
 impl Sio {
     pub fn new() -> Self {
         let mut gpio = [Pin::new(0); NUM_GPIO];
         for (i, p) in gpio.iter_mut().enumerate() {
             *p = Pin::new(i as u32);
+            p.pad_value = PAD_RESET_GPIO;
         }
         let mut qspi = [Pin::new(0); NUM_QSPI];
         for (i, p) in qspi.iter_mut().enumerate() {
             *p = Pin::new(i as u32);
+            p.pad_value = PAD_RESET_QSPI[i];
         }
         Sio {
             gpio_value: 0,
@@ -208,9 +232,6 @@ impl Sio {
             fifo_rx: [0; FIFO_DEPTH],
             fifo_rx_len: 0,
             fifo_sticky: 0,
-            launch_seq: 0,
-            launch_vtor: 0,
-            launch_sp: 0,
         }
     }
 
@@ -255,6 +276,7 @@ impl Rp2040 {
             self.halt(super::Stop::InputRead { address: super::core::SIO_START + offset });
             return 0;
         }
+        let (cpuid, tx_ready) = (self.active as u32, self.fifo_tx_ready());
         let sio = &mut self.sio;
         match offset {
             GPIO_IN => {
@@ -281,18 +303,20 @@ impl Rp2040 {
             GPIO_HI_OE => sio.qspi_gpio_output_enable,
             GPIO_OUT_SET | GPIO_OUT_CLR | GPIO_OUT_XOR | GPIO_OE_SET | GPIO_OE_CLR | GPIO_OE_XOR | GPIO_HI_OUT_SET
             | GPIO_HI_OUT_CLR | GPIO_HI_OUT_XOR | GPIO_HI_OE_SET | GPIO_HI_OE_CLR | GPIO_HI_OE_XOR => 0,
-            CPUID => 0,
-            FIFO_ST => (if sio.fifo_rx_len > 0 { FIFO_ST_VLD } else { 0 }) | FIFO_ST_RDY | sio.fifo_sticky,
+            CPUID => cpuid,
+            FIFO_ST => (if sio.fifo_rx_len > 0 { FIFO_ST_VLD } else { 0 }) | (if tx_ready { FIFO_ST_RDY } else { 0 }) | sio.fifo_sticky,
             FIFO_RD => {
                 if sio.fifo_rx_len == 0 {
                     // Table 37 ROE: the read is ignored by the FIFO; Table 39
                     // leaves the value undefined. 0 here.
                     sio.fifo_sticky |= FIFO_ST_ROE;
+                    self.fifo_irq_update();
                     return 0;
                 }
                 let v = sio.fifo_rx[0];
                 sio.fifo_rx.copy_within(1.., 0);
                 sio.fifo_rx_len -= 1;
+                self.fifo_irq_update();
                 v
             }
             SPINLOCK_ST => sio.spin_lock,
@@ -352,7 +376,11 @@ impl Rp2040 {
             GPIO_HI_OE_CLR => sio.qspi_gpio_output_enable &= !value,
             GPIO_HI_OE_XOR => sio.qspi_gpio_output_enable ^= value & GPIO_MASK,
             // Writing any value clears ROE and WOF (2.3.1.4 p.31).
-            FIFO_ST => sio.fifo_sticky = 0,
+            FIFO_ST => {
+                sio.fifo_sticky = 0;
+                self.fifo_irq_update();
+                return;
+            }
             FIFO_WR => {
                 self.fifo_write(value);
                 return;
@@ -403,57 +431,6 @@ impl Rp2040 {
         }
     }
 
-    /// CORE1R (ruling 61 (e), blocker 69): a word core 0 writes to its TX
-    /// FIFO, which only core 1 reads. The port runs core 0 alone (CPUID 0);
-    /// core 1 stays in the bootrom's wait for the launch sequence (2.8.2
-    /// p.132: core 1 "sleeps ... until woken by user code, via the
-    /// mailbox"), which reads each word and echoes it back, so core 0 moves
-    /// through the sequence `0, 0, 1, VTOR, SP, entry` as on the chip
-    /// (pico-sdk `multicore_launch_core1_raw`). When the entry word arrives,
-    /// core 1 would start running the program: the machine halts there with
-    /// `Stop::Core1Launch` instead of running it on one core. A write while
-    /// core 1 is held off by PSM FRCE_OFF.proc1 is not read by anyone and
-    /// stays in the TX FIFO, which this port does not keep (CORE1R NOTES).
-    fn fifo_write(&mut self, value: u32) {
-        if self.periph.psm.frce_off & PSM_PROC1 != 0 {
-            return;
-        }
-        let sio = &mut self.sio;
-        let seq = sio.launch_seq;
-        sio.launch_seq = match (seq, value) {
-            (0 | 1, 0) => seq + 1,
-            (2, 0) => 2,
-            (2, 1) => 3,
-            (3, v) => {
-                sio.launch_vtor = v;
-                4
-            }
-            (4, v) => {
-                sio.launch_sp = v;
-                5
-            }
-            (5, entry) => {
-                let (vtor, sp) = (sio.launch_vtor, sio.launch_sp);
-                sio.launch_seq = 0;
-                self.halt(super::Stop::Core1Launch { entry, sp, vtor });
-                return;
-            }
-            (_, 0) => 1,
-            _ => 0,
-        };
-        self.fifo_push_rx(value);
-    }
-
-    /// Core 1 pushes `value` to core 0's RX FIFO; a full FIFO drops it and
-    /// raises WOF on core 1's side, which core 0 cannot see (Table 37).
-    pub(crate) fn fifo_push_rx(&mut self, value: u32) {
-        let sio = &mut self.sio;
-        if (sio.fifo_rx_len as usize) < FIFO_DEPTH {
-            sio.fifo_rx[sio.fifo_rx_len as usize] = value;
-            sio.fifo_rx_len += 1;
-        }
-    }
-
     /// `GPIOPin.checkForUpdates`: a changed drive state reaches the pin's
     /// listeners, which the harness records as pin events.
     pub(crate) fn gpio_check_for_updates(&mut self, i: usize) {
@@ -488,12 +465,14 @@ impl Rp2040 {
             self.set_input_value(pin, value);
             return;
         }
-        let (status, mask) = (p.irq_status, p.irq_enable_mask);
+        let (status, mask, mask1) = (p.irq_status, p.irq_enable_mask, p.irq1_enable_mask);
         p.irq_enable_mask = 0;
+        p.irq1_enable_mask = 0;
         self.set_input_value(pin, value);
         let p = &mut self.sio.gpio[i];
         p.irq_status = status;
         p.irq_enable_mask = mask;
+        p.irq1_enable_mask = mask1;
     }
 
     /// `GPIOPin.setInputValue`, for the GPIOs a host drives or a pad
@@ -506,7 +485,7 @@ impl Rp2040 {
         }
         let p = &mut self.sio.gpio[i];
         p.raw_input_value = value;
-        let prev_irq = p.irq_value();
+        let prev_irq = (p.irq_value(), p.irq1_value());
         if value && p.input_enable() {
             p.irq_status |= IRQ_EDGE_HIGH | IRQ_LEVEL_HIGH;
             p.irq_status &= !IRQ_LEVEL_LOW;
@@ -514,19 +493,13 @@ impl Rp2040 {
             p.irq_status |= IRQ_EDGE_LOW | IRQ_LEVEL_LOW;
             p.irq_status &= !IRQ_LEVEL_HIGH;
         }
-        if p.irq_value() != prev_irq {
-            self.update_io_interrupt();
+        if (p.irq_value(), p.irq1_value()) != prev_irq {
+            self.io_update_interrupt();
         }
         if self.sio.gpio[i].ctrl & 0x1f == FUNCTION_PWM {
             self.pwm_gpio_on_input(i);
         }
         self.pio_pin_input_changed(i);
-    }
-
-    /// `RP2040.updateIOInterrupt`.
-    fn update_io_interrupt(&mut self) {
-        let any = self.sio.gpio.iter().any(|p| p.irq_value());
-        self.set_interrupt(IRQ_IO_BANK0, any);
     }
 }
 
@@ -544,6 +517,8 @@ impl crate::snapshot::HeapBytes for Pin {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.irq_enable_mask, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.irq_force_mask, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.irq_status, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.irq1_enable_mask, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.irq1_force_mask, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.fed_level, w); }
         n
     }
@@ -570,9 +545,6 @@ impl crate::snapshot::HeapBytes for Sio {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.fifo_rx, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.fifo_rx_len, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.fifo_sticky, w); }
-        { n += crate::snapshot::HeapBytes::heap_bytes(&self.launch_seq, w); }
-        { n += crate::snapshot::HeapBytes::heap_bytes(&self.launch_vtor, w); }
-        { n += crate::snapshot::HeapBytes::heap_bytes(&self.launch_sp, w); }
         n
     }
 }

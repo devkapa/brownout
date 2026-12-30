@@ -154,8 +154,9 @@ const EMPTY_BYTES = new Uint8Array(0);
 // ── Intel HEX parser ──────────────────────────────────────────────────────
 
 /** Parse Intel HEX text into a byte array at offset 0. */
-export function parseIntelHex(hex: string): Uint8Array {
+export function parseIntelHex(hex: string, fill = 0): Uint8Array {
   const flash = new Uint8Array(FLASH_WORDS * 2);
+  if (fill !== 0) flash.fill(fill);
   let baseAddr = 0;
 
   for (const rawLine of hex.split(/\r?\n/)) {

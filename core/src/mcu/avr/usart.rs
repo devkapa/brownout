@@ -92,9 +92,14 @@ pub struct Usart {
     /// starts. Receive: a frame lands in a two-level FIFO at the first stop
     /// bit's middle sample, a third waits in the shift register, a fourth
     /// start bit overruns it (DOR on the next frame read), and disabling the
-    /// receiver flushes it. Writing UCSRA keeps the read-only UDRE, RXC and
-    /// DOR flags, and UCSRB writes leave RXC and UDRE as the buffers have
-    /// them. Off, this is usart.js.
+    /// receiver flushes it. A byte written while the transmitter is off waits
+    /// in UDR (UDRE clear) until TXEN is set: the datasheet empties the buffer
+    /// only when "the Transmitter is enabled"; that the waiting byte then goes
+    /// out is this model's reading. Clearing TXEN turns the transmitter off
+    /// once the shift register and UDR are both empty, so a byte written while
+    /// a frame is still going out is sent too. Writing UCSRA keeps the read-
+    /// only UDRE, RXC and DOR flags, and UCSRB writes leave RXC and UDRE as
+    /// the buffers have them. Off, this is usart.js.
     pub datasheet: bool,
     /// A frame is in the transmit shift register (datasheet model only).
     pub tx_shifting: bool,
@@ -469,6 +474,10 @@ impl Cpu {
                 u.rx_generation = u.rx_generation.wrapping_add(1);
             }
             self.usart_update_rx();
+            if value & UCSRB_TXEN != 0 && !self.usart().tx_shifting && self.usart().tx_pending >= 0 {
+                let waiting = std::mem::replace(&mut self.usart_mut().tx_pending, -1);
+                self.usart_tx_begin(waiting as u8);
+            }
             if self.usart().tx_pending < 0 {
                 self.set_interrupt_flag(udre);
             } else {
@@ -523,7 +532,7 @@ impl Cpu {
                 // UDRE clear: the datasheet has the transmitter ignore it.
                 return false;
             }
-            if !self.usart().tx_shifting {
+            if !self.usart().tx_shifting && self.usart_tx_enable() {
                 self.usart_tx_begin(value);
                 // UDRE is a level on the chip; the reference clears it when
                 // it takes the interrupt, so it is raised again whenever UDR

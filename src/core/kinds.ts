@@ -818,7 +818,7 @@ export const CORE_RECORD_SHAPES: ReadonlyMap<number, CoreRecordShape> = new Map<
   [CORE_KIND_CODES.arduino_uno, { pins: 22, pinsMax: 24, params: 3, blob: { atLeast: 21 }, liveParams: [] }],
   [CORE_KIND_CODES.arduino_nano, { pins: 24, pinsMax: 26, params: 3, blob: { atLeast: 23 }, liveParams: [] }],
   // W7-R7d: `[3v3, gnd, 27 logic pins]`, `[vcc, usb_power, idle, stepS]`, blob `[slotBase, flags x 27, n, rom x n, m, flash x m, script...]`.
-  [CORE_KIND_CODES.raspberry_pi_pico, { pins: 29, pinsMax: 29, params: 4, blob: { atLeast: 30 }, liveParams: [] }],
+  [CORE_KIND_CODES.raspberry_pi_pico, { pins: 29, pinsMax: 30, params: 4, blob: { atLeast: 30 }, liveParams: [] }],
   // `[vcc, gnd, data]`, the 13 IC params then `[variant, humidity, celsius]`, blob `[slotBase, dataFlags, board + 1, boardPin]`.
   // W4AVR-34: blob `[slotBase, 0, (board + 1, pin) ...]`, every board with an I/O pin on DATA.
   [CORE_KIND_CODES.dht, { pins: 3, pinsMax: 3, params: CORE_IC_PARAM_COUNT + 3, blob: { atLeast: 4 }, liveParams: [] }],

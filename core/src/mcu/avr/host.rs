@@ -342,6 +342,9 @@ pub struct BoardHost {
     /// (`Power::boot_skip`). `boot_skip` reports it, or the present
     /// machine's.
     boot_skip_t: Option<f64>,
+    /// The time of the run's first entry into erased application flash, once
+    /// a reset has replaced the machine that made it (`erased_run`).
+    erased_t: Option<f64>,
     /// BOOTPOR: the MCUSR flag the present power loss will leave (`boot::PORF`
     /// or `BORF`), 0 while the supply has not been lost.
     lost: u8,
@@ -374,10 +377,11 @@ impl BoardHost {
     /// cannot be missed. The spare checkpoint is an allocation kept for
     /// reuse, never state (its clone is empty): each side keeps its own.
     pub fn copy_from(&mut self, src: &Self) {
-        let BoardHost { board, origin_time, origin_cycle, lead, pending, shown, queued, off_since, given, checkpoint, spare: _, serial_mark, bus_mark, serial_at_mark, bus_at_mark, spans, dbg, paused_time, resumed, servos, heard, lcds, mxs, heard_mask, ran_from, adc_reference, ext_low, ext_held, held, carried, boot_skip_t, lost, power_skip_t, carried_bus } = src;
+        let BoardHost { board, origin_time, origin_cycle, lead, pending, shown, queued, off_since, given, checkpoint, spare: _, serial_mark, bus_mark, serial_at_mark, bus_at_mark, spans, dbg, paused_time, resumed, servos, heard, lcds, mxs, heard_mask, ran_from, adc_reference, ext_low, ext_held, held, carried, boot_skip_t, erased_t, lost, power_skip_t, carried_bus } = src;
         self.ext_low = *ext_low;
         self.carried.clone_from(carried);
         self.boot_skip_t = *boot_skip_t;
+        self.erased_t = *erased_t;
         self.lost = *lost;
         self.power_skip_t = *power_skip_t;
         self.carried_bus.clone_from(carried_bus);
@@ -454,7 +458,7 @@ impl BoardHost {
         for (pin, s) in shown.iter_mut().enumerate() {
             *s = board.drive_state(pin);
         }
-        BoardHost { board, origin_time: start, origin_cycle: 0, lead: 0, pending: None, shown, queued: Vec::new(), off_since: None, given: 0, checkpoint: None, spare: CheckpointSpare(None), serial_mark: 0, bus_mark: 0, serial_at_mark: 0, bus_at_mark: 0, spans: Vec::new(), dbg: Debugger::default(), paused_time: 0.0, resumed: None, servos: Vec::new(), heard: Vec::new(), lcds: Vec::new(), mxs: Vec::new(), heard_mask: 0, ran_from: 0, adc_reference: (5.0, None), ext_low: false, ext_held: false, held: false, carried: Vec::new(), boot_skip_t: None, lost: 0, power_skip_t: None, carried_bus: Vec::new() }
+        BoardHost { board, origin_time: start, origin_cycle: 0, lead: 0, pending: None, shown, queued: Vec::new(), off_since: None, given: 0, checkpoint: None, spare: CheckpointSpare(None), serial_mark: 0, bus_mark: 0, serial_at_mark: 0, bus_at_mark: 0, spans: Vec::new(), dbg: Debugger::default(), paused_time: 0.0, resumed: None, servos: Vec::new(), heard: Vec::new(), lcds: Vec::new(), mxs: Vec::new(), heard_mask: 0, ran_from: 0, adc_reference: (5.0, None), ext_low: false, ext_held: false, held: false, carried: Vec::new(), boot_skip_t: None, erased_t: None, lost: 0, power_skip_t: None, carried_bus: Vec::new() }
     }
 
     /// A board powered from `start` (it is checked at the first `service`),
@@ -1160,6 +1164,16 @@ impl BoardHost {
         })
     }
 
+    /// The time the sketch first ran into erased application flash, once it
+    /// has come at `now`; `None` while it has not. The host raises the
+    /// `avr_erased_flash_executed` warning from it (op 19).
+    pub fn erased_run(&self, now: f64) -> Option<f64> {
+        self.erased_t.or_else(|| {
+            let c = self.board.cpu.pw.erased_run?;
+            (c <= self.drain_limit(now)).then(|| self.event_time(c))
+        })
+    }
+
     /// BOOTPOR: the time of the run's first power-on or brown-out reset that
     /// ran no bootloader because none is registered (op 18). No warning: a
     /// board's bootloader hands a power-on straight to the sketch, so the run
@@ -1311,6 +1325,7 @@ impl BoardHost {
             }
             17 => out.extend(self.boot_skip(now)),
             18 => out.extend(self.power_skip()),
+            19 => out.extend(self.erased_run(now)),
             _ => return Err(format!("board call: unknown op {op}")),
         }
         Ok(false)
@@ -1452,6 +1467,12 @@ impl BoardHost {
         // vector: the registered bootloader in the boot section, or the
         // sketch at word 0 with none (boot.rs `reset_vector_of`).
         let ext = std::mem::take(&mut self.ext_held);
+        // The old machine's entry into erased flash outlives it, if it came by
+        // this reset.
+        if self.erased_t.is_none() {
+            let by = at.min(self.board.cpu.cycles);
+            self.erased_t = self.board.cpu.pw.erased_run.filter(|&c| c <= by).map(|c| self.event_time(c));
+        }
         let mut fresh = AvrBoard::new((*self.board.cpu.prog).clone());
         fresh.cpu.eeprom_memory_mut().copy_from_slice(self.board.cpu.eeprom_memory());
         if lost != super::boot::PORF {
@@ -1783,6 +1804,7 @@ impl crate::snapshot::HeapBytes for BoardHost {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.held, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.carried, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.boot_skip_t, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.erased_t, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.lost, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.power_skip_t, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.carried_bus, w); }

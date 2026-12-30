@@ -117,6 +117,10 @@ pub struct PicoBoard {
 const SERIAL_KEEP: usize = 4096;
 const SERIAL_CAP: usize = 8192;
 
+/// PICO2C: [`PicoBoard::take_stop`]'s marker for the internal
+/// [`MachineStop::Core1Wake`] (core 1 became runnable); never returned.
+const CORE1_WAKE: Stop = Stop::Halt(MachineStop::Core1Wake);
+
 impl PicoBoard {
     /// `RP2040Mcu.boot()`: the boot ROM, the firmware's UF2 in flash, the
     /// PC at the flash's XIP base (boot2), and the flash sealed as the
@@ -168,6 +172,12 @@ impl PicoBoard {
                 p.irq_status = IRQ_LEVEL_LOW;
             }
         }
+        // PICO2C (review R-A): core 1 runs the boot ROM from power-on to
+        // its WFE wait for the launch (dualcore.rs). A machine with no ROM
+        // (some tests) has no core 1 to run.
+        if m.bootrom.get(1).is_some_and(|&v| v != 0) {
+            m.core1_power_on();
+        }
         let snaps = Snapshots::seal(&mut m);
         m.input_trap = true;
         m.adc_trap = true;
@@ -184,14 +194,18 @@ impl PicoBoard {
     }
 
     /// The level the circuit gives GPIO `pin` (`GPIOPin.setInputValue`).
-    pub fn set_input(&mut self, pin: usize, level: bool) {
-        let Some(p) = self.m.sio.gpio.get(pin) else { return };
+    /// Whether the level changed anything (PICO2C-I: the host logs only
+    /// those for its reset replay).
+    pub fn set_input(&mut self, pin: usize, level: bool) -> bool {
+        let Some(p) = self.m.sio.gpio.get(pin) else { return false };
         // GATE3J: a level that changes neither the pad nor what its input
         // buffer last passed on is a no-op (classic gives it every step).
         if p.raw_input_value != level || (level && p.pad_value & 0x40 != 0) != p.fed_level {
             self.m.board_set_input_value(pin as u32, level);
             self.collect_edges();
+            return true;
         }
+        false
     }
 
     /// The raw value ADC channel `channel` converts (0-4095 counts scale,
@@ -201,13 +215,14 @@ impl PicoBoard {
     }
 
     /// W7-R7 P2: the GPIOs whose IO_BANK0 interrupt is enabled for the
-    /// core (PROC0_INTE, any of level low/high, edge low/high): a level the
+    /// core (PROC0_INTE, or PROC1_INTE for core 1 (PICO2C), any of level
+    /// low/high, edge low/high): a level the
     /// circuit changes there can raise an interrupt, so the host gives it
     /// at the instant it changes, not at the program's next read.
     /// W7-R7c: and the GPIOs a running PIO machine reads
     /// (`Rp2040::pio_input_pins`): the PIO reads pins on its own clock.
     pub fn interrupt_inputs(&self) -> u32 {
-        let irq = self.m.sio.gpio.iter().enumerate().filter(|(_, p)| p.irq_enable_mask != 0).fold(0, |m, (i, _)| m | 1 << i);
+        let irq = self.m.sio.gpio.iter().enumerate().filter(|(_, p)| p.irq_enable_mask | p.irq1_enable_mask != 0).fold(0, |m, (i, _)| m | 1 << i);
         irq | self.m.pio_input_pins()
     }
 
@@ -319,12 +334,67 @@ impl PicoBoard {
         if self.m.tick_resume.is_some() {
             self.m.resume_tick();
             if let Some(s) = self.take_stop() {
-                return s;
+                if s != CORE1_WAKE {
+                    return s;
+                }
             }
             if self.collect_edges() && stop_at_edges {
                 return Stop::Edge;
             }
         }
+        // PICO2C: the single-core loop while core 1 sleeps, the interleave
+        // while it runs (dualcore.rs); each hands over to the other.
+        loop {
+            if self.m.core_runnable(1) {
+                let s = self.advance_dual(end_nanos, stop_at_edges);
+                self.m.switch_to(0);
+                if let Some(s) = s {
+                    return s;
+                }
+            }
+            let s = self.advance_single(end_nanos, stop_at_edges);
+            if s != CORE1_WAKE {
+                return s;
+            }
+        }
+    }
+
+    /// PICO2C: both cores interleaved by instruction (`mcu::dual`) until
+    /// the deadline, a stop, or core 1 asleep again (`None`).
+    fn advance_dual(&mut self, end_nanos: f64, stop_at_edges: bool) -> Option<Stop> {
+        self.m.dual_enter();
+        while self.m.clock.nanos < end_nanos {
+            if !self.m.core_runnable(1) {
+                return None;
+            }
+            let ran = if self.resume_untrapped {
+                self.resume_untrapped = false;
+                self.m.input_trap = false;
+                let ran = self.m.step_dual();
+                self.m.input_trap = true;
+                ran
+            } else {
+                self.m.step_dual()
+            };
+            if let Some(s) = self.take_stop() {
+                if s != CORE1_WAKE {
+                    return Some(s);
+                }
+            }
+            if !ran {
+                return None;
+            }
+            if self.collect_edges() && stop_at_edges {
+                return Some(Stop::Edge);
+            }
+        }
+        self.collect_serial();
+        Some(Stop::Deadline)
+    }
+
+    /// The single-core loop: core 1 asleep or absent. Returns
+    /// [`CORE1_WAKE`] when an event wakes core 1.
+    fn advance_single(&mut self, end_nanos: f64, stop_at_edges: bool) -> Stop {
         while self.m.clock.nanos < end_nanos {
             if self.m.cpu.waiting {
                 let next = self.m.clock.alarms.first().map(|&(_, at)| at);
@@ -379,6 +449,8 @@ impl PicoBoard {
                 self.resume_untrapped = true;
                 Stop::InputRead { address }
             }
+            // PICO2C: not a halt; the caller switches loops.
+            MachineStop::Core1Wake => CORE1_WAKE,
             MachineStop::AdcSample => {
                 // Edges of the step the sample cut into are already due.
                 self.collect_edges();
@@ -389,6 +461,34 @@ impl PicoBoard {
                 Stop::Halt(other)
             }
         })
+    }
+
+    /// PICO2C-G: the host's reset at the board's clock: a RUN pulse, or with
+    /// `upload` the boot ROM's reboot after a UF2 write (`restart.rs`). A
+    /// halted board runs again; what the instruction a stop cut short would
+    /// have done is gone with the core's state.
+    pub fn host_reset(&mut self, upload: bool) {
+        self.halted = None;
+        self.m.stop = None;
+        self.m.tick_resume = None;
+        self.resume_untrapped = false;
+        if upload {
+            self.m.upload_reset();
+        } else {
+            self.m.run_reset();
+        }
+        // Core 1's power-on asks the loop to interleave: advance does.
+        if matches!(self.m.stop, Some(MachineStop::Core1Wake)) {
+            self.m.stop = None;
+        }
+        self.collect_edges();
+    }
+
+    /// PICO2C-G: drops the CDC bytes seen after `limit_nanos` (a reset
+    /// took back the run-ahead that wrote them).
+    pub fn drop_serial_after(&mut self, limit_nanos: f64) {
+        let n = self.serial.partition_point(|&(t, _)| t <= limit_nanos);
+        self.serial.truncate(n);
     }
 
     /// The machine's cycle count at its clock (8 ns per cycle).

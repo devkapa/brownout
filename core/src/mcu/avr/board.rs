@@ -150,6 +150,8 @@ const STORE_CHECK: u8 = 4;
 /// A store that can reach EIMSK or PCMSKn: OUT, SBI or CBI on EIMSK, an STS
 /// to EIMSK or PCMSKn, or a store through a pointer.
 const IRQ_CHECK: u8 = 8;
+/// An erased (0xFFFF) word: running it is reported (`AvrBoard::note_erased`).
+const ERASED_WORD: u8 = 16;
 const EIMSK: i32 = 0x3d;
 /// INTR3: EICRA, whose ISC bits decide whether INTFn latches while masked.
 const EICRA: i32 = 0x69;
@@ -200,7 +202,7 @@ impl AvrBoard {
             let (port, bit) = port_bit(pin);
             *d = cpu.pin_state(port as usize, bit);
         }
-        let read_kind = std::rc::Rc::new((0..cpu.prog.len() as i32).map(|pc| read_kind(&cpu, pc)).collect());
+        let read_kind = std::rc::Rc::new((0..cpu.prog.len() as i32).map(|pc| if cpu.word(pc) == Some(super::boot::ERASED) { ERASED_WORD } else { read_kind(&cpu, pc) }).collect());
         let nop_run = std::rc::Rc::new(nop_runs(&cpu.prog));
         let input_mask = input_mask_of(&drive);
         let mut board = AvrBoard { cpu, drive, edges: Vec::new(), read_cleared: false, adc_held: false, read_kind, nop_run, irq_mask: 0, irq_regs: [0; 5], batch_pins: 0, input_mask, batched_read_end: 0, read_end: 0 };
@@ -363,6 +365,10 @@ impl AvrBoard {
                     }
                 }
             }
+            let kind = self.read_kind.get(self.cpu.pc as usize).copied().unwrap_or(READ_NEVER);
+            if kind & ERASED_WORD != 0 && self.cpu.pw.erased_run.is_none() {
+                self.note_erased();
+            }
             // UNOIDLE1: a run of NOPs (all of an empty hex's flash) changes
             // nothing but PC and the cycle count. While no clock event falls
             // due in it (`tick` checks the first only, as here), no interrupt
@@ -387,7 +393,6 @@ impl AvrBoard {
                     }
                 }
             }
-            let kind = self.read_kind.get(self.cpu.pc as usize).copied().unwrap_or(READ_NEVER);
             if kind != READ_NEVER && !self.read_cleared {
                 if kind & READ_PIN != 0 || (kind & READ_POINTER != 0 && reads_pin_register(&self.cpu)) {
                     // W4AVR-43: every input's level is the one last given
@@ -489,6 +494,7 @@ impl AvrBoard {
         // none; the host reports the first (`BoardHost::boot_skip`).
         fresh.cpu.pw.boot_skip = self.cpu.pw.boot_skip.or((fresh.cpu.pw.boot_start == 0).then_some(at));
         fresh.cpu.watchdog_resets = self.cpu.watchdog_resets;
+        fresh.cpu.pw.erased_run = self.cpu.pw.erased_run;
         let mut edges = std::mem::take(&mut self.edges);
         for pin in 0..BOARD_PINS {
             if fresh.drive[pin] != self.drive[pin] {
@@ -501,6 +507,26 @@ impl AvrBoard {
         fresh.read_end = self.read_end;
         fresh.input_mask = input_mask_of(&fresh.drive);
         *self = fresh;
+    }
+
+    /// The PC is at an erased word: recorded once if it is in the application
+    /// section (below the boot reset address; all of flash with no
+    /// bootloader), where only a sketch that ran off its end or jumped into
+    /// unprogrammed flash gets. The boot section's erased words (a Nano's way
+    /// to its bootloader) are not the sketch's. A chip with no sketch at all
+    /// records `u64::MAX`, which is never reported.
+    #[cold]
+    #[inline(never)]
+    fn note_erased(&mut self) {
+        let len = self.cpu.prog.len();
+        let end = match self.cpu.pw.boot_start {
+            0 => len,
+            start => len.min(start as usize),
+        };
+        if (self.cpu.pc as usize) < end {
+            let sketch = self.cpu.prog[..end].iter().any(|&w| w != super::boot::ERASED);
+            self.cpu.pw.erased_run = Some(if sketch { self.cpu.cycles } else { u64::MAX });
+        }
     }
 
     /// Turns the ports' write-listener calls into per-pin drive changes, as
@@ -525,13 +551,17 @@ impl AvrBoard {
     }
 }
 
-/// `AvrBoard::nop_run`: from each word, the NOPs up to the next other word
+/// `AvrBoard::nop_run`: from each word, the NOPs and erased words (which run
+/// alike, boot.rs) up to the next other word, the first erased word after a
+/// NOP (its entry is seen, `note_erased`)
 /// or the end of `prog`, capped at `u16::MAX`.
 fn nop_runs(prog: &[u16]) -> Vec<u16> {
     let mut run = vec![0u16; prog.len()];
     let mut n: u16 = 0;
     for (i, &w) in prog.iter().enumerate().rev() {
-        n = if decode(w) == Op::Nop { n.saturating_add(1) } else { 0 };
+        let erased = w == super::boot::ERASED;
+        let into_erased = !erased && prog.get(i + 1) == Some(&super::boot::ERASED);
+        n = if !(decode(w) == Op::Nop || erased) { 0 } else if into_erased { 1 } else { n.saturating_add(1) };
         run[i] = n;
     }
     run

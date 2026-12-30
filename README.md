@@ -322,6 +322,14 @@ nothing: a board's bootloader hands those straight to the sketch, so the run
 differs only by the bootloader's cycles. The core's
 `mcuPowerOnBootloaderSkippedAt()` reports the first.
 
+Flash that a sketch does not cover is erased (0xFFFF). The AVR instruction set
+defines no such instruction, so the simulator steps over it in one cycle. When
+an Uno or Nano runs into erased flash below its boot section, because the sketch
+ran off its end or jumped into flash it never filled, the core raises the
+`avr_erased_flash_executed` warning once per run, at that instant. A Nano's way
+through the erased words of its boot section to its bootloader raises nothing,
+and neither does a board with no sketch at all.
+
 `resetArduino(componentId, cause?)` restarts a board; `cause` says which reset a
 real board would see:
 
@@ -351,23 +359,56 @@ start at 0 after every reset (the datasheet gives them no reset value). The
 classic `SimEngine` zero-fills SRAM on every reset.
 
 Pass `"button"` for a reset button and `"upload"` after loading a new program.
-A cause changes nothing on other boards (Pico, micro:bit), on an unpowered
-board or one held in reset, or in the classic `SimEngine`, which runs no
-bootloader and ignores it. On a Pico the Rust core does not model the reset
-yet: the board runs on, and the call latches the `pico_reset_unsupported`
-warning (`getWarnings`, `takeNewWarnings`) so a host can say so.
+A cause changes nothing on a micro:bit, on an unpowered board or one held in
+reset, or in the classic `SimEngine`, which runs no bootloader and ignores it.
+The Pico's causes are described below.
 
 An Arduino with firmware but no registered avr8js throws a clear
 install-avr8js error (an explicit "run this" request should not look like a
 solver bug). A Pico without firmware or module stays inert until both are
 registered; a reload boots it.
 
-The Rust core's Pico runs core 0 only and has no RP2040 reset. A program that
-launches core 1 is reported as unsupported (`pico-core1-launch`), and so is a
-watchdog reset (`machine.reset()`, `watchdog_reboot`, or an enabled watchdog
-that is not fed in time: `pico-watchdog-reset`), until the reset is modelled.
-The run fails at that instant instead of carrying on where a real Pico would
-not.
+The Rust core's Pico runs both RP2040 cores. Core 1 boots the real boot ROM
+to its wait at power-on and on every reset, and a program launches it through
+the FIFO as on the chip. The two cores run interleaved instruction by
+instruction.
+
+The RP2040's resets follow the datasheet:
+
+- A watchdog reset (`machine.reset()`, `watchdog_reboot`, an enabled watchdog
+  that is not fed in time, or CTRL.TRIGGER) resets only what PSM WDSEL and
+  RESETS WDSEL select, plus the blocks after them in the power-on sequence.
+  The watchdog's scratch registers and REASON survive it, so a vector left
+  in scratch4-7 is booted to.
+- AIRCR.SYSRESETREQ restarts only the core that wrote it.
+- `resetArduino(id)` and `resetArduino(id, "button")` are a RUN pulse. (A
+  Pico has no reset button; RUN to ground is the usual one.) The whole chip
+  resets, including the watchdog and its scratch registers, and both cores
+  boot again. SRAM and flash keep what they held at the call's instant, even
+  when the board had already run ahead past it.
+- RUN is a pin of the board when the component declares a `run` pin, and a
+  node of the circuit like any other. Its pull-up to 3V3 is modelled at
+  65 kΩ, the middle of the datasheet's 50-80 kΩ (RP2040 datasheet Table 646).
+  It switches at the datasheet's guaranteed input limits, VIL and VIH (0.8 V
+  and 2 V at IOVDD 3.3 V), with hysteresis between them, because the
+  datasheet gives no typical threshold: a high RUN reads low only below VIL
+  and a low one high only above VIH. Low holds the chip in reset from the
+  instant RUN falls through VIL, with both cores stopped and the pins
+  released to their reset pulls. The chip resets again and boots at the
+  instant RUN rises through VIH, so a button with an RC on RUN releases it
+  where the RC's voltage reaches VIH. An unwired RUN is held high by its
+  pull-up.
+- `resetArduino(id, "upload")` is what the boot ROM does once a UF2 has been
+  written. The chip sits in BOOTSEL with the program stopped and its pins
+  released for 500 ms, the time the ROM's watchdog count takes. It then
+  reboots from flash with watchdog REASON TIMER.
+- Pads reset to the datasheet's values.
+
+Two parts of this still take no simulated time. One is core 0's restart
+after a reset: the program starts at the reset's instant, where the chip
+first runs the boot ROM and boot stage 2 (release blocker 75; at power-on,
+core 0 also starts at boot stage 2 without the ROM). The other is entering
+BOOTSEL and copying the UF2.
 
 Neither peer is needed to typecheck. `brownout/mcu` and `brownout/mcu/rp2040`
 both resolve with avr8js/rp2040js absent, and they do so under

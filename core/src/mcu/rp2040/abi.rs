@@ -194,8 +194,8 @@ pub unsafe extern "C" fn rp_run(m: *mut Rp2040, max_steps: f64) -> f64 {
 }
 
 /// 0 running, 1 peripheral, 2 USB DPRAM, 3 unaligned read, 4 out of range,
-/// 5 break, 6 idle, 7 input read, 8 ADC sample, 9 core-1 launch (CORE1R), 10
-/// watchdog reset (PICOWDG).
+/// 5 break, 6 idle, 7 input read, 8 ADC sample, 10 watchdog reset (PICOWDG). (9,
+/// CORE1R's core-1 launch, is gone: PICO2C runs core 1.)
 ///
 /// # Safety
 /// `m` from `rp_create`.
@@ -211,12 +211,12 @@ pub unsafe extern "C" fn rp_stop_kind(m: *mut Rp2040) -> u32 {
         Some(Stop::Idle) => 6,
         Some(Stop::InputRead { .. }) => 7,
         Some(Stop::AdcSample) => 8,
-        Some(Stop::Core1Launch { .. }) => 9,
-        Some(Stop::WatchdogReset { .. }) => 10,
+        // PICO2C: internal to a board; a bare machine has no core 1.
+        Some(Stop::Core1Wake) => 0,
     }
 }
 
-/// The address (or break code, or a core-1 launch's entry) of the stop, and for a peripheral stop the
+/// The address (or break code) of the stop, and for a peripheral stop the
 /// write flag in `rp_stop_write`.
 ///
 /// # Safety
@@ -230,7 +230,6 @@ pub unsafe extern "C" fn rp_stop_address(m: *mut Rp2040) -> u32 {
         | Some(Stop::OutOfRange { address })
         | Some(Stop::InputRead { address }) => address,
         Some(Stop::Break { code }) => code,
-        Some(Stop::Core1Launch { entry, .. }) => entry,
         _ => 0,
     }
 }

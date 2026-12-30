@@ -136,7 +136,7 @@ impl Rp2040 {
         self.periph.adc.channel_values[channel] = value;
     }
 
-    fn adc_check_interrupts(&mut self) {
+    pub(crate) fn adc_check_interrupts(&mut self) {
         let s = self.periph.adc.int_status() != 0;
         self.set_interrupt(IRQ_ADC_FIFO, s);
     }
