@@ -300,3 +300,55 @@ fn the_hosts_upload_to_a_pico_is_the_boot_roms_watchdog_reboot() {
     e.advance(5e-3).unwrap();
     assert_eq!(driven(&mut e), Some(GP7_DRIVEN | GP4_TIMER | GP3_BOOT2 | 2));
 }
+
+// ---- PICO2C-H part 1: the host's reset lands at its instant ---------------
+//
+// The board runs ahead of the circuit (up to host::HORIZON); a reset called
+// inside that span takes back what the program did past the call: SRAM
+// holds what it held at the call's instant (no reset clears SRAM: DS 2.12.5
+// p.164 resets the chip's logic, and the program's stores after the call
+// never happened). The image is reset_sram_tests.s: each boot copies COUNT
+// to SEEN, then stores COUNT + 1 every 605 cycles.
+
+const SRAM_FLASH: &[u32] = &[0x68384f05, 0x68b96078, 0x60b93101, 0x60383001, 0x3a0122c8, 0xe7f9d1fd, 0x20003000];
+const COUNT: u32 = VARS;
+const SEEN: u32 = VARS + 4;
+const SRAM_BOOTS: u32 = VARS + 8;
+
+fn sram_word(b: &PicoBoard, address: u32) -> u32 {
+    let o = (address - RAM) as usize;
+    u32::from_le_bytes(b.m.sram[o..o + 4].try_into().unwrap())
+}
+
+#[test]
+fn the_hosts_reset_keeps_sram_as_at_its_instant() {
+    use super::host::{PicoHost, HORIZON};
+    let board = PicoBoard::from_images(&super::r7_tests::bootrom(), SRAM_FLASH);
+    // Reference 1: the same board run straight to the instant, no reset.
+    let at = 0.4e-3;
+    let mut twin = board.clone();
+    while twin.nanos() < at * 1e9 {
+        if let BoardStop::Halt(h) = twin.run(at * 1e9) {
+            panic!("the twin halted: {h:?}");
+        }
+    }
+    let count_at = sram_word(&twin, COUNT);
+    // Reference 2, closed form: the first store of COUNT ends 14 cycles in
+    // (ldr 2, ldr 2, str 2, ldr 2, adds 1, str 2, then adds 1, str 2), one
+    // more every 5 + 3 * 200 cycles; 8 ns a cycle at 125 MHz.
+    let cycles = at * 1e9 / 8.0;
+    let closed = ((cycles - 14.0) / 605.0).floor() as u32 + 1;
+    assert!(count_at.abs_diff(closed) <= 1, "twin {count_at}, closed form {closed}");
+    let mut host = PicoHost::new(board, 0.0);
+    // No GPIO interrupt is enabled, so the run-ahead keeps no per-run
+    // checkpoint: it stands at HORIZON after this.
+    host.service(0.0, true, |_| None, |_| None);
+    assert!(host.board.nanos() >= HORIZON * 1e9 - 8.0, "the board ran ahead to {}", host.board.nanos());
+    assert!(sram_word(&host.board, COUNT) > count_at + 100, "the run-ahead stored past the instant");
+    host.reset(at, false);
+    for t in [at, 1e-3, 2e-3, 3e-3] {
+        host.service(t, true, |_| None, |_| None);
+    }
+    assert_eq!(sram_word(&host.board, SRAM_BOOTS), 2, "core 0 booted again");
+    assert_eq!(sram_word(&host.board, SEEN), count_at, "the restarted program found COUNT as it was at the reset's instant");
+}

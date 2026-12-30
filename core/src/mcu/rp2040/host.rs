@@ -25,6 +25,15 @@
 //! snapshot, replays it to the change's instant (no input is given inside a
 //! run-ahead, so the replay is the run it made) and gives the level then.
 //!
+//! The host's reset (PICO2C-H): the run-ahead may stand past the instant
+//! the circuit resets the board. Whatever the interrupt inputs, the host
+//! keeps a reset base: the board at a recent run-ahead's start (refreshed
+//! every `REFRESH_NANOS` of board time or `REFRESH_LOG` entries) and a log
+//! of every run and every input given since. A reset restores the base and
+//! replays the log to the reset's instant (the same runs and inputs, so the
+//! same program), so SRAM, flash and the USB DPRAM hold what they held
+//! there and nothing the program did after it survives.
+//!
 //! Power: an unpowered board does not run and its clock is lost, so on
 //! power-up its time resumes at the power-up instant (as the AVR host).
 
@@ -34,6 +43,38 @@ use super::sio::{PIN_HIGH, PIN_LOW};
 /// The longest the board runs ahead without a stop (1 ms of simulated
 /// time), as the AVR host's HORIZON_CYCLES.
 pub const HORIZON: f64 = 1e-3;
+
+/// PICO2C-H: the reset base is taken afresh at a run-ahead's start once it
+/// is this old (board ns) or its log this long, so a reset replays at most
+/// about this much program (module doc).
+const REFRESH_NANOS: f64 = 1e6;
+const REFRESH_LOG: usize = 256;
+
+/// PICO2C-H: what the host did to the board since the reset base, in order.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Given {
+    /// `PicoBoard::run(end)`.
+    Run(f64),
+    /// `give_levels`: the GPIOs in the mask set to the bits' levels, in pin
+    /// order.
+    Levels(u32, u32),
+    /// `PicoBoard::set_adc(channel, counts)`.
+    Adc(u32, f64),
+}
+
+/// PICO2C-H: the board at a run-ahead's start and what was given to it
+/// since (module doc). The board is shared (`Rc`): it never changes once
+/// taken, so the kernel's family snapshots and journal pre-images (clones
+/// of the host) copy only the log.
+#[derive(Clone)]
+struct ResetBase {
+    board: std::rc::Rc<BoardSnapshot>,
+    nanos: f64,
+    log: Vec<Given>,
+    /// Where the current run-ahead's `Run` is in `log` (a rewind for an
+    /// interrupt input takes that run back).
+    run_mark: usize,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Due {
@@ -61,6 +102,9 @@ pub struct PicoHost {
     /// W7-R7e: the board clock (ns) the CDC text is drained through; a
     /// rewind's replay remakes bytes up to here, which are not given again.
     serial_mark: f64,
+    /// PICO2C-H: the host's reset brings the board back to its instant from
+    /// here (module doc).
+    reset_base: Option<ResetBase>,
 }
 
 impl std::fmt::Debug for PicoHost {
@@ -77,7 +121,7 @@ impl PicoHost {
             *s = board.drive_state(pin);
         }
         let origin_nanos = board.nanos();
-        PicoHost { board, origin_nanos, origin_time: start, pending: None, queued: Vec::new(), shown, off: false, checkpoint: None, ahead: 0, serial_mark: f64::NEG_INFINITY }
+        PicoHost { board, origin_nanos, origin_time: start, pending: None, queued: Vec::new(), shown, off: false, checkpoint: None, ahead: 0, serial_mark: f64::NEG_INFINITY, reset_base: None }
     }
 
     pub fn time_of(&self, nanos: f64) -> f64 {
@@ -97,6 +141,7 @@ impl PicoHost {
     /// `_sampleArduinoInputs` skips an output, and the pins not on the
     /// header, `level` `None`).
     fn give_levels(&mut self, level: &impl Fn(usize) -> Option<bool>) {
+        let (mut mask, mut levels) = (0u32, 0u32);
         for pin in 0..GPIO_PINS {
             let drive = self.board.drive_state(pin);
             if drive == PIN_HIGH || drive == PIN_LOW {
@@ -104,7 +149,18 @@ impl PicoHost {
             }
             if let Some(l) = level(pin) {
                 self.board.set_input(pin, l);
+                mask |= 1 << pin;
+                levels |= u32::from(l) << pin;
             }
+        }
+        if mask != 0 {
+            self.log(Given::Levels(mask, levels));
+        }
+    }
+
+    fn log(&mut self, g: Given) {
+        if let Some(base) = self.reset_base.as_mut() {
+            base.log.push(g);
         }
     }
 
@@ -126,6 +182,10 @@ impl PicoHost {
         self.queued.truncate(self.queued.len() - self.ahead);
         self.ahead = 0;
         let end = self.nanos_at(now);
+        if let Some(base) = self.reset_base.as_mut() {
+            base.log.truncate(base.run_mark);
+            base.log.push(Given::Run(end));
+        }
         // The run-ahead made no stop before `now` (its first is past it),
         // so the replay to `now` makes none either.
         let _ = self.board.run(end);
@@ -137,25 +197,37 @@ impl PicoHost {
     }
 
     /// PICO2C-G: the host resets the board at `now` (R-E): a RUN pulse, or
-    /// with `upload` the boot ROM's reboot after a UF2 write. The board is
-    /// first brought back to `now` from its run-ahead when a checkpoint
-    /// allows (the run-ahead made no stop before `now`, so the replay is the
-    /// run it made); what it ran past `now` (edges, CDC bytes) is dropped
-    /// either way, and its clock goes on from the reset at `now`.
-    ///
-    /// GAP (no checkpoint, no interrupt input watched): the board stands
-    /// where its run-ahead got to, at most HORIZON past `now`; the reset
-    /// clears every register there, but SRAM (and flash, the USB DPRAM)
-    /// keeps what the program wrote in that span, where the chip keeps what
-    /// it held at `now`.
+    /// with `upload` the boot ROM's reboot after a UF2 write. PICO2C-H: a
+    /// board that ran past `now` is first brought back to `now` from its
+    /// reset base (module doc): the log's runs and inputs again, the run
+    /// that crossed `now` cut there (it made no stop before `now`, so it is
+    /// the run it made). What it ran past `now` (edges, CDC bytes, stores)
+    /// is gone, and its clock goes on from the reset at `now`.
     pub fn reset(&mut self, now: f64, upload: bool) {
         let end = self.nanos_at(now);
         if self.board.nanos() > end {
-            if let Some(check) = self.checkpoint.as_ref() {
-                self.board.restore(check);
-                let _ = self.board.run(end);
+            let base = self.reset_base.take().expect("every run-ahead starts from a reset base");
+            self.board.restore(&base.board);
+            for g in &base.log {
+                match *g {
+                    // An earlier run stopped at or before `now` (the next
+                    // started there), so the cut changes none but the last.
+                    Given::Run(e) => {
+                        let _ = self.board.run(e.min(end));
+                        if self.board.nanos() >= end {
+                            break;
+                        }
+                    }
+                    Given::Levels(mask, levels) => {
+                        for pin in (0..GPIO_PINS).filter(|p| mask & (1 << p) != 0) {
+                            self.board.set_input(pin, levels & (1 << pin) != 0);
+                        }
+                    }
+                    Given::Adc(ch, v) => self.board.set_adc(ch as usize, v),
+                }
             }
         }
+        self.reset_base = None;
         self.board.take_edges();
         self.board.drop_serial_after(end);
         self.queued.retain(|e| e.0 <= now);
@@ -247,6 +319,7 @@ impl PicoHost {
                     if let Due::Adc(ch) = due {
                         if let Some(v) = adc(ch as usize) {
                             self.board.set_adc(ch as usize, v);
+                            self.log(Given::Adc(ch, v));
                         }
                     }
                 }
@@ -255,6 +328,18 @@ impl PicoHost {
             }
             let end = self.nanos_at(now + HORIZON);
             self.checkpoint = if self.board.interrupt_inputs() != 0 { Some(self.board.snapshot()) } else { None };
+            let stale = self.reset_base.as_ref().is_none_or(|b| self.board.nanos() - b.nanos >= REFRESH_NANOS || b.log.len() >= REFRESH_LOG);
+            if stale {
+                let board = match &self.checkpoint {
+                    Some(c) => c.clone(),
+                    None => self.board.snapshot(),
+                };
+                self.reset_base = Some(ResetBase { board: std::rc::Rc::new(board), nanos: self.board.nanos(), log: Vec::new(), run_mark: 0 });
+            }
+            if let Some(base) = self.reset_base.as_mut() {
+                base.run_mark = base.log.len();
+                base.log.push(Given::Run(end));
+            }
             self.ahead = 0;
             let stop = self.board.run(end);
             let at = self.time_of(self.board.nanos());
@@ -295,6 +380,29 @@ impl PicoHost {
 
 // ---- W2a: heap bytes (generated by core/scripts/gen_heap_bytes.py; regenerate, do not edit) ----
 
+impl crate::snapshot::HeapBytes for Given {
+    #[allow(unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        match self {
+            Given::Run(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
+            Given::Levels(f0, f1) => crate::snapshot::HeapBytes::heap_bytes(f0, w) + crate::snapshot::HeapBytes::heap_bytes(f1, w),
+            Given::Adc(f0, f1) => crate::snapshot::HeapBytes::heap_bytes(f0, w) + crate::snapshot::HeapBytes::heap_bytes(f1, w),
+        }
+    }
+}
+
+impl crate::snapshot::HeapBytes for ResetBase {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.board, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.nanos, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.log, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.run_mark, w); }
+        n
+    }
+}
+
 impl crate::snapshot::HeapBytes for Due {
     #[allow(unused_variables)]
     fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
@@ -320,6 +428,7 @@ impl crate::snapshot::HeapBytes for PicoHost {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.checkpoint, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.ahead, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.serial_mark, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.reset_base, w); }
         n
     }
 }
