@@ -703,6 +703,7 @@ export type SimWarningCode =
   | "rail_ic_power_chatter"
   | "gate_loop_oscillation"
   | "bootloader_not_run"
+  | "avr_erased_flash_executed"
   | "pico_reset_unsupported";
 
 /**

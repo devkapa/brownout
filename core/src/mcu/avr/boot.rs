@@ -8,10 +8,15 @@
 //! boot reset address 0x3F00) and the Nano 0xDA (BOOTSZ 01: 1024 words,
 //! 0x3C00), and both the same bootloader image, which loads at byte 0x7E00
 //! (word 0x3F00). A Nano therefore first runs the 768 words below that
-//! image. The core's flash reads 0 (NOP) there and real flash 0xFFFF, which
-//! the datasheet leaves undocumented (bit 3 set, no opcode); taken as one
-//! cycle a word either way (as SBRS r31,7 it is one cycle a word too:
-//! skipping the next 0xFFFF takes two for two words). A sketch reaching the
+//! image. They read 0xFFFF, erased flash. The AVR Instruction Set Manual
+//! (DS40002198B) defines no instruction for it (SBRS, 6.101 p.124, is
+//! 1111 111r rrrr 0bbb and 0xFFFF has bit 3 set); the core runs it as it
+//! runs every opcode it does not decode, PC + 1 in one cycle with no other
+//! effect. That is the core's choice, not a datasheet figure. A PC that
+//! enters erased flash below the boot reset address (the sketch ran off its
+//! end, or jumped into unprogrammed flash) is reported to the host
+//! (`AvrBoard::note_erased`: the `avr_erased_flash_executed` warning); the
+//! Nano's way through its boot section is not. A sketch reaching the
 //! boot section is not modelled.
 //!
 //! The bootloader is not part of this crate. The host registers an image per
@@ -37,6 +42,9 @@
 
 use super::cpu::Cpu;
 
+/// An unprogrammed flash word.
+pub const ERASED: u16 = 0xffff;
+
 /// The bootloader image's first word on the ATmega328P (byte 0x7E00), the
 /// Uno's boot reset address.
 pub const OPTIBOOT_START: u16 = 0x3f00;
@@ -53,12 +61,12 @@ pub fn boot_start_of(kind: u32) -> u16 {
 }
 
 /// The reset vector a board's flash gives it: its boot reset address when
-/// the boot section holds a bootloader (any non-zero word from that address
+/// the boot section holds a bootloader (any programmed word, not 0xFFFF, from that address
 /// on: the host registered an image and the compiler wrote it there), else
 /// word 0 (no bootloader: the sketch starts directly).
 pub fn reset_vector_of(kind: u32, prog: &[u16]) -> u16 {
     let start = boot_start_of(kind);
-    if start != 0 && prog.get(start as usize..).is_some_and(|boot| boot.iter().any(|&w| w != 0)) {
+    if start != 0 && prog.get(start as usize..).is_some_and(|boot| boot.iter().any(|&w| w != ERASED)) {
         start
     } else {
         0
@@ -95,7 +103,7 @@ pub fn test_bootloader_words() -> Result<Vec<u16>, String> {
         format!("{}/Library/Arduino15/packages/arduino/hardware/avr/1.8.7/bootloaders/optiboot/optiboot_atmega328.hex", std::env::var("HOME").unwrap_or_default())
     });
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
-    let mut bytes = vec![0u8; 0x8000];
+    let mut bytes = vec![0xffu8; 0x8000];
     let mut base = 0usize;
     let mut top = 0usize;
     for line in text.lines().map(str::trim).filter(|l| l.starts_with(':')) {
@@ -118,16 +126,16 @@ pub fn test_bootloader_words() -> Result<Vec<u16>, String> {
 }
 
 /// RESETAREF2 test support: `sketch` with the test bootloader image laid
-/// over it (each image word at its own address, the flash grown with zeros),
+/// over it (each image word at its own address, the flash grown with erased words),
 /// or the visible-skip message.
 #[cfg(test)]
 pub fn with_test_bootloader(mut sketch: Vec<u16>) -> Result<Vec<u16>, String> {
     let image = test_bootloader_words()?;
     if sketch.len() < image.len() {
-        sketch.resize(image.len(), 0);
+        sketch.resize(image.len(), ERASED);
     }
     for (k, &w) in image.iter().enumerate() {
-        if w != 0 {
+        if w != ERASED {
             sketch[k] = w;
         }
     }
