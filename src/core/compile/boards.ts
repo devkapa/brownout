@@ -347,12 +347,17 @@ export function compilePicoKind(ctx: KindCompileContext, component: SimComponent
   const scriptBytes = Array.from({ length: script.length }, (_, i) => script.charCodeAt(i) & 0xff);
   const v3 = boardPin(ctx, component, "3v3");
   const gnd = boardPin(ctx, component, "gnd");
+  // PICO2C-I (R-E): RUN after the logic pins when declared (core/src/kinds.rs `PICO_RUN`); unwired it is open on
+  // `gnd`'s node, so a document that declares it but leaves it free stamps nothing new.
+  const run = declared.has("run")
+    ? [ctx.pin("raspberry_pi_pico", component.id, "run")].map((p) => (p.open ? { ...p, node: gnd.node } : p))
+    : [];
   ctx.addComponentDevice(component, {
     kindCode: CORE_KIND_CODES.raspberry_pi_pico,
     componentIndex,
-    pins: [v3, gnd, ...PICO_LOGIC_PINS.map((id) => boardPin(ctx, component, id))],
+    pins: [v3, gnd, ...PICO_LOGIC_PINS.map((id) => boardPin(ctx, component, id)), ...run],
     params: [vcc, usb ? 1 : 0, idle, ctx.stepS],
-    blob: [ctx.digitalSlots.count, ...PICO_LOGIC_PINS.map(() => 0), bootromB1.length, ...bootromB1, flash.length, ...flash, ...scriptBytes],
+    blob: [ctx.digitalSlots.count, ...PICO_LOGIC_PINS.map(() => 0), ...run.map(() => 0), bootromB1.length, ...bootromB1, flash.length, ...flash, ...scriptBytes],
   });
   if (usb) {
     const m = ctx.built.internalNodes.get(component.id);

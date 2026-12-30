@@ -209,7 +209,7 @@ impl Rp2040 {
         }
     }
 
-    fn pwm_check_interrupts(&mut self) {
+    pub(crate) fn pwm_check_interrupts(&mut self) {
         let s = self.periph.pwm.int_status() != 0;
         self.set_interrupt(IRQ_PWM_WRAP, s);
     }

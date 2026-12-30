@@ -1355,13 +1355,18 @@ fn pico_evaluate(state: &mut PicoState, ic: &IcRecord, drivers: &[DriverId], dev
         0..=2 if 24 + ch < ic.logic.len() => Some((((voltages[ic.logic[24 + ch].node] - v_gnd) / vcc).clamp(0.0, 1.0) * 4095.0).round()),
         _ => None,
     };
-    state.host.service(now, powered, level, adc);
-    // CORE1R (ruling 61 (e)): a program that launched core 1 fails the run at
-    // the launch's instant, as the core's other mid-run decline does, never
-    // running on one core. PICOWDG: a watchdog reset the same way.
-    if let Some(message) = state.host.core1_launch(now).or_else(|| state.host.watchdog_reset(now)) {
-        crate::rails::raise_cycle_failure(message);
+    // PICO2C-I (R-E): RUN read at the FT pads' guaranteed levels with the
+    // hysteresis between them (`run_thresholds`): low holds the chip in
+    // reset, high again releases it, each at the instant it is read.
+    if powered {
+        if let Some(p) = pico_run_pin(ic) {
+            let (vil, vih) = crate::digital::levels::run_thresholds(vcc);
+            let v = voltages[p.node] - v_gnd;
+            let held = if state.host.run_held() { v < vih } else { v < vil };
+            state.host.hold(now, held);
+        }
     }
+    state.host.service(now, powered, level, adc);
     let over = v_supply > PICO_SUPPLY_ABS_MAX;
     if over || state.over {
         out.push(DriverRequest::SupplyOvervoltage { device, value: v_supply, limit: PICO_SUPPLY_ABS_MAX });
@@ -1396,6 +1401,12 @@ fn pico_evaluate(state: &mut PicoState, ic: &IcRecord, drivers: &[DriverId], dev
         };
         push_level(out, live, drivers[pin], drive, delays);
         push_level(out, live, drivers[n + pin], pull, delays);
+    }
+    // PICO2C-I: RUN's pull-up while powered, after the pads' pulls (a datum
+    // RUN's registers on `3v3` and commits LOW, as `datum_pullup`).
+    if pico_run_pullup(ic).is_some() {
+        let datum = ic.logic[kinds::PICO_RUN].node == 0;
+        push_level(out, live, drivers[2 * n], if datum { Mode::Low } else { Mode::High }, delays);
     }
     let next = state.host.next_time();
     if next.is_some() && next != state.armed {
@@ -2079,6 +2090,44 @@ fn board_chip_pin(ic: &IcRecord, k: usize) -> Option<&crate::digital::IcPin> {
     (ic.logic.len() == io + kinds::BOARD_CHIP_PINS).then(|| &ic.logic[io + k]).filter(|p| !p.open)
 }
 
+/// PICO2C-I (R-E): a Pico's RUN when its record carries it
+/// (`kinds::PICO_RUN`) and it is wired (an open one stands on GND's node).
+#[cfg(all(feature = "avr", feature = "rp2040"))]
+fn pico_run_pin(ic: &IcRecord) -> Option<&crate::digital::IcPin> {
+    (ic.kind == kinds::RASPBERRY_PI_PICO && ic.logic.len() == kinds::PICO_RUN + 1).then(|| &ic.logic[kinds::PICO_RUN]).filter(|p| !p.open)
+}
+
+/// PICO2C-I: the node RUN's pull-up registers on: RUN's own, or `3v3` for a
+/// RUN on the datum with the board's `gnd` there too (`datum_pullup`'s
+/// rule); none for RUN on `3v3` itself or on the datum with `gnd` elsewhere.
+#[cfg(all(feature = "avr", feature = "rp2040"))]
+fn pico_run_pullup(ic: &IcRecord) -> Option<usize> {
+    let p = pico_run_pin(ic)?;
+    (p.node != ic.vcc.node && (p.node != 0 || (ic.gnd.node == 0 && ic.vcc.node != 0))).then(|| if p.node == 0 { ic.vcc.node } else { p.node })
+}
+
+/// PICO2C-I: RUN's pull-up, "Pull-Up" its reset state (RP2040 datasheet
+/// Table 640 p.590), RPU 50-80 kohm (Table 646 p.592, no typical given):
+/// the middle, as a pad's pull (`PICO_PULL_R`).
+#[cfg(all(feature = "avr", feature = "rp2040"))]
+const PICO_RUN_PULLUP_OHMS: f64 = 65e3;
+
+/// PICO2C-J: RUN's pull-up driver, out of `register`'s body. Inline there
+/// (c8926f60) it grew the frame of the call that creates the first
+/// `HashMap`, and on wasm32-unknown-unknown std seeds every `RandomState`
+/// from that stack address (no entropy source): every map's hashing moved,
+/// so node_owner's probe lengths and walk order did, and adc-pot's counted
+/// work rose 0.6 % with identical results and call counts.
+#[cfg(all(feature = "avr", feature = "rp2040"))]
+#[inline(never)]
+fn add_pico_run_pullup<S: PartitionSolver, E: DeviceEvaluator>(kernel: &mut Kernel<S, E>, record: &IcRecord, node: usize, device_index: usize) -> DriverId {
+    let partition = kernel.solver().partition_of_node(node).or_else(|| kernel.solver().partition_of_node(record.vcc.node));
+    let mut driver = Driver::new_ic_output(node, record.vcc.node, record.gnd.node, device_index, false);
+    driver.stage = DriverStage::Pullup;
+    driver.conductance = 1.0 / PICO_RUN_PULLUP_OHMS;
+    kernel.add_driver(driver, partition)
+}
+
 /// RESETAREF: AREF's reference input resistance, RREF 50 kohm typical
 /// (Atmel-42735B Table 32-11 p.374; the 7810D-AVR-01/15 datasheet's Table
 /// 28-8 gives 22.4 / 32 / 41.6 kohm). The ADC's reference ladder from AREF
@@ -2463,6 +2512,20 @@ impl DeviceEvaluator for IcEvaluator {
                 let n = kinds::PICO_LOGIC_PINS.min(self.ics[at].record.logic.len());
                 out.extend((0..n).map(|pin| f64::from(state.host.shown(kinds::pico_gpio(pin)))));
                 return Ok(false);
+            }
+            // PICO2C-G: op 11, the host's reset (R-E): a RUN pulse, or with
+            // the cause 2 (upload) the boot ROM's reboot after a UF2 write;
+            // cause 1 (button) is the RUN pulse too (the Pico has no reset
+            // button: RUN to ground is the usual one). The board is then
+            // evaluated again at `now`.
+            if op == 11 {
+                if self.journaling {
+                    self.save(at);
+                }
+                let Family::Pico(state) = &mut self.ics[at].family else { unreachable!("checked just above") };
+                state.host.reset(now, args.first() == Some(&2.0));
+                state.armed = None;
+                return Ok(true);
             }
             if op != 1 {
                 return Err(format!("board call: op {op} is not a Pico's"));
@@ -2884,6 +2947,13 @@ pub fn register<S: PartitionSolver, E: DeviceEvaluator>(kernel: &mut Kernel<S, E
             output_drivers.push(kernel.add_driver(driver, partition));
             at
         });
+
+        // PICO2C-I: a Pico's RUN pull-up (`pico_run_pullup`), after its
+        // pads' pulls: `pico_evaluate` finds it at twice the logic pins.
+        #[cfg(all(feature = "avr", feature = "rp2040"))]
+        if let Some(node) = pico_run_pullup(&record) {
+            output_drivers.push(add_pico_run_pullup(kernel, &record, node, device_index));
+        }
 
         let slot_count = kinds::shape(record.kind).map_or(0, |s| (s.digital_slots)(record.logic.len() + 2));
         let family = if digital::is_sequential_ic(record.kind) {

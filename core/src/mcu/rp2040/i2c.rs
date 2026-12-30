@@ -216,7 +216,7 @@ impl I2c {
 }
 
 impl Rp2040 {
-    fn i2c_check_interrupts(&mut self, i: usize) {
+    pub(crate) fn i2c_check_interrupts(&mut self, i: usize) {
         let s = self.periph.i2c[i].int_status() != 0;
         self.set_interrupt(IRQ_I2C0 + i as u32, s);
     }

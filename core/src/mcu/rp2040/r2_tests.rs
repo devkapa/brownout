@@ -693,16 +693,21 @@ fn watchdog_load_while_running_restarts_the_count() {
 }
 
 #[test]
-fn reference_quirk_watchdog_has_no_reset_effect_and_no_tick_count() {
+fn reference_quirk_watchdog_no_tick_count_and_it_runs_on_through_its_reset() {
     // Datasheet: a trigger resets the chip (the PSM blocks selected by
     // PSM_WDSEL and the peripherals by RESETS_WDSEL) and records REASON until
     // the next reset; TICK.CYCLES/COUNT run the 1 us tick. The reference
     // only calls its handler (a warning by default), never clears REASON on
-    // its own, and keeps the counter running past zero.
+    // its own, and keeps the counter running past zero. PICO2C-F departs
+    // from it: the reset happens (watchdog_tests.rs), and the tick that
+    // fired it ends at that instant. The watchdog itself is reset by
+    // rst_n_run only (4.7.1 p.520), so it runs on.
     let mut m = Rp2040::new();
     wr(&mut m, PSM + 8, 0x1ffff);
     wr(&mut m, WATCHDOG + 4, 10);
     wr(&mut m, WATCHDOG, 1 << 30);
+    us(&mut m, 100.0);
+    assert_eq!(m.clock.nanos, 5000.0, "the tick ends at the reset, 10 decrements at 2 MHz");
     us(&mut m, 100.0);
     assert_eq!(m.periph.watchdog.triggers, 1);
     assert_eq!(rd(&mut m, PSM + 8), 0x1ffff, "PSM WDSEL untouched");
@@ -853,6 +858,7 @@ const PROC0_INTS0: u32 = IO_BANK0 + 0x120;
 
 const SIO_GPIO_OUT: u32 = 0xd000_0010;
 const SIO_GPIO_OE: u32 = 0xd000_0020;
+const SIO_GPIO_IN: u32 = 0xd000_0004; // SIO GPIO_IN, 2.3.1.7 Table 18
 const IRQ_IO_BANK0_BIT: u32 = 1 << 13;
 
 fn pad(pin: u32) -> u32 {
@@ -910,7 +916,7 @@ fn gpio_ctrl_selects_who_drives_the_pin_and_reaches_the_pin_listeners() {
     let last = *m.pin_events.last().expect("a pin event");
     assert_eq!((last.pin, last.state), (9, sio::PIN_HIGH));
     // Switching the function away from SIO releases it (pulled down by the
-    // reset pad value 0x36: PDE bit 2).
+    // reset pad value 0x56: PDE bit 2).
     wr(&mut m, GPIO_CTRL + 8 * 9, 0x1f);
     let last = *m.pin_events.last().unwrap();
     assert_eq!((last.pin, last.state), (9, sio::PIN_INPUT_PULLDOWN));
@@ -922,7 +928,10 @@ fn gpio_interrupt_status_layout_and_edge_clearing() {
     // LEVEL_LOW 0, LEVEL_HIGH 1, EDGE_LOW 2, EDGE_HIGH 3; the edge bits are
     // write-1-to-clear in INTR, the level bits follow the pin.
     let mut m = Rp2040::new();
-    wr(&mut m, pad(3), 0x40); // input enable: the pad re-reads its (low) pin
+    // IE is set at reset (0x56, Table 346 p.292): clear it, then set it, so
+    // the pad re-reads its (low) pin.
+    wr(&mut m, pad(3), 0x16);
+    wr(&mut m, pad(3), 0x56);
     assert_eq!(rd(&mut m, INTR0), 0b0101 << 12, "the IE write left EDGE_LOW | LEVEL_LOW");
     wr(&mut m, INTR0, 0b1100 << 12);
     assert_eq!(rd(&mut m, INTR0), 0b0001 << 12, "edges cleared, LEVEL_LOW stays");
@@ -933,9 +942,10 @@ fn gpio_interrupt_status_layout_and_edge_clearing() {
     wr(&mut m, INTR0, 0b1100 << 12);
     assert_eq!(rd(&mut m, INTR0), 0b0001 << 12, "both edges cleared, LEVEL_LOW stays");
     // Register banks: pins 8..15 live in INTR1, 24..29 in INTR3.
-    wr(&mut m, pad(26), 0x40);
+    // IE is already on at reset (Table 346 p.292), so no pad write re-feeds
+    // the low level first: only EDGE_HIGH | LEVEL_HIGH.
     m.set_input_value(26, true);
-    assert_eq!(rd(&mut m, INTR0 + 12), 0b1110 << 8, "GPIO26 is nibble 2 of INTR3");
+    assert_eq!(rd(&mut m, INTR0 + 12), 0b1010 << 8, "GPIO26 is nibble 2 of INTR3");
     assert_eq!(rd(&mut m, INTR0 + 4), 0, "INTR1 (pins 8..15) is untouched");
 }
 
@@ -983,16 +993,27 @@ fn pads_registers_start_at_0x04_one_word_per_gpio() {
     wr(&mut m, pad(29), 0x22);
     assert_eq!(rd(&mut m, PADS_BANK0 + 0x04), 0x11);
     assert_eq!(rd(&mut m, PADS_BANK0 + 0x78), 0x22);
-    assert_eq!(rd(&mut m, pad(1)), 0x36, "its neighbour keeps the reset value");
+    assert_eq!(rd(&mut m, pad(1)), 0x56, "its neighbour keeps the reset value");
 }
 
 #[test]
-fn reference_quirk_pad_reset_value_and_bank_extent() {
-    // Datasheet: GPIOn pad reset is 0x56 (IE set, DRIVE 4 mA, PDE, SCHMITT);
-    // SWCLK (0x7c) and SWD (0x80) follow GPIO29. rp2040js resets every pad to
-    // 0x36 (IE clear, DRIVE 12 mA) and stops the bank at GPIO29.
+fn pad_reset_value_is_the_datasheet_one_and_the_bank_stops_at_gpio29() {
+    // RP2040 datasheet (build 17/12/2026) 2.19.6.3 Table 346 p.292, PADS_BANK0
+    // GPIO0..GPIO29: OD 0, IE 1, DRIVE 1 (4 mA), PUE 0, PDE 1, SCHMITT 1,
+    // SLEWFAST 0 = 0x56. rp2040js resets every pad to 0x36 (IE clear, DRIVE
+    // 12 mA); PICO2C-D takes the datasheet value. Reference quirk kept:
+    // SWCLK (0x7c) and SWD (0x80) follow GPIO29 on the chip, rp2040js stops
+    // the bank at GPIO29.
     let mut m = Rp2040::new();
-    assert_eq!(rd(&mut m, pad(0)), 0x36);
+    for i in 0..30 {
+        assert_eq!(rd(&mut m, pad(i)), 0x56, "GPIO{i} pad after reset");
+    }
+    // IE is on at reset: a pin held high reads high through SIO GPIO_IN and
+    // GPIOn_STATUS.INTOPERI with no pad write (FUNCSEL SIO).
+    wr(&mut m, GPIO_CTRL + 8 * 7, 5);
+    m.set_input_value(7, true);
+    assert_eq!(rd(&mut m, SIO_GPIO_IN) & (1 << 7), 1 << 7);
+    assert_eq!(rd(&mut m, GPIO_STATUS + 8 * 7) & (1 << 19), 1 << 19);
     assert_eq!(rd(&mut m, PADS_BANK0 + 0x7c), 0xffff_ffff);
     wr(&mut m, PADS_BANK0 + 0x80, 0x1);
     assert_eq!(rd(&mut m, PADS_BANK0 + 0x80), 0xffff_ffff);
@@ -1002,8 +1023,9 @@ fn reference_quirk_pad_reset_value_and_bank_extent() {
 fn pad_input_enable_gates_the_input_and_its_interrupt_flags() {
     // Datasheet: IE is pad bit 6. With IE clear the pad reads as low to the
     // peripherals whatever the pin does (STATUS.INTOPERI stays 0) and the
-    // level interrupt shows LEVEL_LOW.
+    // level interrupt shows LEVEL_LOW. IE is set at reset (0x56), so clear it.
     let mut m = Rp2040::new();
+    wr(&mut m, pad(5), 0x16);
     m.set_input_value(5, true);
     assert_eq!(rd(&mut m, GPIO_STATUS + 8 * 5), 1 << 17, "INFROMPAD follows the pin, INTOPERI is gated");
     assert_eq!((rd(&mut m, INTR0) >> 20) & 0xf, 0b0101, "EDGE_LOW | LEVEL_LOW");
@@ -1030,9 +1052,24 @@ fn pad_pull_bits_choose_the_released_pin_state() {
 }
 
 #[test]
+fn qspi_pad_reset_values_are_the_datasheet_ones_per_pin() {
+    // RP2040 datasheet (build 17/12/2026) 2.19.6.4 PADS_QSPI, Tables 351-356
+    // pp.294-297. Every QSPI pad: OD 0, IE 1, DRIVE 1 (4 mA), SCHMITT 1,
+    // SLEWFAST 0. SCLK (Table 351, 0x04): PDE 1 = 0x56. SD0-SD3 (Tables
+    // 352-355, 0x08-0x14): no pull = 0x52. SS (Table 356, 0x18): PUE 1 =
+    // 0x5a. rp2040js resets all six to 0x36 (IE clear, DRIVE 12 mA).
+    let mut m = Rp2040::new();
+    let want = [0x56, 0x52, 0x52, 0x52, 0x52, 0x5a];
+    for (i, w) in want.iter().enumerate() {
+        assert_eq!(rd(&mut m, PADS_QSPI + 4 + 4 * i as u32), *w, "PADS_QSPI +0x{:x} after reset", 4 + 4 * i);
+    }
+    assert_eq!(rd(&mut m, PADS_QSPI), 0, "VOLTAGE_SELECT resets to 3v3 (Table 350 p.293)");
+}
+
+#[test]
 fn qspi_pads_are_six_registers_with_their_own_voltage_select() {
-    // Datasheet: PADS_QSPI VOLTAGE_SELECT at 0, GPIO_QSPI_SCLK, SS, SD0..SD3
-    // at 0x04..0x18.
+    // Datasheet 2.19.6.4 p.293: PADS_QSPI VOLTAGE_SELECT at 0, then
+    // GPIO_QSPI_SCLK, SD0, SD1, SD2, SD3 and SS at 0x04..0x18.
     let mut m = Rp2040::new();
     wr(&mut m, PADS_QSPI, 3);
     assert_eq!(rd(&mut m, PADS_QSPI), 1);
@@ -1044,7 +1081,7 @@ fn qspi_pads_are_six_registers_with_their_own_voltage_select() {
         assert_eq!(rd(&mut m, PADS_QSPI + 4 + 4 * i), 0x10 + i);
     }
     assert_eq!(rd(&mut m, PADS_QSPI + 0x1c), 0xffff_ffff);
-    assert_eq!(rd(&mut m, PADS_BANK0 + 4), 0x36, "bank 0 is separate");
+    assert_eq!(rd(&mut m, PADS_BANK0 + 4), 0x56, "bank 0 is separate");
 }
 
 #[test]

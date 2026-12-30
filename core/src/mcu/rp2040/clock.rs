@@ -11,8 +11,16 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AlarmId {
     Systick,
+    /// PICO2C: core 1's SysTick (each core has its own, 2.4.5.1.1 p.77).
+    Systick1,
     Timer(u8),
     Watchdog,
+    /// PICO2C-F: CTRL.TRIGGER's reset, due at the instant of the write's
+    /// instruction (the reset cannot run inside an instruction).
+    WatchdogForce,
+    /// PICO2C-G: AIRCR.SYSRESETREQ from core k, due at the instant of the
+    /// write's instruction.
+    CoreReset(u8),
     UsbRead(u8),
     UsbWrite(u8),
     UsbReset,
@@ -266,8 +274,11 @@ impl crate::snapshot::HeapBytes for AlarmId {
     fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
         match self {
             AlarmId::Systick => 0,
+            AlarmId::Systick1 => 0,
             AlarmId::Timer(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
             AlarmId::Watchdog => 0,
+            AlarmId::WatchdogForce => 0,
+            AlarmId::CoreReset(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
             AlarmId::UsbRead(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
             AlarmId::UsbWrite(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
             AlarmId::UsbReset => 0,

@@ -32,6 +32,7 @@ pub mod bus;
 pub mod clock;
 pub mod core;
 pub mod dma;
+pub mod dualcore;
 pub mod gpiobank;
 pub mod host;
 pub mod i2c;
@@ -40,6 +41,7 @@ pub mod periph;
 pub mod pio;
 pub mod ppb;
 pub mod pwm;
+pub mod restart;
 pub mod rtc;
 pub mod sio;
 pub mod snap;
@@ -81,6 +83,8 @@ mod exc_tests;
 mod core1_tests;
 #[cfg(test)]
 mod watchdog_tests;
+#[cfg(test)]
+mod reset_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -132,24 +136,17 @@ pub enum Stop {
     /// WFI/WFE with no alarm left to wake it: the reference would spin on a
     /// zero-length tick forever. Nothing executed.
     Idle,
-    /// CORE1R (ruling 61 (e), blocker 69): core 0 sent the last word of the
-    /// core-1 launch sequence (`0, 0, 1, VTOR, SP, entry`, datasheet 2.8.2
-    /// p.132-133) through the SIO FIFO: core 1 would start running `entry`
-    /// here, and the port has one core, so the program is reported
-    /// unsupported instead of running on one core. The write completed
-    /// (core 1's bootrom has the word).
-    Core1Launch { entry: u32, sp: u32, vtor: u32 },
-    /// PICOWDG (release blocker 74): the watchdog reset the chip, by CTRL
-    /// TRIGGER or by its counter reaching zero (datasheet 4.7), with WDSEL
-    /// selecting something. The port has no reset, so the program is reported
-    /// unsupported instead of running on. `at_ns` is the clock then.
-    WatchdogReset { at_ns: u64 },
+    /// PICO2C (blocker 69): internal, never a halt. An event (SEV, an
+    /// interrupt, a release from reset) made the sleeping core 1 runnable:
+    /// the board leaves the single-core loop for the two-core interleave
+    /// (`dualcore.rs`). The step completed.
+    Core1Wake,
 }
 
 impl Stop {
     /// Whether the step that hit this stop completed as the reference's did.
     pub fn step_completed(&self) -> bool {
-        matches!(self, Stop::Break { .. } | Stop::Idle | Stop::AdcSample | Stop::Core1Launch { .. } | Stop::WatchdogReset { .. })
+        matches!(self, Stop::Break { .. } | Stop::Idle | Stop::AdcSample | Stop::Core1Wake)
     }
 }
 
@@ -264,6 +261,18 @@ pub struct Rp2040 {
     /// W7-R7c: the sys clock of the next PIO clock-enable pulse of any
     /// enabled machine (`u64::MAX`: none, or reference mode).
     pub pio_next_cycle: u64,
+    /// PICO2C: the parked core's state (`dualcore.rs`); `None` on a bare
+    /// machine, which has core 0 only.
+    pub other: Option<Box<dualcore::CoreState>>,
+    /// PICO2C: the core whose state is in `cpu`/`ppb`/the SIO (0 or 1).
+    pub active: u8,
+    /// PICO2C: each core's local time in ns (`mcu::dual`), NaN once seen
+    /// asleep.
+    pub core_t: [f64; 2],
+    /// PICO2C: core 1 held in reset by PSM FRCE_OFF.PROC1.
+    pub core1_held: bool,
+    /// PICO2C: the levels of SIO_IRQ_PROC0/1 last driven.
+    pub fifo_irq: [bool; 2],
 }
 
 impl Default for Rp2040 {
@@ -308,6 +317,11 @@ impl Rp2040 {
             raise_nanos: None,
             pio_sim_time: false,
             pio_next_cycle: u64::MAX,
+            other: None,
+            active: 0,
+            core_t: [0.0, f64::NAN],
+            core1_held: false,
+            fifo_irq: [false; 2],
         };
         m.dma_reset_channels();
         m.ppb_construct();
@@ -361,17 +375,30 @@ impl Rp2040 {
     }
 
     pub(crate) fn halt(&mut self, stop: Stop) {
-        if self.stop.is_none() {
+        // A real stop replaces the internal wake (the board finds core 1
+        // runnable on its own at its next call).
+        if self.stop.is_none() || self.stop == Some(Stop::Core1Wake) {
             self.stop = Some(stop);
         }
     }
 
     /// Applies every scheduled input due at the current clock cycle, in the
     /// order they were scheduled.
+    ///
+    /// The empty check is inlined into `step` and the work kept out of line:
+    /// left to the compiler, a second caller of `step` (the two-core
+    /// interleave) moved the whole function out of line, a call on every
+    /// instruction (PICO2C cost check, pico-corpus button-pullup +2.9 %).
+    #[inline(always)]
     fn apply_due_inputs(&mut self) {
         if self.inputs.is_empty() && self.repl_inputs.is_empty() && self.host_inputs.is_empty() {
             return;
         }
+        self.apply_due_inputs_now();
+    }
+
+    #[inline(never)]
+    fn apply_due_inputs_now(&mut self) {
         let now_cycle = self.clock.nanos / CYCLE_NANOS;
         let mut i = 0;
         while i < self.inputs.len() {
@@ -520,7 +547,11 @@ impl Rp2040 {
             }
             self.clock.alarms.remove(0);
             self.clock.nanos = at;
-            self.fire_alarm(id);
+            if self.fire_alarm(id) {
+                // PICO2C-F: a watchdog reset restarted the cores at this
+                // instant; they run on from it, so the tick ends here.
+                return;
+            }
         }
         self.clock.nanos = target;
     }
@@ -540,21 +571,35 @@ impl Rp2040 {
         self.clock_tick_to(target);
     }
 
-    fn fire_alarm(&mut self, id: clock::AlarmId) {
+    /// Fires alarm `id`; true when it reset a core (the watchdog's, or
+    /// AIRCR.SYSRESETREQ's).
+    fn fire_alarm(&mut self, id: clock::AlarmId) -> bool {
         // R7: only an instruction's read is the host's turn. An alarm's bus
         // read (a DMA transfer) reads the levels the circuit last set; a
         // trap there would cut no instruction short and report a read no
         // instruction made.
         let trap = std::mem::replace(&mut self.input_trap, false);
-        self.fire_alarm_untrapped(id);
+        let reset = match id {
+            clock::AlarmId::Watchdog => self.watchdog_alarm_fired(),
+            clock::AlarmId::WatchdogForce => self.watchdog_system_reset(),
+            clock::AlarmId::CoreReset(k) => self.core_reset_request(k as usize),
+            _ => {
+                self.fire_alarm_untrapped(id);
+                false
+            }
+        };
         self.input_trap = trap;
+        reset
     }
 
     fn fire_alarm_untrapped(&mut self, id: clock::AlarmId) {
         match id {
-            clock::AlarmId::Systick => self.systick_alarm_fired(),
+            clock::AlarmId::Systick => self.with_core(0, |m| m.systick_alarm_fired()),
+            clock::AlarmId::Systick1 => self.with_core(1, |m| m.systick_alarm_fired()),
             clock::AlarmId::Timer(i) => self.timer_alarm_fired(i as usize),
-            clock::AlarmId::Watchdog => self.watchdog_alarm_fired(),
+            clock::AlarmId::Watchdog | clock::AlarmId::WatchdogForce | clock::AlarmId::CoreReset(_) => {
+                unreachable!("fire_alarm handles the reset alarms")
+            }
             clock::AlarmId::UsbRead(i) => self.usb_read_alarm_fired(i as usize),
             clock::AlarmId::UsbWrite(i) => self.usb_write_alarm_fired(i as usize),
             clock::AlarmId::UsbReset => self.usb_reset_alarm_fired(),
@@ -581,8 +626,7 @@ impl crate::snapshot::HeapBytes for Stop {
             Stop::AdcSample => 0,
             Stop::Break { code } => crate::snapshot::HeapBytes::heap_bytes(code, w),
             Stop::Idle => 0,
-            Stop::Core1Launch { entry, sp, vtor } => crate::snapshot::HeapBytes::heap_bytes(entry, w) + crate::snapshot::HeapBytes::heap_bytes(sp, w) + crate::snapshot::HeapBytes::heap_bytes(vtor, w),
-            Stop::WatchdogReset { at_ns } => crate::snapshot::HeapBytes::heap_bytes(at_ns, w),
+            Stop::Core1Wake => 0,
         }
     }
 }
@@ -677,6 +721,11 @@ impl crate::snapshot::HeapBytes for Rp2040 {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.host_turn_steps, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.pio_sim_time, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.pio_next_cycle, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.other, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.active, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.core_t, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.core1_held, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.fifo_irq, w); }
         n
     }
 }

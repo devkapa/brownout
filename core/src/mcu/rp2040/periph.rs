@@ -524,14 +524,17 @@ impl Rp2040 {
                     0x04 => {
                         let was = p.frce_off;
                         p.frce_off = value & PSM_BITS_MASK;
-                        // CORE1R: core 1 let out of a forced reset runs its
-                        // bootrom, which drains its own RX FIFO and pushes a 0
-                        // to core 0 (pico-sdk `multicore_reset_core1` pops that
-                        // word and asserts it is 0). Core 1 then waits for the
-                        // launch sequence (`Rp2040::fifo_write`).
-                        if was & super::sio::PSM_PROC1 != 0 && p.frce_off & super::sio::PSM_PROC1 == 0 {
-                            self.sio.launch_seq = 0;
-                            self.fifo_push_rx(0);
+                        // PICO2C (Table 199 p.167): FRCE_OFF.PROC1 holds core 1
+                        // in reset; cleared, core 1 boots the ROM again, which
+                        // drains its RX FIFO, pushes a 0 to core 0 and waits
+                        // for the launch sequence (pico-sdk
+                        // `multicore_reset_core1` pops that 0).
+                        let proc1 = super::sio::PSM_PROC1;
+                        if was & proc1 == 0 && p.frce_off & proc1 != 0 {
+                            self.core1_hold();
+                        } else if was & proc1 != 0 && p.frce_off & proc1 == 0 && self.other.is_some() {
+                            self.core1_power_on();
+                            self.halt(super::Stop::Core1Wake);
                         }
                     }
                     0x08 => p.wdsel = value & PSM_BITS_MASK,

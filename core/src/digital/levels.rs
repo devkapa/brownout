@@ -111,6 +111,12 @@ pub fn watch_thresholds(ic: &IcRecord, power: &IcPower, pin: &IcPin) -> Vec<f64>
         let (vil, vih) = reset_thresholds(power.vs);
         return vec![power.v_gnd + vil, power.v_gnd + vih];
     }
+    // PICO2C-I (R-E): a Pico's RUN at its own levels (`run_thresholds`), so
+    // a circuit holds and releases the chip at the crossing instant.
+    if is_pico_run(ic, pin) {
+        let (vil, vih) = run_thresholds(power.vs);
+        return vec![power.v_gnd + vil, power.v_gnd + vih];
+    }
     match power.schmitt {
         Some((vt_minus, vt_plus)) if reads_through_schmitt(ic, pin) => vec![power.v_gnd + vt_minus, power.v_gnd + vt_plus],
         _ => vec![power.v_gnd + power.vil, power.v_gnd + power.vih],
@@ -124,6 +130,40 @@ fn is_board_reset(ic: &IcRecord, pin: &IcPin) -> bool {
         let io = crate::kinds::board_io_pins(ic.kind);
         ic.logic.len() == io + crate::kinds::BOARD_CHIP_PINS && ic.logic[io + 1] == *pin
     }
+}
+
+/// PICO2C-I: whether `pin` is the RUN of a Pico record that carries it
+/// (`kinds::PICO_RUN`).
+fn is_pico_run(ic: &IcRecord, pin: &IcPin) -> bool {
+    ic.kind == crate::kinds::RASPBERRY_PI_PICO && ic.logic.len() == crate::kinds::PICO_RUN + 1 && ic.logic[crate::kinds::PICO_RUN] == *pin
+}
+
+/// PICO2C-I (R-E): RUN is a "Digital In (FT)" pin (RP2040 datasheet, build
+/// of 17 December 2026, Table 640 p.590), so it reads at the FT pads'
+/// input levels, Table 646 "Digital IO characteristics - Standard and FT"
+/// p.591: VIL at most 0.35 x IOVDD / 0.7 V / 0.8 V and VIH at least 0.65 x
+/// IOVDD / 1.7 V / 2 V at IOVDD 1.8 / 2.5 / 3.3 V. The datasheet gives no
+/// typical threshold, so a high RUN reads low (reset) only below VIL and a
+/// low one high (run) only above VIH: the levels it guarantees. Columns:
+/// IOVDD, VIL, VIH.
+const RUN_THRESHOLDS: [(f64, f64, f64); 3] = [(1.8, 0.35 * 1.8, 0.65 * 1.8), (2.5, 0.7, 1.7), (3.3, 0.8, 2.0)];
+
+/// PICO2C-I: RUN's (VIL, VIH) above the board's GND at IOVDD `vs` (the
+/// Pico's 3V3 rail), linear between Table 646's columns and in proportion
+/// to `vs` past either end.
+pub(crate) fn run_thresholds(vs: f64) -> (f64, f64) {
+    let t = &RUN_THRESHOLDS;
+    let (first, last) = (t[0], t[t.len() - 1]);
+    if vs <= first.0 {
+        return (first.1 * vs / first.0, first.2 * vs / first.0);
+    }
+    if vs >= last.0 {
+        return (last.1 * vs / last.0, last.2 * vs / last.0);
+    }
+    let k = t.iter().position(|r| r.0 >= vs).unwrap_or(t.len() - 1).max(1);
+    let (a, b) = (t[k - 1], t[k]);
+    let f = (vs - a.0) / (b.0 - a.0);
+    (a.1 + f * (b.1 - a.1), a.2 + f * (b.2 - a.2))
 }
 
 /// RESETAREF3 item 3: the RESET input's typical thresholds against VCC,

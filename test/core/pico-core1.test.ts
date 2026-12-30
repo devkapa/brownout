@@ -1,27 +1,55 @@
 /**
- * CORE1R (ruling 61 (e), release blocker 69): a Pico program that launches
- * core 1 is reported through the core's mid-run decline path, the one a
- * back-driven bench supply uses. Reference: the Rust message
- * `mcu::rp2040::host::CORE1_LAUNCH_REASON` starts with, asserted there by
- * core1_tests.rs `the_engine_advance_fails_with_the_core1_launch_reason`
- * (code -4), and the launch sequence of RP2040 datasheet 2.8.2 p.132-133.
+ * PICO2C (blocker 69, ruling 61): a Pico program that starts core 1 runs on
+ * both cores. CORE1R reported it unsupported (`mid-run:pico-core1-launch`);
+ * that report is gone.
+ *
+ * References (classic has no core 1): RP2040 Datasheet 2.8.2 p.132-133
+ * (core 1 started through the FIFO launch sequence); MicroPython's `_thread`
+ * runs the new thread on core 1 (ports/rp2 `mpthreadport.c`,
+ * `multicore_launch_core1`). The thread drives GP25 high through 1 kOhm
+ * plus the pin's ~50 Ohm, the value pico-watchdog.test.ts reads.
  */
-import { describe, expect, it } from "vitest";
-import { coreAdvanceFailureReason, CoreUnsupportedError, PICO_CORE1_LAUNCH } from "../../src/core.js";
-import { coreFailureReasons } from "../../src/core/select.js";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { beforeAll, describe, expect, it } from "vitest";
+import { CoreEngine } from "../../src/core/engine.js";
+import { initCore } from "../../src/core/wasm.js";
+import { setMcuFirmware } from "../../src/sim/engine/mcu.js";
+import type { SimCircuit } from "../../src/sim/engine/sim-engine.js";
 
-const MESSAGE = "pico-core1-launch: the Pico's program launched core 1 (entry 0x10000101) at 0.000004 s; the RP2040 model runs core 0 only (release blocker 69)";
+type Part = SimCircuit["components"][number];
+const PINS = ["3v3", "gnd", ...Array.from({ length: 23 }, (_, i) => `gp${i}`), "gp25", "gp26", "gp27", "gp28"];
+// The thread (core 1) lights GP25; the main thread only sleeps.
+const SCRIPT = "import _thread, time\nfrom machine import Pin\ndef f():\n    Pin(25, Pin.OUT).value(1)\n_thread.start_new_thread(f, ())\nwhile True:\n    time.sleep_ms(10)\n";
 
-describe("CORE1R: a core-1 launch is reported unsupported", () => {
-  it("names the reason Rust's message starts with", () => {
-    expect(PICO_CORE1_LAUNCH).toBe("pico-core1-launch");
-  });
+function board(script: string): SimCircuit {
+  return {
+    components: [
+      { id: "U1", kind: "raspberry_pi_pico", pins: PINS.map((id) => ({ id })), params: { vcc: 3.3, usb_power: 1, script } } as Part,
+      { id: "G", kind: "ground", pins: [{ id: "gnd" }], params: {} } as Part,
+      { id: "RL", kind: "resistor", pins: [{ id: "a" }, { id: "b" }], params: { resistance: 1000 } } as Part,
+    ],
+    wires: [
+      { from_component: "U1", from_pin: "gnd", to_component: "G", to_pin: "gnd" },
+      { from_component: "U1", from_pin: "gp25", to_component: "RL", to_pin: "a" },
+      { from_component: "RL", from_pin: "b", to_component: "G", to_pin: "gnd" },
+    ],
+  } as SimCircuit;
+}
 
-  it("a failed advance reads mid-run:pico-core1-launch, whole", () => {
-    expect(coreAdvanceFailureReason({ code: -4, message: MESSAGE })).toBe("mid-run:pico-core1-launch");
-  });
+beforeAll(async () => {
+  await initCore();
+  setMcuFirmware("raspberry_pi_pico", new Uint8Array(readFileSync(join(__dirname, "../fixtures/firmware/pico-micropython.uf2"))));
+});
 
-  it("a decline at load carries the bare reason", () => {
-    expect(coreFailureReasons(new CoreUnsupportedError([PICO_CORE1_LAUNCH]))).toEqual(["pico-core1-launch"]);
+describe("PICO2C: a Pico program using core 1 runs", () => {
+  it("MicroPython's _thread lights GP25 from core 1 and the run goes on", () => {
+    const core = new CoreEngine();
+    core.load(board(SCRIPT), undefined, { stepS: 1e-4 });
+    for (let k = 1; k * 0.01 <= 1.5; k++) {
+      core.advance(k * 0.01);
+      expect(core.lastConverged).toBe(true);
+    }
+    expect(core.getNetV()[core.getNetIdForPin("U1", "gp25")!]).toBeCloseTo((3.3 * 1000) / 1050, 2);
   });
 });

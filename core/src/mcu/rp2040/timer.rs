@@ -36,6 +36,10 @@ pub struct Timer {
     pub int_enable: u32,
     pub int_force: u32,
     pub paused: bool,
+    /// PICO2C-F: the board clock (ns) at the block's last reset, where its
+    /// 1 us counter reads 0 (datasheet Table 552 p.516: TIMELR resets to 0);
+    /// 0 from power-on, so the counter is the clock as in rp2040js.
+    pub epoch_nanos: f64,
 }
 
 impl Default for Timer {
@@ -53,6 +57,7 @@ impl Timer {
             int_enable: 0,
             int_force: 0,
             paused: false,
+            epoch_nanos: 0.0,
         }
     }
 
@@ -68,7 +73,7 @@ fn two_pow_32() -> f64 {
 impl Rp2040 {
     /// `RPTimer.readUint32`; `None` falls to the base's warning.
     pub(crate) fn timer_read(&mut self, offset: u32) -> u32 {
-        let time = self.clock.nanos / 1000.0;
+        let time = (self.clock.nanos - self.periph.timer.epoch_nanos) / 1000.0;
         let t = &mut self.periph.timer;
         match offset {
             TIMEHR => t.latched_time_high,
@@ -112,12 +117,13 @@ impl Rp2040 {
                 // microsecond and the alarm fires when its low 32 bits equal ALARMn, so it fires on
                 // the tick boundary `(counter + delta) us`, not `delta` us after the write (the
                 // reference's rule, early by the write's fraction of a microsecond: SLEEP4 NOTES).
-                let counter = (self.clock.nanos / 1000.0).floor();
+                let epoch = self.periph.timer.epoch_nanos;
+                let counter = ((self.clock.nanos - epoch) / 1000.0).floor();
                 let delta_micros = js_to_u32(js_value - counter);
                 let a = &mut self.periph.timer.alarms[index];
                 a.armed = true;
                 a.target_micros = value;
-                let delay = if delta_micros == 0 { 0.0 } else { (counter + delta_micros as f64) * 1000.0 - self.clock.nanos };
+                let delay = if delta_micros == 0 { 0.0 } else { (counter + delta_micros as f64) * 1000.0 + epoch - self.clock.nanos };
                 self.clock.schedule(AlarmId::Timer(index as u8), delay);
             }
             ARMED => {
@@ -161,7 +167,7 @@ impl Rp2040 {
         self.timer_check_interrupts();
     }
 
-    fn timer_check_interrupts(&mut self) {
+    pub(crate) fn timer_check_interrupts(&mut self) {
         let status = self.periph.timer.int_status();
         for i in 0..4 {
             self.set_interrupt(IRQ_TIMER_0 + i, status & (1 << i) != 0);
@@ -294,24 +300,18 @@ impl Rp2040 {
         }
     }
 
-    /// The alarm's `handleAlarm`: the trigger, then the next period.
-    pub(crate) fn watchdog_alarm_fired(&mut self) {
+    /// The alarm's `handleAlarm`: the trigger, then the next period, then
+    /// the reset WDSEL selects (`restart.rs`). The watchdog itself is reset
+    /// by rst_n_run only (datasheet 4.7.1 p.520), so it runs on through the
+    /// reset it fired. True when something reset.
+    pub(crate) fn watchdog_alarm_fired(&mut self) -> bool {
         self.periph.watchdog.reason = WD_TIMER;
         self.periph.watchdog.triggers += 1;
-        self.wd_reset();
         let wd = &self.periph.watchdog;
         if wd.alarm.enabled && wd.timer.enabled {
             self.wd_schedule_guarded(true);
         }
-    }
-
-    /// The watchdog fired. It resets what the PSM and RESETS WDSEL registers
-    /// select (datasheet 4.7.1 p.520, 2.13.4 p.166), nothing when both are
-    /// zero; the port cannot reset, so any selection halts the machine.
-    fn wd_reset(&mut self) {
-        if self.periph.psm.wdsel != 0 || self.periph.resets.wdsel != 0 {
-            self.halt(super::Stop::WatchdogReset { at_ns: self.clock.nanos.ceil() as u64 });
-        }
+        self.watchdog_system_reset()
     }
 
     pub(crate) fn watchdog_read(&mut self, offset: u32) -> u32 {
@@ -349,7 +349,10 @@ impl Rp2040 {
                 if value & WD_TRIGGER != 0 {
                     self.periph.watchdog.reason = WD_FORCE;
                     self.periph.watchdog.triggers += 1;
-                    self.wd_reset();
+                    // PICO2C-F: the reset (restart.rs) runs at the step
+                    // boundary, at this instruction's start instant (the
+                    // write lands within its cycles), as a zero-delay alarm.
+                    self.clock.schedule(super::clock::AlarmId::WatchdogForce, 0.0);
                 }
                 let enable = value & WD_ENABLE != 0;
                 self.periph.watchdog.enable = enable;
@@ -406,6 +409,7 @@ impl crate::snapshot::HeapBytes for Timer {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.int_enable, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.int_force, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.paused, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.epoch_nanos, w); }
         n
     }
 }

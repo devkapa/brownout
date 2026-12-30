@@ -25,6 +25,15 @@
 //! snapshot, replays it to the change's instant (no input is given inside a
 //! run-ahead, so the replay is the run it made) and gives the level then.
 //!
+//! The host's reset (PICO2C-H): the run-ahead may stand past the instant
+//! the circuit resets the board. Whatever the interrupt inputs, the host
+//! keeps a reset base: the board at a recent run-ahead's start (refreshed
+//! every `REFRESH_NANOS` of board time or `REFRESH_LOG` entries) and a log
+//! of every run and every input given since. A reset restores the base and
+//! replays the log to the reset's instant (the same runs and inputs, so the
+//! same program), so SRAM, flash and the USB DPRAM hold what they held
+//! there and nothing the program did after it survives.
+//!
 //! Power: an unpowered board does not run and its clock is lost, so on
 //! power-up its time resumes at the power-up instant (as the AVR host).
 
@@ -35,28 +44,97 @@ use super::sio::{PIN_HIGH, PIN_LOW};
 /// time), as the AVR host's HORIZON_CYCLES.
 pub const HORIZON: f64 = 1e-3;
 
-/// CORE1R (ruling 61 (e), blocker 69): the reason a Pico's program fails the
-/// run with when it launches core 1, which the port does not have (one core,
-/// CPUID 0). It goes the way of the core's other mid-run decline
-/// (`solve::BACK_DRIVE_REASON`): the advance fails with a message that
-/// starts with it, and the host reads `mid-run:pico-core1-launch`
-/// (src/core/errors.ts `PICO_CORE1_LAUNCH`).
-pub const CORE1_LAUNCH_REASON: &str = "pico-core1-launch";
+/// PICO2C-H: the reset base is taken afresh at a run-ahead's start once it
+/// is this old (board ns) or its log this long, so a reset replays at most
+/// about this much program (module doc). PICO2C-I: a base is a clone of
+/// the machine (its SRAM shared page by page, R7), and a fresh one at every
+/// 1 ms run-ahead cost a one-core program 31-44 M counted work units per
+/// corpus run (blink +3.7 %). The replay is the same program however old
+/// the base, so the reset stays at its instant; only a reset's own cost
+/// (at most about 64 ms of program replayed) grows.
+const REFRESH_NANOS: f64 = 64e6;
+/// PICO2C-I: one pass of `service`'s loop logs at most a level set, an ADC
+/// value and a run after the staleness check, so a base refreshed at this
+/// length never fills its in-place log (`Log`).
+const REFRESH_LOG: usize = LOG_INLINE - 2;
+const LOG_INLINE: usize = 64;
 
-/// PICOWDG (release blocker 74): the reason a Pico's run fails with when its
-/// watchdog resets it, the same way as `CORE1_LAUNCH_REASON`
-/// (src/core/errors.ts `PICO_WATCHDOG_RESET`).
-pub const WATCHDOG_RESET_REASON: &str = "pico-watchdog-reset";
+/// PICO2C-H: what the host did to the board since the reset base, in order.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Given {
+    /// `PicoBoard::run(end)`.
+    Run(f64),
+    /// `give_levels`: the GPIOs in the mask set to the bits' levels, in pin
+    /// order.
+    Levels(u32, u32),
+    /// `PicoBoard::set_adc(channel, counts)`.
+    Adc(u32, f64),
+}
+
+/// PICO2C-I: the reset base's log, held in place so the kernel's clones of
+/// the host (a family snapshot, a journal pre-image: one per run-ahead or
+/// so) copy it with the host and allocate nothing for it, where a `Vec`
+/// cost each clone an allocation. `spill` holds entries past `LOG_INLINE`,
+/// which the refresh rule (`REFRESH_LOG`) never makes; it is there so the
+/// replay can never miss one.
+#[derive(Clone)]
+struct Log {
+    inline: [Given; LOG_INLINE],
+    len: usize,
+    spill: Vec<Given>,
+}
+
+impl Log {
+    fn new() -> Self {
+        Log { inline: [Given::Run(0.0); LOG_INLINE], len: 0, spill: Vec::new() }
+    }
+
+    fn len(&self) -> usize {
+        self.len + self.spill.len()
+    }
+
+    fn push(&mut self, g: Given) {
+        if self.len < LOG_INLINE {
+            self.inline[self.len] = g;
+            self.len += 1;
+        } else {
+            self.spill.push(g);
+        }
+    }
+
+    fn truncate(&mut self, n: usize) {
+        if n <= LOG_INLINE {
+            self.len = self.len.min(n);
+            self.spill.clear();
+        } else {
+            self.spill.truncate(n - LOG_INLINE);
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &Given> {
+        self.inline[..self.len].iter().chain(self.spill.iter())
+    }
+}
+
+/// PICO2C-H: the board at a run-ahead's start and what was given to it
+/// since (module doc). The board is shared (`Rc`): it never changes once
+/// taken, so the kernel's family snapshots and journal pre-images (clones
+/// of the host) copy only the log.
+#[derive(Clone)]
+struct ResetBase {
+    board: std::rc::Rc<BoardSnapshot>,
+    nanos: f64,
+    log: Log,
+    /// Where the current run-ahead's `Run` is in `log` (a rewind for an
+    /// interrupt input takes that run back).
+    run_mark: usize,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Due {
     Read,
     Adc(u32),
     Horizon,
-    /// CORE1R: the board halted on a core-1 launch at this time.
-    Core1Launch { entry: u32 },
-    /// PICOWDG: the board halted on a watchdog reset at this time.
-    WatchdogReset,
 }
 
 #[derive(Clone)]
@@ -78,6 +156,11 @@ pub struct PicoHost {
     /// W7-R7e: the board clock (ns) the CDC text is drained through; a
     /// rewind's replay remakes bytes up to here, which are not given again.
     serial_mark: f64,
+    /// PICO2C-H: the host's reset brings the board back to its instant from
+    /// here (module doc).
+    reset_base: Option<ResetBase>,
+    /// PICO2C-I (R-E): RUN reads low: the chip is held in reset (`hold`).
+    held: bool,
 }
 
 impl std::fmt::Debug for PicoHost {
@@ -94,7 +177,7 @@ impl PicoHost {
             *s = board.drive_state(pin);
         }
         let origin_nanos = board.nanos();
-        PicoHost { board, origin_nanos, origin_time: start, pending: None, queued: Vec::new(), shown, off: false, checkpoint: None, ahead: 0, serial_mark: f64::NEG_INFINITY }
+        PicoHost { board, origin_nanos, origin_time: start, pending: None, queued: Vec::new(), shown, off: false, checkpoint: None, ahead: 0, serial_mark: f64::NEG_INFINITY, reset_base: None, held: false }
     }
 
     pub fn time_of(&self, nanos: f64) -> f64 {
@@ -114,14 +197,31 @@ impl PicoHost {
     /// `_sampleArduinoInputs` skips an output, and the pins not on the
     /// header, `level` `None`).
     fn give_levels(&mut self, level: &impl Fn(usize) -> Option<bool>) {
+        let (mut mask, mut levels) = (0u32, 0u32);
         for pin in 0..GPIO_PINS {
             let drive = self.board.drive_state(pin);
             if drive == PIN_HIGH || drive == PIN_LOW {
                 continue;
             }
+            // PICO2C-I: only a level that changed the board is logged: one
+            // that did not changes nothing in the replay either (the board
+            // stands as it stood then), and logging every read's levels
+            // cost a one-core program work per read.
             if let Some(l) = level(pin) {
-                self.board.set_input(pin, l);
+                if self.board.set_input(pin, l) {
+                    mask |= 1 << pin;
+                    levels |= u32::from(l) << pin;
+                }
             }
+        }
+        if mask != 0 {
+            self.log(Given::Levels(mask, levels));
+        }
+    }
+
+    fn log(&mut self, g: Given) {
+        if let Some(base) = self.reset_base.as_mut() {
+            base.log.push(g);
         }
     }
 
@@ -143,6 +243,10 @@ impl PicoHost {
         self.queued.truncate(self.queued.len() - self.ahead);
         self.ahead = 0;
         let end = self.nanos_at(now);
+        if let Some(base) = self.reset_base.as_mut() {
+            base.log.truncate(base.run_mark);
+            base.log.push(Given::Run(end));
+        }
         // The run-ahead made no stop before `now` (its first is past it),
         // so the replay to `now` makes none either.
         let _ = self.board.run(end);
@@ -151,6 +255,72 @@ impl PicoHost {
             self.queued.push((t, e.pin, e.state));
         }
         true
+    }
+
+    /// PICO2C-G: the host resets the board at `now` (R-E): a RUN pulse, or
+    /// with `upload` the boot ROM's reboot after a UF2 write. PICO2C-H: a
+    /// board that ran past `now` is first brought back to `now` from its
+    /// reset base (module doc): the log's runs and inputs again, the run
+    /// that crossed `now` cut there (it made no stop before `now`, so it is
+    /// the run it made). What it ran past `now` (edges, CDC bytes, stores)
+    /// is gone, and its clock goes on from the reset at `now`.
+    pub fn reset(&mut self, now: f64, upload: bool) {
+        let end = self.nanos_at(now);
+        if self.board.nanos() > end {
+            let base = self.reset_base.take().expect("every run-ahead starts from a reset base");
+            self.board.restore(&base.board);
+            for g in base.log.iter() {
+                match *g {
+                    // An earlier run stopped at or before `now` (the next
+                    // started there), so the cut changes none but the last.
+                    Given::Run(e) => {
+                        let _ = self.board.run(e.min(end));
+                        if self.board.nanos() >= end {
+                            break;
+                        }
+                    }
+                    Given::Levels(mask, levels) => {
+                        for pin in (0..GPIO_PINS).filter(|p| mask & (1 << p) != 0) {
+                            self.board.set_input(pin, levels & (1 << pin) != 0);
+                        }
+                    }
+                    Given::Adc(ch, v) => self.board.set_adc(ch as usize, v),
+                }
+            }
+        }
+        self.reset_base = None;
+        self.board.take_edges();
+        self.board.drop_serial_after(end);
+        self.queued.retain(|e| e.0 <= now);
+        self.ahead = 0;
+        self.checkpoint = None;
+        self.board.host_reset(upload);
+        self.origin_nanos = self.board.nanos();
+        self.origin_time = now;
+        for e in self.board.take_edges() {
+            self.queued.push((now, e.pin, e.state));
+        }
+        // Run on from `now`, the levels there given first; a chip held in
+        // reset runs nothing until RUN is released (`hold`).
+        self.pending = if self.held { None } else { Some((now, Due::Read)) };
+    }
+
+    /// PICO2C-I (R-E): RUN read low (`held`) or high at `now`. RUN "Reset
+    /// when driven low, run when driven high" (DS 1.4.2 Table 1 p.13), a
+    /// global asynchronous reset: going low resets the whole chip at `now`
+    /// (as `reset`, the run pulse: the board brought back to `now`, pins
+    /// let go to their reset pulls) and runs neither core while it stays
+    /// low; going high resets it again at `now` (nothing ran in between),
+    /// so the program boots from the release instant.
+    pub fn hold(&mut self, now: f64, held: bool) {
+        if held != self.held {
+            self.held = held;
+            self.reset(now, false);
+        }
+    }
+
+    pub fn run_held(&self) -> bool {
+        self.held
     }
 
     /// W7-R7e: the USB CDC bytes the firmware wrote by `now` (the board
@@ -211,6 +381,11 @@ impl PicoHost {
                 }
             }
         }
+        if self.held {
+            // PICO2C-I: held in reset, the board does not run; the pins it
+            // let go at the hold are shown.
+            return self.show_due(now);
+        }
         if self.rewind_for_inputs(now, &level) {
             // The board stands at `now`: give it the levels there, then run
             // ahead afresh.
@@ -219,9 +394,6 @@ impl PicoHost {
         let mut changed = self.show_due(now);
         loop {
             match self.pending {
-                // CORE1R: the board stays halted at the launch; nothing runs.
-                // PICOWDG: the same at a watchdog reset.
-                Some((_, Due::Core1Launch { .. } | Due::WatchdogReset)) => break,
                 Some((at, due)) if at <= now => {
                     self.pending = None;
                     // An interrupt input changed at any stop is given
@@ -232,6 +404,7 @@ impl PicoHost {
                     if let Due::Adc(ch) = due {
                         if let Some(v) = adc(ch as usize) {
                             self.board.set_adc(ch as usize, v);
+                            self.log(Given::Adc(ch, v));
                         }
                     }
                 }
@@ -240,6 +413,18 @@ impl PicoHost {
             }
             let end = self.nanos_at(now + HORIZON);
             self.checkpoint = if self.board.interrupt_inputs() != 0 { Some(self.board.snapshot()) } else { None };
+            let stale = self.reset_base.as_ref().is_none_or(|b| self.board.nanos() - b.nanos >= REFRESH_NANOS || b.log.len() >= REFRESH_LOG);
+            if stale {
+                let board = match &self.checkpoint {
+                    Some(c) => c.clone(),
+                    None => self.board.snapshot(),
+                };
+                self.reset_base = Some(ResetBase { board: std::rc::Rc::new(board), nanos: self.board.nanos(), log: Log::new(), run_mark: 0 });
+            }
+            if let Some(base) = self.reset_base.as_mut() {
+                base.run_mark = base.log.len();
+                base.log.push(Given::Run(end));
+            }
             self.ahead = 0;
             let stop = self.board.run(end);
             let at = self.time_of(self.board.nanos());
@@ -252,12 +437,6 @@ impl PicoHost {
                 Stop::InputRead { .. } => Some((at, Due::Read)),
                 Stop::AdcSample { channel } => Some((at, Due::Adc(channel))),
                 Stop::Deadline | Stop::Edge => Some((at, Due::Horizon)),
-                // CORE1R: kept due at the launch's instant, where the run
-                // fails (`core1_launch`).
-                Stop::Halt(super::Stop::Core1Launch { entry, .. }) => Some((at, Due::Core1Launch { entry })),
-                // PICOWDG: kept due at the reset's own instant
-                // (`watchdog_reset`).
-                Stop::Halt(super::Stop::WatchdogReset { at_ns }) => Some((self.time_of(at_ns as f64), Due::WatchdogReset)),
                 // A halted board runs no more; what it drove stays.
                 Stop::Halt(_) => None,
             };
@@ -267,28 +446,6 @@ impl PicoHost {
             }
         }
         changed
-    }
-
-    /// CORE1R: the message the run fails with once `now` reaches the
-    /// instant the program launched core 1 (`CORE1_LAUNCH_REASON` first).
-    pub fn core1_launch(&self, now: f64) -> Option<String> {
-        match self.pending {
-            Some((at, Due::Core1Launch { entry })) if at <= now => Some(format!(
-                "{CORE1_LAUNCH_REASON}: the Pico's program launched core 1 (entry {entry:#010x}) at {at} s; the RP2040 model runs core 0 only (release blocker 69)"
-            )),
-            _ => None,
-        }
-    }
-
-    /// PICOWDG: the message the run fails with once `now` reaches the
-    /// instant of the watchdog reset (`WATCHDOG_RESET_REASON` first).
-    pub fn watchdog_reset(&self, now: f64) -> Option<String> {
-        match self.pending {
-            Some((at, Due::WatchdogReset)) if at <= now => Some(format!(
-                "{WATCHDOG_RESET_REASON}: the Pico's watchdog reset it at {at} s; the RP2040 model has no reset (release blocker 74)"
-            )),
-            _ => None,
-        }
     }
 
     fn show_due(&mut self, now: f64) -> bool {
@@ -308,6 +465,40 @@ impl PicoHost {
 
 // ---- W2a: heap bytes (generated by core/scripts/gen_heap_bytes.py; regenerate, do not edit) ----
 
+impl crate::snapshot::HeapBytes for Given {
+    #[allow(unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        match self {
+            Given::Run(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
+            Given::Levels(f0, f1) => crate::snapshot::HeapBytes::heap_bytes(f0, w) + crate::snapshot::HeapBytes::heap_bytes(f1, w),
+            Given::Adc(f0, f1) => crate::snapshot::HeapBytes::heap_bytes(f0, w) + crate::snapshot::HeapBytes::heap_bytes(f1, w),
+        }
+    }
+}
+
+impl crate::snapshot::HeapBytes for Log {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.inline, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.len, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.spill, w); }
+        n
+    }
+}
+
+impl crate::snapshot::HeapBytes for ResetBase {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.board, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.nanos, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.log, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.run_mark, w); }
+        n
+    }
+}
+
 impl crate::snapshot::HeapBytes for Due {
     #[allow(unused_variables)]
     fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
@@ -315,8 +506,6 @@ impl crate::snapshot::HeapBytes for Due {
             Due::Read => 0,
             Due::Adc(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
             Due::Horizon => 0,
-            Due::Core1Launch { entry } => crate::snapshot::HeapBytes::heap_bytes(entry, w),
-            Due::WatchdogReset => 0,
         }
     }
 }
@@ -335,6 +524,8 @@ impl crate::snapshot::HeapBytes for PicoHost {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.checkpoint, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.ahead, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.serial_mark, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.reset_base, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.held, w); }
         n
     }
 }
