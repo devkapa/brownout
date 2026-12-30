@@ -121,7 +121,10 @@ Included:
   supply. Comparator offsets, input bias currents and delays are not modelled,
   and the divider's resistors are the nominal 5 kohm (real ones differ from
   chip to chip together, which moves CTL's source resistance but not its two
-  thirds). With a signal generator on CTL, TRIG or THR the edges are within
+  thirds). While CTL stands under 0.2 V, as its capacitor charges at
+  power-on, the comparators act only on 0.2 V or more, a chosen value: the
+  output is high from the first instant, and with CTL on ground it goes low
+  once THR reaches 0.2 V. With a signal generator on CTL, TRIG or THR the edges are within
   0.1 us of the waveforms' own crossings on an ideal supply; on a `bench_psu`
   or battery, whose rail is solved too, they can move by up to about 10 us with
   the size of the frames. The classic engine does not model the pin: it reads 0 V or whatever

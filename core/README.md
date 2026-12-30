@@ -4635,17 +4635,30 @@ test/core/sine-read-by-chips.test.ts holds the core to the table.
       drive off and on with no driver committed, so `ramp_crossing_at` brings
       the partitions it drives up to that instant and solves them again.
     - **Power-on.** CTL's capacitor holds it at 0 V, where a timing capacitor
-      also stands: neither is ahead. A comparator is not asked to decide on
-      less than `CTL_RESOLUTION_V` (1 mV) while CTL is that near pin 1, at
-      load or later, nor twice in one instant; the flip-flop keeps the state it has
-      and the crossing is looked for at the resolution. Without it a
-      millivolt of timing-capacitor ESR reset the chip for some nanoseconds
-      at every power-on, a pulse a counter behind it counted, and a stepped
+      also stands, and that one's ESR holds THR above it: 2.5 mV for the app's
+      1 ohm behind 2 kohm on 5 V. Read as a reset, that turns DIS on, which
+      takes the current and the 2.5 mV away and sets the latch again, with no
+      time passing: the full breadboard computer stopped at load with -7. A
+      real 555 is far too slow for it, and its upper comparator's NPN
+      Darlington inputs carry nothing that near pin 1. So while CTL stands
+      under `CTL_POWER_ON_V` (0.2 V, a chosen value) no comparator acts on
+      less than that, at load or later: the flip-flop keeps the state it has,
+      and the change is looked for where the pin is that far past, or where
+      CTL leaves (`overdrive_reach`, `closed_form::control_crossing`). OUT is
+      then high from the first instant with no pulse for a counter behind it.
+      Load settling drives without latching, so there the level last driven is
+      what is kept, and the edge pass latches it (`ctl_drives`).
+    - **One instant.** Elsewhere a comparator is not asked to change its mind
+      twice in one instant on less than `CTL_RESOLUTION_V` (1 mV): a stepped
       partition's seed set and reset it for ever.
+    - **ESR limit.** A drop of more than about 0.2 V across the timing
+      capacitor's own resistance (40 ohm at 5 mA) still has no consistent
+      state as CTL leaves 0.2 V, and stops with -7. An ESR beside an open CTL
+      does so only from a third of the supply.
     - **CTL on ground.** The upper reference is 0 V and nothing is below half
       of it, so OUT stays LOW. It powers up set like any other, and resets once
-      THR stands the resolution's 1 mV above ground (0.22 us with 11 kohm and
-      100 nF). Before this point such a board oscillated.
+      THR stands 0.2 V above ground (45 us with 11 kohm and 100 nF). Before
+      this point such a board oscillated.
 
 
 ## Kernel semantics: rails and sources (W1f)

@@ -737,14 +737,76 @@ describe("NE555 CTL with pin 1 off ground", () => {
   });
 });
 
+describe("NE555 CTL at power-on beside the timing capacitor's ESR", () => {
+  const supplies = ["voltage_source", "bench_psu", "battery_pack"] as Supply[];
+  const withUid = (c: Component, catalogUid: string): Component => ({ ...c, catalogUid });
+
+  it.each(supplies)("the breadboard computer's four 555s load and run on a %s", (supply) => {
+    // The clock module's astable (U1), monostable (U2) and bistable (U3) and the display's astable (U39), as the app sends them: its
+    // catalog gives each capacitor 1 ohm and 10 Mohm. U1's 1 ohm behind 2 kohm puts THR 2.5 mV over an empty CTL.
+    const cap = (id: string, farads: number) => withUid(C(id, farads), "capacitor");
+    const to = (at: string, ...pins: string[]) => pins.map((p) => w(p.split(".")[0]!, p.split(".")[1]!, at.split(".")[0]!, at.split(".")[1]!));
+    const c: SimCircuit = {
+      components: [part("v", supply, ["pos", "neg"], supply === "bench_psu" ? { voltage: 5, iLimit: 1 } : { voltage: 5 }), ...["U1", "U2", "U3", "U39"].map((id) => withUid(part(id, "ne555", P8), "ne555")),
+        R("R1", 1000), R("R2", 1000), cap("C2", 1e-6), cap("C1", 10e-9), R("R4", 1000), R("R5", 1e6), cap("C4", 1e-6), cap("C3", 10e-9), R("R7", 1000), R("R8", 1000), cap("C5", 10e-9), R("R84", 1000), R("R85", 15_000), withUid(C("C7", 100e-9), "cap-ceramic"), cap("C6", 10e-9)],
+      wires: [...to("v.pos", "U1.8", "U1.4", "R1.a", "U2.8", "U2.4", "R4.a", "R5.a", "U3.8", "R7.a", "R8.a", "U39.8", "U39.4", "R84.a"), ...to("v.neg", "U1.1", "C2.b", "C1.b", "U2.1", "C4.b", "C3.b", "U3.1", "U3.6", "C5.b", "U39.1", "C7.b", "C6.b"),
+        ...to("U1.7", "R1.b", "R2.a"), ...to("U1.6", "R2.b", "U1.2", "C2.a"), ...to("U1.5", "C1.a"), ...to("U2.2", "R4.b"), ...to("U2.6", "U2.7", "R5.b", "C4.a"), ...to("U2.5", "C3.a"),
+        ...to("U3.2", "R7.b"), ...to("U3.4", "R8.b"), ...to("U3.5", "C5.a"), ...to("U39.7", "R84.b", "R85.a"), ...to("U39.6", "R85.b", "U39.2", "C7.a"), ...to("U39.5", "C6.a")],
+    };
+    for (const frame of [1 / 60, 1e-4]) {
+      const e = new CoreEngine();
+      e.load(c);
+      e.enableTrace(true);
+      for (let k = 1; k <= Math.round(0.05 / frame); k++) e.advance(k * frame);
+      const flips = (key: string) => e.readTrace().filter((x) => x.key === key && x.t > 0);
+      expect(e.lastAdvanceFailure ?? null).toBeNull();
+      // Set at power-on and until THR first reaches CTL: no pulse for the counters behind the clock.
+      for (const [key, r, farads] of [["U1", 2000, 1e-6], ["U39", 16_000, 100e-9]] as const) {
+        const first = flips(key)[0]!;
+        expect(first.value, `${key}'s first change`).toBe(0);
+        expect(rel(first.t, r * farads * Math.log(3))).toBeLessThan(2e-3);
+      }
+      expect(flips("U1").length).toBeGreaterThan(40);
+      expect(flips("U3")).toEqual([]);
+    }
+  });
+
+  // [RA, RB, CT, its ESR, CTL's capacitor, its ESR]: the drop on THR from 2.5 mV to 91 mV, CTL from 3 us to 33 ms behind it.
+  const drops = [[1000, 1000, 1e-6, 1, 10e-9, 0], [1000, 1000, 1e-6, 1, 10e-9, 1], [1000, 1000, 1e-6, 1, 10e-6, 0], [500, 500, 10e-6, 10, 10e-9, 0], [330, 220, 1e-6, 10, 1e-9, 0], [330, 220, 1e-6, 10, 100e-9, 5]] as const;
+  it.each(drops)("a %d and %d ohm astable on %d F with %d ohm in it powers up set, with %d F and %d ohm on CTL", (ra, rb, ct, esr, cc, ecc) => {
+    const c = astable({ extra: [C("cc", cc)], wires: [w("cc", "a", "t", "5"), w("cc", "b", "v", "neg")] });
+    for (const [id, params] of [["ra", { resistance: ra }], ["rb", { resistance: rb }], ["ct", { capacitance: ct, esr }], ["cc", { capacitance: cc, esr: ecc }]] as const) Object.assign(c.components.find((x) => x.id === id)!.params, params);
+    // THR against CTL, both from empty: where the first passes the second (by 0.2 V while CTL is under that).
+    const [r, rk] = [ra + rb + esr, R_CTL + ecc];
+    const over = (t: number) => {
+      const ctl = (10 / 3) * (1 - (R_CTL / rk) * Math.exp(-t / (rk * cc)));
+      return 5 * (1 - ((ra + rb) / r) * Math.exp(-t / (r * ct))) - ctl - (ctl < 0.2 ? 0.2 : 0);
+    };
+    let t = 0;
+    const step = Math.min(r * ct, rk * cc) / 1e4;
+    while (over(t) < 0) t += step;
+    for (const [supply, options] of [["voltage_source", {}], ["voltage_source", { forceStepped: true }], ["bench_psu", {}], ["bench_psu", { noRailShortcut: true }], ["battery_pack", {}]] as const) {
+      const e = new CoreEngine();
+      e.load({ ...c, components: c.components.map((x) => (x.id === "v" ? part("v", supply, ["pos", "neg"], supply === "bench_psu" ? { voltage: 5, iLimit: 1 } : { voltage: 5 }) : x)) }, undefined, options);
+      e.enableTrace(true);
+      e.advance(3 * r * ct);
+      const first = e.readTrace().find((x) => x.key === "t" && x.t > 0)!;
+      const at = `${supply} ${JSON.stringify(options)}`;
+      expect(e.lastAdvanceFailure ?? null, at).toBeNull();
+      expect(first.value, at).toBe(0);
+      expect(rel(first.t, t), at).toBeLessThan(supply === "battery_pack" ? 1e-2 : 1e-3);
+    }
+  });
+});
+
 describe("NE555 CTL tied to ground", () => {
   it("holds the output low: 0 V is the upper threshold, and nothing is below half of it", () => {
     const c = astable({ wires: [w("t", "5", "t", "1")] });
     const { e, rises, falls } = run(c, 0.02);
     expect(rises).toEqual([]);
-    // Set at power-on, it resets once THR stands the comparator's 1 mV over ground (README point 14).
+    // Set at power-on, it resets once THR stands 0.2 V over a CTL that has not left ground (README point 14).
     expect(falls).toHaveLength(1);
-    expect(rel(falls[0]!, -(RA + RB) * 100e-9 * Math.log(1 - 1e-3 / 5))).toBeLessThan(1e-3);
+    expect(rel(falls[0]!, -(RA + RB) * 100e-9 * Math.log(1 - 0.2 / 5))).toBeLessThan(1e-3);
     expect(e.digitalState.t).toBe(0);
     expect(volts(e, "t", "3")).toBeLessThan(0.11);
   });
