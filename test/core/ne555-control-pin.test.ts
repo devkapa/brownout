@@ -467,6 +467,29 @@ describe("NE555 CTL against a signal", () => {
   });
 });
 
+describe("NE555 CTL, TRIG and THR each on a capacitor of its own", () => {
+  it.each(["bench_psu", "battery_pack"] as Supply[])("the output switches once at each crossing on a %s, as on an ideal supply", (supply) => {
+    // TRIG's square wave through 1 kohm and 24 nF; CTL settling to 2 V through 7 kohm and 1 uF; THR at 4 V. Each capacitor is a
+    // partition stepped at its own pace on these supplies: read at different instants they gave a false 0.2 us pulse at 1.003 ms.
+    const board = (v: Supply): SimCircuit => ({
+      components: [part("v", v, ["pos", "neg"], v === "bench_psu" ? { voltage: 5, iLimit: 1 } : { voltage: 5 }), part("t", "ne555", P8), R("r2", 1000), C("c2", 24e-9), R("r5", 7000), C("c5", 1e-6), R("r6", 230), C("c6", 60e-9),
+        part("g", "signal_gen", ["pos", "neg"], { waveform: "square", frequency: 400, offset: 1.3, amplitude: 1, phaseDeg: 216, rSource: 0, duty: 0.4 }), part("d5", "voltage_source", ["pos", "neg"], { voltage: 2 }), part("d6", "voltage_source", ["pos", "neg"], { voltage: 4 })],
+      wires: [w("t", "8", "v", "pos"), w("t", "4", "v", "pos"), w("t", "1", "v", "neg"), w("g", "neg", "v", "neg"), w("d5", "neg", "v", "neg"), w("d6", "neg", "v", "neg"),
+        w("g", "pos", "r2", "a"), w("d5", "pos", "r5", "a"), w("d6", "pos", "r6", "a"), ...([["2", "2"], ["5", "5"], ["6", "6"]] as const).flatMap(([k, p]) => [w(`r${k}`, "b", "t", p), w(`c${k}`, "a", "t", p), w(`c${k}`, "b", "v", "neg")])],
+    });
+    const T = 6e-3;
+    const want = run(board("voltage_source"), T);
+    expect(want.rises).toHaveLength(3);
+    for (const frame of [T, 5e-6]) {
+      const got = run(board(supply), T, { frame });
+      for (const k of ["rises", "falls"] as const) {
+        expect(got[k], `${k}, ${frame} s frames`).toHaveLength(want[k].length);
+        got[k].forEach((t, i) => expect(Math.abs(t - want[k][i]!)).toBeLessThan(3e-6));
+      }
+    }
+  });
+});
+
 describe("NE555 CTL with pin 1 off ground", () => {
   const supplied = (supply: Supply): Component => part("v", supply, ["pos", "neg"], supply === "bench_psu" ? { voltage: 5, iLimit: 1 } : { voltage: 5 });
   const wave = (id: string, waveform: string, frequency: number, offset: number, amplitude: number) => part(id, "signal_gen", ["pos", "neg"], { waveform, frequency, offset, amplitude, phaseDeg: 0, rSource: 0 });

@@ -5229,6 +5229,7 @@ impl PartitionedSolver {
             for against in [digital::NE555_TRIG, digital::NE555_THR] {
                 self.register_control_watch(device_index, ic, against);
             }
+            self.stepped.add_control_peers([digital::NE555_CV, digital::NE555_TRIG, digital::NE555_THR].map(|i| ic.logic[i].node));
         }
         let supply_stable = self.supply_is_load_stable(ic.vcc.node) && self.supply_is_load_stable(ic.gnd.node);
         let bare = [digital::NE555_TRIG, digital::NE555_RST, digital::NE555_THR];
