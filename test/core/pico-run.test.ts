@@ -50,6 +50,24 @@ function circuit(): SimCircuit {
   } as SimCircuit;
 }
 
+/** The usual reset circuit: `R_RC` from 3V3 to RUN, `C_RC` from RUN to ground, the button S1 across the capacitor. */
+const R_RC = 10e3;
+const C_RC = 1e-6;
+function rcCircuit(): SimCircuit {
+  const c = circuit();
+  c.components.push(
+    { id: "RR", kind: "resistor", pins: [{ id: "a" }, { id: "b" }], params: { resistance: R_RC } } as Part,
+    { id: "CR", kind: "capacitor", pins: [{ id: "a" }, { id: "b" }], params: { capacitance: C_RC } } as Part,
+  );
+  c.wires.push(
+    { from_component: "RR", from_pin: "a", to_component: "U1", to_pin: "3v3" },
+    { from_component: "RR", from_pin: "b", to_component: "U1", to_pin: "run" },
+    { from_component: "CR", from_pin: "a", to_component: "U1", to_pin: "run" },
+    { from_component: "CR", from_pin: "b", to_component: "G", to_pin: "gnd" },
+  );
+  return c;
+}
+
 describe("PICO2C-I: the Pico's RUN pin", () => {
   beforeAll(async () => {
     await initCore();
@@ -79,6 +97,45 @@ describe("PICO2C-I: the Pico's RUN pin", () => {
     core.advance(0.0501);
     expect(v("run")).toBeCloseTo(3.3, 3);
     expect(v("gp25")).toBeCloseTo(LIT_V, 2);
+    expect(Object.values(core.getWarnings())).toEqual([]);
+  }, 120_000);
+
+  it("an RC on RUN: the reset releases where RUN rises through VIH, at the closed-form instant, within one step", () => {
+    // Closed form: once the button opens, RUN charges from V0 toward V = 3.3 V through R_RC in parallel with RUN's
+    // own pull-up (65 kOhm, the middle of Table 646's RPU 50-80 kOhm), tau = (R_RC || 65k) C_RC, and crosses the
+    // rising threshold VTH at t = tau ln((V - V0) / (V - VTH)) after the release. VTH = VIH = 2 V at IOVDD 3.3 V
+    // (Table 646 p.591: the guaranteed level; the datasheet gives no typical). V0 is the closed button's divider:
+    // the switch is 1 mOhm closed (core/src/solve/cc_truth_tests.rs SWITCH_G = 1e3 S) against R_RC || 65k.
+    const V = 3.3;
+    const VTH = 2.0;
+    const STEP_S = 1e-5;
+    const rth = (R_RC * 65e3) / (R_RC + 65e3);
+    const tau = rth * C_RC;
+    const v0 = (V * 1e-3) / (1e-3 + rth);
+    // RUN starts at 0 V (C_RC uncharged) and rises through VIH once at power-on; by 0.1 s (11 tau) it is at V.
+    const PRESS_S = 0.1;
+    const RELEASE_S = 0.12;
+    const cross = RELEASE_S + tau * Math.log((V - v0) / (V - VTH));
+    const core = new CoreEngine();
+    core.load(rcCircuit(), undefined, { stepS: STEP_S });
+    const v = (pin: string) => core.getNetV()[core.getNetIdForPin("U1", pin)!]!;
+    core.advance(PRESS_S);
+    expect(core.lastConverged).toBe(true);
+    expect(v("run")).toBeCloseTo(V, 3);
+    expect(v("gp25")).toBeCloseTo(LIT_V, 2);
+    expect(core.setParams([{ componentId: "S1", params: { closed: 1 } }])).toBe(true);
+    core.advance(PRESS_S + 1e-4);
+    expect(v("run")).toBeLessThan(1e-5);
+    expect(v("gp25")).toBeLessThan(0.1);
+    core.advance(RELEASE_S);
+    expect(core.setParams([{ componentId: "S1", params: { closed: 0 } }])).toBe(true);
+    core.advance(cross - STEP_S);
+    expect(v("run"), "still under VTH").toBeLessThan(VTH);
+    expect(v("gp25"), "one step before the crossing: still held").toBeLessThan(0.1);
+    core.advance(cross + STEP_S);
+    expect(v("run"), "past VTH").toBeGreaterThan(VTH);
+    expect(v("gp25"), "one step after the crossing: released and booted").toBeCloseTo(LIT_V, 2);
+    expect(core.lastConverged).toBe(true);
     expect(Object.values(core.getWarnings())).toEqual([]);
   }, 120_000);
 });
