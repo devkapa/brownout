@@ -8638,8 +8638,9 @@ impl SteppedSolver {
                 self.board_quiet.iter().any(|(d, from, to, nodes)| *d == reader && *from <= t0 && t0 + linexp_h < *to && nodes.contains(&node))
             };
             let found = if part.control_signal {
+                let rings = part.linexp.as_ref().map_or_else(Vec::new, |sys| sys.rings());
                 let mut take = |h: f64| linexp::attempt(&mut part.linexp, &part.shape, live_params, &ic_ctx, linexp::ic_pieces(&ic_ctx, &x0).ok()?, voltages.len(), t0, h, &part.vc);
-                sampled_crossing(&mut take, linexp_step.take().expect("just taken"), &part.watches, &x0, t0, linexp_h, &mut env).map(|(h, step)| {
+                sampled_crossing(&mut take, linexp_step.take().expect("just taken"), &part.watches, &x0, t0, linexp_h, &rings, &mut env).map(|(h, step)| {
                     linexp_step = Some(step);
                     (h < linexp_h).then_some(h)
                 })
@@ -11635,8 +11636,14 @@ fn sampled_crossing(
     x0: &[f64],
     t0: f64,
     mut h: f64,
+    rings: &[f64],
     env: &mut ThresholdEnv,
 ) -> Option<(f64, (StepResult, StepResult))> {
+    let reach = ring_reach(take, watches, (x0, t0, h), rings, env)?;
+    if reach < h {
+        h = reach;
+        (end, mid) = take(h)?;
+    }
     let mut crossing = loop {
         // Its middle is this step's quarter point, its end the middle.
         let first = take(0.5 * h)?;
@@ -11677,6 +11684,49 @@ fn sampled_crossing(
         }
     }
     (landed.is_empty() || h >= H_MIN * 1e-3).then_some((h, (end, mid)))
+}
+
+/// The amplitude under which a ring is not followed ([`ring_reach`]): W0's
+/// absolute voltage tolerance.
+const RING_V: f64 = 1e-4;
+
+/// How far a sampled step from `x0` may reach beside the circuit's own
+/// `rings` (the angular frequencies of a winding against a capacitor): an
+/// eighth of the period of the fastest that still moves a watched node
+/// against its threshold, as for a running sine ([`sampled_reach`]). Its
+/// swing is read off five samples a quarter period apart, in the two sums a
+/// straight line drops out of. A longer step's few samples can fall on a
+/// parabola by chance and pass over whole periods. `None` where a trial
+/// declines.
+fn ring_reach(take: &mut dyn FnMut(f64) -> Option<(StepResult, StepResult)>, watches: &HashMap<usize, Vec<(DeviceId, SharedThresholdFn)>>, (x0, t0, h): (&[f64], f64, f64), rings: &[f64], env: &mut ThresholdEnv) -> Option<f64> {
+    let mut reach = h;
+    for &w in rings {
+        let eighth = std::f64::consts::FRAC_PI_4 / w;
+        if !(eighth < reach) {
+            continue;
+        }
+        // Too slow to be sampled within the step: followed from the start.
+        if 8.0 * eighth > h {
+            reach = eighth.max(H_MIN);
+            continue;
+        }
+        let ((x2, x1), x3, x4) = (take(4.0 * eighth)?, take(6.0 * eighth)?.0, take(8.0 * eighth)?.0);
+        let x = [x0, &x1.x, &x2.x, &x3.x, &x4.x];
+        let rung = watches.iter().any(|(&local, watchers)| {
+            watchers.iter().any(|(_, thresholds)| {
+                let lists: Vec<_> = x.iter().enumerate().map(|(k, x)| thresholds(env.at(x, t0 + 2.0 * k as f64 * eighth, None))).collect();
+                (0..lists[0].len()).any(|i| {
+                    let d: Vec<f64> = x.iter().zip(&lists).map(|(x, l)| x[local] - l[i].value).collect();
+                    let (a, b) = (d[0] - d[1] - d[2] + d[3], d[1] - d[2] - d[3] + d[4]);
+                    a * a + b * b > 8.0 * RING_V * RING_V
+                })
+            })
+        });
+        if rung {
+            reach = eighth.max(H_MIN);
+        }
+    }
+    Some(reach)
 }
 
 /// Cuts the exact step `(end, mid)` over `h`, which ends past `c`, to where it

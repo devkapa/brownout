@@ -612,6 +612,20 @@ describe("NE555 CTL joined with what drives TRIG and THR", () => {
     }
   });
 
+  it("an inductor ringing against TRIG's capacitor is met at every crossing, in frames of any length", () => {
+    // 0.5 H and 100 nF ring at 712 Hz between 0 and 8 V, crossing both thresholds several times in a half period of the square wave.
+    const c = board("voltage_source", [L("f", 0.5)]);
+    const omega = 1 / Math.sqrt(0.5 * 100e-9);
+    const over = (t: number) => 4 * (1 - Math.cos(omega * t)) - (10 / 3) * (1 - Math.exp(-t / (R_CTL * 10e-9)));
+    let [lo, hi] = [150e-6, 500e-6];
+    expect(over(lo) < 0 && over(hi) > 0).toBe(true);
+    while (hi - lo > 1e-12) over((lo + hi) / 2) > 0 ? (hi = (lo + hi) / 2) : (lo = (lo + hi) / 2);
+    const want = edgesOf(c, 1e-5);
+    expect(want).toHaveLength(25);
+    expect(Math.abs(want[0]!.t - lo)).toBeLessThan(1e-8);
+    for (const frame of [T, 1e-3, 1e-4]) same(edgesOf(c, frame), want, 1e-7, `${frame} s frames`);
+  });
+
   it.each(["bench_psu", "battery_pack"] as Supply[])("a transistor into the TRIG of a second chip that shares CTL, on a %s", (supply) => {
     // The transistor's chip has an ideal supply, the other the hub's. On the battery each solve of the rail used to wait for the transistor's.
     const c = (v: Supply): SimCircuit => ({

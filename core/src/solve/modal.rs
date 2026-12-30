@@ -2527,6 +2527,10 @@ impl Modal {
     pub fn residual(&self) -> f64 {
         self.residual
     }
+    /// The imaginary part of every complex pair of rates, once each.
+    pub fn frequencies(&self) -> Vec<f64> {
+        (0..self.n).map(|i| block_eig(&self.d, self.n, i).1).filter(|&w| w > 0.0).collect()
+    }
     pub fn s(&self) -> &[f64] {
         &self.s
     }
