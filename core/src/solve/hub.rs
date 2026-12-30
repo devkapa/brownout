@@ -3241,9 +3241,10 @@ impl PartitionedSolver {
             past_static.dedup();
             past_stepped.sort_unstable();
             past_stepped.dedup();
-            self.closed_form.add_control_peers(&mut flipped_cf);
             flipped_cf.sort_unstable();
             flipped_cf.dedup();
+            let own = flipped_cf.len();
+            self.closed_form.add_control_peers(&mut flipped_cf);
             // Move coalescing: a re-solve stands on the exact rail (one at
             // the held rail could stay past a band narrower than the budget,
             // and the loop would not settle), so the loop now owes its
@@ -3254,7 +3255,7 @@ impl PartitionedSolver {
             }
             if !flipped_cf.is_empty() {
                 self.begin_dynamic_writes_list(&flipped_cf);
-                readers.extend(self.closed_form.resolve_dirty(&flipped_cf, now, drivers, &self.live_params, &mut self.voltages, &mut self.currents)?);
+                self.closed_form.resolve_dirty_into(&flipped_cf, own, now, drivers, &self.live_params, &mut self.voltages, &mut self.currents, readers)?;
                 self.end_dynamic_writes();
             }
             if fresh {

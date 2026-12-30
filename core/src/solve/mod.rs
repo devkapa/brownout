@@ -616,6 +616,14 @@ pub trait PartitionSolver {
         Vec::new()
     }
 
+    /// The instant `now` is quiet: what the solver left to schedule until
+    /// only the last solve of each partition counts goes to
+    /// [`Self::take_scheduled`]. Called once per completed delta cycle.
+    /// Default: nothing left.
+    fn finish_schedules(&mut self, now: f64) {
+        let _ = now;
+    }
+
     /// Whether a `Crossing`/`Step` event's carried `version` still matches
     /// `partition`'s current solve epoch (events.rs's lazy-deletion
     /// contract): `is_crossing` selects which of the two epochs (a partition
@@ -1217,6 +1225,10 @@ impl PartitionSolver for Box<dyn PartitionSolver> {
 
     fn take_scheduled(&mut self) -> Vec<(f64, EventKind)> {
         (**self).take_scheduled()
+    }
+
+    fn finish_schedules(&mut self, now: f64) {
+        (**self).finish_schedules(now)
     }
 
     fn is_current(&self, partition: PartitionId, is_crossing: bool, version: Version) -> bool {
@@ -5308,6 +5320,9 @@ impl PartitionedSolver {
         if self.partition_kinds[p] == PartitionKind::ClosedForm && on_pin.is_some() && on_control.is_some() {
             let share = digital::ne555::control_share(ic, against).expect("a wired CTL");
             self.closed_form.watch_control(pin, reader, control, gnd, share);
+        } else if self.partition_kinds[p] == PartitionKind::ClosedForm && watched == control {
+            let share = digital::ne555::control_share(ic, against).expect("a wired CTL");
+            self.closed_form.watch_face(control, reader, pin, gnd, share, make(true));
         } else {
             self.watch_node(watched, reader, make(self.partition_kinds[p] == PartitionKind::ClosedForm));
         }
@@ -7010,13 +7025,14 @@ impl PartitionedSolver {
         if !static_ids.is_empty() || !st_ids.is_empty() {
             self.add_watch_dependent_partitions(static_ids, cf_ids, st_ids);
         }
+        let own = cf_ids.len();
         self.closed_form.add_control_peers(cf_ids);
         if refreshed_in_place && !st_ids.is_empty() {
             self.rebuild_pre_commit_table();
         }
         self.begin_dynamic_writes(cf_ids, false, !st_ids.is_empty());
         self.sync_rail_drive();
-        self.closed_form.resolve_dirty_into(cf_ids, now, drivers, &self.live_params, &mut self.voltages, &mut self.currents, readers)?;
+        self.closed_form.resolve_dirty_into(cf_ids, own, now, drivers, &self.live_params, &mut self.voltages, &mut self.currents, readers)?;
         // A stepped hub partition re-solved here is brought to `now` on the
         // CC rail its pending trial was planned on (`rail_passes`'
         // `rail_jump`): the rail's draws are already this instant's.
@@ -7858,6 +7874,11 @@ impl PartitionSolver for PartitionedSolver {
 
     fn take_scheduled(&mut self) -> Vec<(f64, EventKind)> {
         std::mem::take(&mut self.pending_schedule)
+    }
+
+    fn finish_schedules(&mut self, now: f64) {
+        self.closed_form.finish_schedules(now, &self.live_params, &self.voltages);
+        self.drain_scheduled();
     }
 
     fn is_current(&self, partition: PartitionId, is_crossing: bool, version: Version) -> bool {

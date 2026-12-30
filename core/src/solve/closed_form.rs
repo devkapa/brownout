@@ -147,6 +147,35 @@ struct ControlWatch {
     share: f64,
 }
 
+/// A 555's comparator with CTL, node `ctl`, in this partition and its
+/// other input, node `pin`, standing still ([`ClosedFormSolver::watch_face`]).
+#[derive(Debug, Clone, Copy)]
+struct Face {
+    reader: DeviceId,
+    ctl: usize,
+    pin: usize,
+    gnd: usize,
+    share: f64,
+    /// [`Face::side`] when the 555 was last told to read. `0`: read it again.
+    told: i8,
+}
+
+impl Face {
+    /// Which side of its reference the pin stands on as published, `0` near
+    /// enough either way for the 555 to hold a change back
+    /// (`ne555::undecided`, `ne555::CTL_POWER_ON_V`).
+    fn side(&self, voltages: &[f64]) -> i8 {
+        let gnd = voltages[self.gnd];
+        let ctl = voltages[self.ctl] - gnd;
+        let over = voltages[self.pin] - gnd - self.share * ctl;
+        if ctl > ne555::CTL_POWER_ON_V + ne555::CTL_RESOLUTION_V && over.abs() > ne555::CTL_RESOLUTION_V {
+            if over > 0.0 { 1 } else { -1 }
+        } else {
+            0
+        }
+    }
+}
+
 /// The reference a scheduled crossing lands against when it is CTL's own
 /// trajectory: `share * V(control) + base`, `nudge` past it in the crossing's
 /// direction. Kept as the trajectory, not its value, because the crossing is
@@ -322,6 +351,8 @@ struct Partition {
     /// Kept beside `watches` (whose hash order the crossing tie-break
     /// follows) so queuing them walks one flat list.
     watch_ids: Vec<DeviceId>,
+    /// The readers told of an aim only where it matters to them.
+    faces: Vec<Face>,
     /// Contract stats 8/9 (this partition's own share). NOT rolled back by
     /// `restore` (core/README.md, "A failed advance": "the stat counters...
     /// keep the failed attempt's counts").
@@ -493,6 +524,7 @@ struct PartitionSnapshot {
     folded: bool,
     drift_q: f64,
     drift_from: f64,
+    faces: Vec<Face>,
 }
 
 /// A closed-form hub partition's term as the rail reads it at an instant
@@ -555,7 +587,12 @@ pub struct ClosedFormSolver {
     /// each group ascending: they are aimed and published at one instant, so
     /// a 555 never compares a pin at one time with CTL at another. Empty with
     /// no such watch.
+    /// ([`Self::add_control_peers`]).
     control_groups: Vec<Vec<usize>>,
+    /// The partitions aimed in this instant whose crossing against a moving
+    /// CTL is still to be scheduled ([`Self::finish_schedules`]): only the
+    /// last aim's counts. Empty between instants.
+    control_due: Vec<usize>,
     /// The rollback window (`PartitionedSolver::begin_instant`): while it is
     /// open, each partition's state is saved (`journal`) before the first
     /// call of the window that can change it, and `scheduled` as the window
@@ -664,6 +701,7 @@ impl ClosedFormSolver {
                 cross_v: 0.0,
                 watches: HashMap::new(),
                 watch_ids: Vec::new(),
+                faces: Vec::new(),
                 segments_built: 0,
                 crossings_hit: 0,
                 touch_ics: Vec::new(),
@@ -729,6 +767,7 @@ impl ClosedFormSolver {
             scheduled: Vec::new(),
             node_to_ic_readers: node_to_ic_readers.into(),
             control_groups: Vec::new(),
+            control_due: Vec::new(),
             window: false,
             journal: Vec::new(),
             window_scheduled: Vec::new(),
@@ -817,6 +856,19 @@ impl ClosedFormSolver {
         true
     }
 
+    /// Registers a 555's comparator with CTL, node `control`, on a closed form
+    /// and its other input, node `pin`, on none: [`Self::watch_node`], but an
+    /// aim that only follows a small move of the rail tells `reader` to read
+    /// just when the comparator may have changed.
+    pub(crate) fn watch_face(&mut self, control: usize, reader: DeviceId, pin: usize, gnd: usize, share: f64, thresholds: ThresholdFn) {
+        if self.watch_node(control, reader, thresholds) {
+            let (p, _) = self.node_owner[&control];
+            let part = &mut self.parts[self.slot_of[p] as usize];
+            part.watch_ids.pop();
+            part.faces.push(Face { reader, ctl: control, pin, gnd, share, told: 0 });
+        }
+    }
+
     /// Registers a 555's comparator with both inputs on closed forms: `reader`
     /// on `node` against `share` of `control`'s voltage above `gnd`
     /// (`digital::ne555::control_share`). The reference is a known exponential
@@ -840,13 +892,16 @@ impl ClosedFormSolver {
         self.control_groups.push(group);
     }
 
-    /// Adds to `list` every partition a moving CTL ties to one already in it.
-    /// Every caller that aims partitions passes a list closed under this.
+    /// Adds to `list` every partition a moving CTL ties to one already in it,
+    /// after those it holds: its other pins too, which the 555 reads as they
+    /// were last published. Every caller that aims partitions passes a list
+    /// closed under this. A CTL that has settled ([`Self::settled_control`])
+    /// is a constant, and is left as it stands until its own next aim.
     pub(crate) fn add_control_peers(&self, list: &mut Vec<usize>) {
         for group in &self.control_groups {
             if group.iter().any(|p| list.contains(p)) {
                 for &p in group {
-                    if !list.contains(&p) && self.slot(p).is_some() {
+                    if !list.contains(&p) && self.slot(p).is_some() && !self.settled_control(p, group) {
                         list.push(p);
                     }
                 }
@@ -854,13 +909,60 @@ impl ClosedFormSolver {
         }
     }
 
-    /// Schedules the crossings of `aimed`'s partitions that watch a moving
-    /// CTL, once all of the group stand at `now`: the call that aimed them
-    /// left these to the end ([`Self::schedule_aimed`]).
+    /// Whether partition `p` of `group` is a CTL and no more, and stands still
+    /// from its last aim on: nothing drives it, and at each CTL in it what is
+    /// left of its capacitor's exponential is under [`CONTROL_SETTLED_V`],
+    /// which [`Self::control_crossing`] drops. It was published as it stands.
+    fn settled_control(&self, p: usize, group: &[usize]) -> bool {
+        let Some(part) = self.slot(p).map(|s| &self.parts[s]) else { return false };
+        part.controls.is_empty()
+            && part.seg.is_some()
+            && part.drive.is_none()
+            && part.ramp.is_none()
+            && part.seg_f < 0.0
+            && group.iter().filter_map(|&q| self.slot(q)).flat_map(|s| &self.parts[s].controls).filter(|w| w.control.0 == p).all(|w| (part.dx()[w.control.1] * (part.seg_vc0 - part.seg_inf)).abs() <= CONTROL_SETTLED_V)
+    }
+
+    /// Leaves the crossings of `aimed`'s partitions that watch a moving CTL
+    /// to the end of the instant ([`Self::finish_schedules`]): one instant
+    /// aims a 555's partitions several times (the landing, its DIS, each move
+    /// of the rail), no crossing is due before the next, and each search
+    /// takes both trajectories. A curved partition on a CC rail's path is
+    /// searched at once, for the rail reads its coupling band.
     fn schedule_controls(&mut self, aimed: &[usize], now: f64, live_params: &HashMap<usize, Vec<f64>>, voltages: &[f64]) {
         if self.control_groups.is_empty() {
             return;
         }
+        for &p in aimed {
+            let Some(slot) = self.slot(p) else { continue };
+            let part = &self.parts[slot];
+            if part.controls.is_empty() || part.seg.is_none() {
+                continue;
+            }
+            if part.curve().is_some() && part.drive.as_ref().is_some_and(|d| !d.cell) {
+                self.search_controls(&[p], now, live_params, voltages);
+            } else if !self.control_due.contains(&p) {
+                self.control_due.push(p);
+            }
+        }
+    }
+
+    /// Schedules what [`Self::schedule_controls`] left, once the instant
+    /// `now` is quiet.
+    pub(crate) fn finish_schedules(&mut self, now: f64, live_params: &HashMap<usize, Vec<f64>>, voltages: &[f64]) {
+        if self.control_due.is_empty() {
+            return;
+        }
+        let due = std::mem::take(&mut self.control_due);
+        self.search_controls(&due, now, live_params, voltages);
+        self.control_due = due;
+        self.control_due.clear();
+    }
+
+    /// Schedules the next crossing of each of `aimed`'s partitions, against a
+    /// moving CTL or not. The whole of a group stands at its last aim's
+    /// instant ([`Self::add_control_peers`]).
+    fn search_controls(&mut self, aimed: &[usize], now: f64, live_params: &HashMap<usize, Vec<f64>>, voltages: &[f64]) {
         for &p in aimed {
             let Some(slot) = self.slot(p) else { continue };
             if self.parts[slot].controls.is_empty() || self.parts[slot].seg.is_none() {
@@ -910,7 +1012,7 @@ impl ClosedFormSolver {
         let mut terms: Vec<(f64, rails::Basis)> = Vec::new();
         for w in &part.controls {
             let Some(other) = self.slot(w.control.0).map(|s| &self.parts[s]).filter(|o| o.seg.is_some()) else { continue };
-            debug_assert!(part.seg_t0.to_bits() == other.seg_t0.to_bits(), "partition {} and the CTL it is watched against were aimed at different instants", part.global);
+            debug_assert!(part.seg_t0.to_bits() == other.seg_t0.to_bits() || self.settled_control(w.control.0, &[part.global]), "partition {} and the CTL it is watched against were aimed at different instants", part.global);
             let base = (1.0 - w.share) * voltages[w.gnd];
             terms.clear();
             let mut c0 = -base;
@@ -933,7 +1035,8 @@ impl ClosedFormSolver {
             // of it): it is met `level` past. `Phi` and `J` start at 0.
             let apart = c0 + terms.iter().map(|&(a, b)| if matches!(b, rails::Basis::Exp(_)) { a } else { 0.0 }).sum::<f64>();
             let side = w.share == 1.0;
-            let unreferenced = Self::node_at(other, w.control.1, other.seg_t0).is_some_and(|v| v - voltages[w.gnd] < ne555::CTL_RESOLUTION_V);
+            let ctl = Self::node_at(other, w.control.1, other.seg_t0).expect("it has a segment") - voltages[w.gnd];
+            let unreferenced = ctl < ne555::CTL_RESOLUTION_V;
             let over = if side { apart } else { -apart };
             // One already past it by less than the resolution may have been
             // held there (`ne555::undecided`), and is decided at that.
@@ -977,8 +1080,7 @@ impl ClosedFormSolver {
             };
             // A reset waits while CTL stands near pin 1 (`CTL_POWER_ON_V`): it
             // is due where THR stands that far above it.
-            let near = |level: f64| Self::node_at(other, w.control.1, other.seg_t0).is_some_and(|v| v - voltages[w.gnd] < level);
-            if side && near(ne555::CTL_POWER_ON_V) {
+            if side && ctl < ne555::CTL_POWER_ON_V {
                 take(c0 - ne555::CTL_POWER_ON_V - CROSS_NUDGE_V, &terms, true, true);
             }
             // And the 555 is read again where CTL leaves or comes there, or pin
@@ -987,7 +1089,7 @@ impl ClosedFormSolver {
                 if level == ne555::CTL_POWER_ON_V && !side {
                     continue;
                 }
-                let rising = near(level);
+                let rising = ctl < level;
                 let mut c0 = -(voltages[w.gnd] + level) + if rising { -CROSS_NUDGE_V } else { CROSS_NUDGE_V };
                 terms.clear();
                 Self::add_node_terms(other, w.control.1, 1.0, &mut c0, &mut terms);
@@ -1372,18 +1474,22 @@ impl ClosedFormSolver {
         currents: &mut [f64],
     ) -> Result<Vec<DeviceId>, String> {
         let mut readers = Vec::new();
-        self.resolve_dirty_into(dirty, now, drivers, live_params, voltages, currents, &mut readers)?;
+        self.resolve_dirty_into(dirty, dirty.len(), now, drivers, live_params, voltages, currents, &mut readers)?;
         Ok(readers)
     }
 
     /// [`Self::resolve_dirty`], appending its readers to `readers` (the
     /// owner's reused buffer: a fresh vector per call, grown reader by
     /// reader, was a measurable share of the SAP-1's allocator time, F5q).
-    /// On `Err`, what it appended is the caller's to drop.
+    /// On `Err`, what it appended is the caller's to drop. Only the first
+    /// `own` of `dirty` changed: the rest are there for a moving CTL alone
+    /// ([`Self::add_control_peers`]), and are aimed again on the segment they
+    /// have.
     #[allow(clippy::too_many_arguments)]
     pub fn resolve_dirty_into(
         &mut self,
         dirty: &[usize],
+        own: usize,
         now: f64,
         drivers: &[Driver],
         live_params: &HashMap<usize, Vec<f64>>,
@@ -1391,6 +1497,7 @@ impl ClosedFormSolver {
         currents: &mut [f64],
         readers: &mut Vec<DeviceId>,
     ) -> Result<(), String> {
+        let (dirty, peers) = dirty.split_at(own.min(dirty.len()));
         for &p_idx in dirty {
             let Some(slot) = self.slot(p_idx) else { continue };
             self.journal(slot);
@@ -1406,10 +1513,17 @@ impl ClosedFormSolver {
             Self::segment_and_aim(part, now, vc_now, drivers, &self.node_owner, &Bnd::new(voltages).with_holds(if self.holds_on { &self.holds } else { &[] }), live_params, on, self.ramps.as_deref(), &mut self.hub_updates, &mut self.sensitivities, 0.0, self.boundary_epoch)?;
             Self::publish(part, live_params, voltages, currents);
             readers.extend_from_slice(&part.watch_ids);
+            Self::tell_faces(part, voltages, readers);
             Self::report_changed_ic_readers(part, voltages, &self.node_to_ic_readers, readers);
             Self::schedule_aimed(part, &mut self.scheduled, now, voltages, self.rail, &self.rail_edges, &self.rail_follow, self.rail_until, live_params);
         }
+        // What only a moving CTL ties to them has the segment it had: it is
+        // brought to the same instant.
+        for &p in peers {
+            readers.extend(self.reaim(p, now, live_params, voltages, currents));
+        }
         self.schedule_controls(dirty, now, live_params, voltages);
+        self.schedule_controls(peers, now, live_params, voltages);
         Ok(())
     }
 
@@ -1505,6 +1619,7 @@ impl ClosedFormSolver {
         Self::segment_and_aim(part, now, vc, drivers, &self.node_owner, &Bnd::new(voltages).with_holds(if self.holds_on { &self.holds } else { &[] }), live_params, on, self.ramps.as_deref(), &mut self.hub_updates, &mut self.sensitivities, jump, self.boundary_epoch)?;
         Self::publish(part, live_params, voltages, currents);
         readers.extend_from_slice(&part.watch_ids);
+        Self::tell_faces(part, voltages, readers);
         Self::report_changed_ic_readers(part, voltages, &self.node_to_ic_readers, readers);
         Self::schedule_aimed(part, &mut self.scheduled, now, voltages, self.rail, &self.rail_edges, &self.rail_follow, self.rail_until, live_params);
         if !self.control_groups.is_empty() {
@@ -1536,9 +1651,33 @@ impl ClosedFormSolver {
         bank_drift(part, now);
         let on = OnRail { rail, seg: self.rail_seg.as_ref(), cell: self.cell.as_ref(), held: self.rail_held };
         Self::aim(part, now, vc_now, &Bnd::new(voltages).with_holds(if self.holds_on { &self.holds } else { &[] }), on, self.ramps.as_deref(), 0.0);
+        // Nothing crossed since the last publish, or it would have landed: a
+        // comparator on the side it was read on, before this move and after
+        // it, reads the same.
+        for f in &mut part.faces {
+            if f.side(voltages) != f.told {
+                f.told = 0;
+            }
+        }
         Self::publish(part, live_params, voltages, currents);
         Self::schedule_aimed(part, &mut self.scheduled, now, voltages, rail, &self.rail_edges, &self.rail_follow, self.rail_until, live_params);
-        part.watch_ids.clone()
+        let mut readers = part.watch_ids.clone();
+        for f in &mut part.faces {
+            let side = f.side(voltages);
+            if side == 0 || side != f.told {
+                f.told = side;
+                readers.push(f.reader);
+            }
+        }
+        readers
+    }
+
+    /// Every comparator facing `part`'s CTL is read.
+    fn tell_faces(part: &mut Partition, voltages: &[f64], readers: &mut Vec<DeviceId>) {
+        for f in &mut part.faces {
+            f.told = f.side(voltages);
+            readers.push(f.reader);
+        }
     }
 
     /// [`Self::reaim`] for every partition of `parts`, a list closed under
@@ -1900,6 +2039,7 @@ impl ClosedFormSolver {
             folded: part.folded,
             drift_q: part.drift_q,
             drift_from: part.drift_from,
+            faces: part.faces.clone(),
         }
     }
 
@@ -1924,6 +2064,7 @@ impl ClosedFormSolver {
         part.folded = s.folded;
         part.drift_q = s.drift_q;
         part.drift_from = s.drift_from;
+        part.faces = s.faces;
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -1953,6 +2094,7 @@ impl ClosedFormSolver {
 
     /// The window's instant completed: the journal is dropped.
     pub(crate) fn end_window(&mut self) {
+        debug_assert!(self.control_due.is_empty(), "an instant ended with crossings left to schedule");
         #[cfg(test)]
         if let Some(saved) = self.w_saved.take() {
             for (slot, (part, was)) in self.parts.iter().zip(&saved).enumerate() {
@@ -1974,6 +2116,7 @@ impl ClosedFormSolver {
     /// queue of crossings to schedule, go back to what the window found.
     pub(crate) fn rollback_window(&mut self) {
         self.scheduled.clone_from(&self.window_scheduled);
+        self.control_due.clear();
         self.hub_updates.clear();
         self.window = false;
         for (slot, saved) in self.journal.drain(..) {
@@ -4326,6 +4469,7 @@ impl crate::snapshot::HeapBytes for Partition {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.cross_v, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.watches, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.watch_ids, w); }
+        n += self.faces.len() * std::mem::size_of::<Face>();
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.segments_built, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.crossings_hit, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.touch_ics, w); }

@@ -1721,10 +1721,21 @@ impl<S: PartitionSolver, E: DeviceEvaluator> Kernel<S, E> {
     /// restore or on another on the same thread.
     fn run_deltas(&mut self, seed_dirty: Vec<PartitionId>, seed_affected: Vec<DeviceId>, count_stats: bool) -> Result<(), KernelError> {
         let result = self.run_delta_cycle(seed_dirty, seed_affected, count_stats);
+        if result.is_ok() {
+            return self.finish_schedules();
+        }
         match crate::rails::take_search_runaway() {
             Some(message) => Err(KernelError::SolveFailed(message)),
             None => result,
         }
+    }
+
+    /// The instant is quiet: takes the events the solver left until now
+    /// ([`PartitionSolver::finish_schedules`]).
+    fn finish_schedules(&mut self) -> Result<(), KernelError> {
+        self.solver.finish_schedules(self.time);
+        self.drain_scheduled();
+        crate::rails::take_search_runaway().map_or(Ok(()), |message| Err(KernelError::SolveFailed(message)))
     }
 
     /// [`Self::run_deltas`]' cycle.
@@ -2385,13 +2396,13 @@ impl<S: PartitionSolver, E: DeviceEvaluator> Kernel<S, E> {
     /// which published without running a cycle. A latch due at once runs one.
     fn settle_slow_after(&mut self, count_stats: bool) -> Result<(), KernelError> {
         let Some(dirty) = self.solver.slow_settle(self.time, &self.drivers).map_err(KernelError::SolveFailed)? else {
-            return Ok(());
+            return self.finish_schedules();
         };
         self.drain_scheduled();
         // RPFIX: a fixed device's re-solve owed runs in the cycle's first pass.
         let republish = self.solver.take_fixed_republish();
         if dirty.is_empty() && !republish && self.heap.peek_time() > self.time {
-            return Ok(());
+            return self.finish_schedules();
         }
         self.fixed_reset |= republish;
         self.run_deltas(dirty, Vec::new(), count_stats)

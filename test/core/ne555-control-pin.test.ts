@@ -14,6 +14,7 @@ import { coreCall, initCore } from "../../src/core/wasm.js";
 type Component = SimCircuit["components"][number];
 const part = (id: string, kind: string, pins: string[], params: Record<string, number | string> = {}): Component => ({ id, kind, pins: pins.map((p) => ({ id: p })), params });
 const w = (a: string, ap: string, b: string, bp: string): SimCircuit["wires"][number] => ({ from_component: a, from_pin: ap, to_component: b, to_pin: bp });
+const to = (at: string, ...pins: string[]) => pins.map((p) => w(p.split(".")[0]!, p.split(".")[1]!, at.split(".")[0]!, at.split(".")[1]!));
 const R = (id: string, ohms: number) => part(id, "resistor", ["a", "b"], { resistance: ohms });
 const C = (id: string, farads: number) => part(id, "capacitor", ["a", "b"], { capacitance: farads });
 const P8 = ["1", "2", "3", "4", "5", "6", "7", "8"];
@@ -28,6 +29,7 @@ const R_LOW = RB + (RA * DIS) / (RA + DIS);
 const R_CTL = 10_000 / 3;
 
 type Supply = "voltage_source" | "bench_psu" | "battery_pack";
+const source = (kind: Supply) => part("v", kind, ["pos", "neg"], kind === "bench_psu" ? { voltage: 5, iLimit: 1 } : { voltage: 5 });
 interface Build { supply?: Supply; vs?: number; ct?: number; extra?: Component[]; wires?: SimCircuit["wires"] }
 
 /** An astable `t` (RA, RB, CT) on a `vs` supply, with whatever `extra` parts hang on CTL. */
@@ -535,6 +537,26 @@ describe("NE555 CTL, TRIG and THR each on a capacitor of its own", () => {
     expect(steps() - before).toBeLessThan(5000);
     expect(steps() - before).toBeGreaterThan(10);
   });
+
+  it.each(["voltage_source", "bench_psu", "battery_pack"] as Supply[])("a pin that turned back at its last crossing is read where it is now, beside a settled CTL, on a %s", (supply) => {
+    // TRIG follows OUT through 1.26 kohm and 1.73 nF, so it turns round on half of CTL as OUT goes high. THR meets CTL 7 us
+    // later: read with TRIG as it stood at its own crossing, the output stayed high and the clock stopped.
+    const [ra, rb, rt, ct, ctr] = [1436, 3037, 1265, 226e-9, 1.734e-9];
+    const c: SimCircuit = {
+      components: [source(supply), part("t", "ne555", P8), R("ra", ra), R("rb", rb), C("ct", ct), C("cc", 2e-9), R("rt", rt), C("ctr", ctr)],
+      wires: [...to("v.pos", "t.8", "t.4", "ra.a"), ...to("v.neg", "t.1", "ct.b", "cc.b", "ctr.b"), ...to("t.7", "ra.b", "rb.a"), ...to("t.6", "rb.b", "ct.a"), ...to("t.5", "cc.a"), ...to("t.3", "rt.a"), ...to("rt.b", "t.2", "ctr.a")],
+    };
+    const T = 1.3e-3;
+    const want = run(c, T, { forceStepped: true });
+    expect(want.falls.length).toBeGreaterThan(15);
+    for (const frame of [T, T / 97]) {
+      const got = run(c, T, { frame });
+      for (const k of ["rises", "falls"] as const) {
+        expect(got[k], `${k}, ${frame} s frames`).toHaveLength(want[k].length);
+        got[k].forEach((t, i) => expect(Math.abs(t - want[k][i]!), `${k} ${i}`).toBeLessThan(1e-6));
+      }
+    }
+  });
 });
 
 describe("NE555 CTL joined with what drives TRIG and THR", () => {
@@ -745,7 +767,6 @@ describe("NE555 CTL at power-on beside the timing capacitor's ESR", () => {
     // The clock module's astable (U1), monostable (U2) and bistable (U3) and the display's astable (U39), as the app sends them: its
     // catalog gives each capacitor 1 ohm and 10 Mohm. U1's 1 ohm behind 2 kohm puts THR 2.5 mV over an empty CTL.
     const cap = (id: string, farads: number) => withUid(C(id, farads), "capacitor");
-    const to = (at: string, ...pins: string[]) => pins.map((p) => w(p.split(".")[0]!, p.split(".")[1]!, at.split(".")[0]!, at.split(".")[1]!));
     const c: SimCircuit = {
       components: [part("v", supply, ["pos", "neg"], supply === "bench_psu" ? { voltage: 5, iLimit: 1 } : { voltage: 5 }), ...["U1", "U2", "U3", "U39"].map((id) => withUid(part(id, "ne555", P8), "ne555")),
         R("R1", 1000), R("R2", 1000), cap("C2", 1e-6), cap("C1", 10e-9), R("R4", 1000), R("R5", 1e6), cap("C4", 1e-6), cap("C3", 10e-9), R("R7", 1000), R("R8", 1000), cap("C5", 10e-9), R("R84", 1000), R("R85", 15_000), withUid(C("C7", 100e-9), "cap-ceramic"), cap("C6", 10e-9)],
@@ -800,8 +821,6 @@ describe("NE555 CTL at power-on beside the timing capacitor's ESR", () => {
 });
 
 describe("NE555 CTL under 0.2 V, where a reset waits", () => {
-  const to = (at: string, ...pins: string[]) => pins.map((p) => w(p.split(".")[0]!, p.split(".")[1]!, at.split(".")[0]!, at.split(".")[1]!));
-  const source = (kind: Supply) => part("v", kind, ["pos", "neg"], kind === "bench_psu" ? { voltage: 5, iLimit: 1 } : { voltage: 5 });
   /** The changes of `t`'s output to `T`, with `close` thrown at `at`. */
   const flips = (c: SimCircuit, T: number, { frame = T, at = T, close = "", ...options }: { frame?: number; at?: number; close?: string; forceStepped?: boolean; noRailShortcut?: boolean } = {}) => {
     const e = new CoreEngine();

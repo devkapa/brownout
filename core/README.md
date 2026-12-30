@@ -4566,6 +4566,20 @@ test/core/sine-read-by-chips.test.ts holds the core to the table.
       Exact only where both follow the same known rail or none, pin 1 stands
       still and no signal moves either; otherwise `partition::build` steps
       both.
+      A CTL whose capacitor has settled (under 1 pV left, on no moving rail)
+      stands still from its last aim on, and costs what a bare one does: an
+      event on a pin leaves it alone, and the crossing is a plain logarithm.
+      It is followed again from the instant anything re-solves its partition.
+      The chip's other pin is still brought to the event's instant, for the
+      chip reads both. What only a CTL ties to a changed partition is aimed
+      again, never solved again; crossings against CTL are searched once, at
+      the end of the instant (`PartitionSolver::finish_schedules`), after a
+      bound that takes no exponential has let most of them go
+      (`ExpSum::stays_clear`); and where the other pin stands still, a rail
+      move has the chip read only if it may have changed sides
+      (`closed_form::Face`). The catalog SAP-1 does within 1 % of the solves,
+      crossings and chip reads it did before CTL was modelled
+      (`ne555-control-cost.test.ts`).
     - **Stepped.** The pin is watched against CTL's trial at the trial's own
       instant, as against a moving supply.
     - **A signal.** Where a generator tied to the datum (directly or through
