@@ -11693,11 +11693,13 @@ const RING_V: f64 = 1e-4;
 /// How far a sampled step from `x0` may reach beside the circuit's own
 /// `rings` (the angular frequencies of a winding against a capacitor): an
 /// eighth of the period of the fastest that still moves a watched node
-/// against its threshold, as for a running sine ([`sampled_reach`]). Its
-/// swing is read off five samples a quarter period apart, in the two sums a
-/// straight line drops out of. A longer step's few samples can fall on a
-/// parabola by chance and pass over whole periods. `None` where a trial
-/// declines.
+/// against its threshold, as for a running sine ([`sampled_reach`]). A longer
+/// step's few samples can fall on a parabola by chance and pass over whole
+/// periods. The swing is read off five samples over a period, or over the
+/// step where that is shorter, in two sums a straight line drops out of: for
+/// a ring of amplitude `A` at `phi` a sample they are `A g cos(a)` and
+/// `A g cos(a + phi)`, with `g = 4 sin(phi / 2) sin(phi)`. `None` where a
+/// trial declines.
 fn ring_reach(take: &mut dyn FnMut(f64) -> Option<(StepResult, StepResult)>, watches: &HashMap<usize, Vec<(DeviceId, SharedThresholdFn)>>, (x0, t0, h): (&[f64], f64, f64), rings: &[f64], env: &mut ThresholdEnv) -> Option<f64> {
     let mut reach = h;
     for &w in rings {
@@ -11705,20 +11707,18 @@ fn ring_reach(take: &mut dyn FnMut(f64) -> Option<(StepResult, StepResult)>, wat
         if !(eighth < reach) {
             continue;
         }
-        // Too slow to be sampled within the step: followed from the start.
-        if 8.0 * eighth > h {
-            reach = eighth.max(H_MIN);
-            continue;
-        }
-        let ((x2, x1), x3, x4) = (take(4.0 * eighth)?, take(6.0 * eighth)?.0, take(8.0 * eighth)?.0);
+        let apart = (2.0 * eighth).min(0.25 * h);
+        let (sin, cos) = (w * apart).sin_cos();
+        let least = RING_V * 4.0 * (0.5 * w * apart).sin() * sin * sin;
+        let ((x2, x1), x3, x4) = (take(2.0 * apart)?, take(3.0 * apart)?.0, take(4.0 * apart)?.0);
         let x = [x0, &x1.x, &x2.x, &x3.x, &x4.x];
         let rung = watches.iter().any(|(&local, watchers)| {
             watchers.iter().any(|(_, thresholds)| {
-                let lists: Vec<_> = x.iter().enumerate().map(|(k, x)| thresholds(env.at(x, t0 + 2.0 * k as f64 * eighth, None))).collect();
+                let lists: Vec<_> = x.iter().enumerate().map(|(k, x)| thresholds(env.at(x, t0 + k as f64 * apart, None))).collect();
                 (0..lists[0].len()).any(|i| {
                     let d: Vec<f64> = x.iter().zip(&lists).map(|(x, l)| x[local] - l[i].value).collect();
                     let (a, b) = (d[0] - d[1] - d[2] + d[3], d[1] - d[2] - d[3] + d[4]);
-                    a * a + b * b > 8.0 * RING_V * RING_V
+                    a * a + b * b - 2.0 * a * b * cos > least * least
                 })
             })
         });

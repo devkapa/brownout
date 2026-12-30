@@ -642,6 +642,25 @@ describe("NE555 CTL joined with what drives TRIG and THR", () => {
     expect(performance.now() - began).toBeLessThan(3000);
   });
 
+  it("a ring that has died away no longer shortens the steps, in frames shorter than its period", () => {
+    // 0.5 H, 1 kohm and 100 nF: 700 Hz, down to 1/e in 1 ms. The 20 Hz square wave's edges are at 20, 50 and 70 ms.
+    const c = board("voltage_source", [L("f", 0.5), R("rd", 1000)]);
+    c.components = c.components.map((x) => (x.id === "g" ? { ...x, params: { ...x.params, frequency: 20 } } : x));
+    const e = new CoreEngine();
+    e.load(c);
+    const steps = () => coreCall((x) => x.bo_engine_stat((e as unknown as { _handle: number })._handle, 10));
+    const over = (from: number, to: number) => {
+      e.advance(from * 1e-3);
+      const before = steps();
+      for (let ms = from + 1; ms <= to; ms++) e.advance(ms * 1e-3);
+      return (steps() - before) / (to - from);
+    };
+    const [rings, still] = [over(20, 22), over(40, 49)];
+    expect(rings).toBeGreaterThan(4);
+    expect(still).toBeLessThanOrEqual(1);
+    expect(over(50, 52)).toBeGreaterThan(4);
+  });
+
   it.each(["bench_psu", "battery_pack"] as Supply[])("two chips on one CTL switch alike whichever is listed first, on a %s", (supply) => {
     // `u` stands on the rail itself (pin 1 on 5 V, 12 V on pin 8), which has CTL stepped; `t` is an astable whose own pair, both sides
     // reading the rail, was judged exact before that. (With `u`'s pin 1 on a free node its divider has CTL stepped from the start.)
