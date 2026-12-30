@@ -539,6 +539,10 @@ fn build_joined(program: &Program, tied: &mut Vec<(usize, usize)>) -> Result<Par
     // instant ([`fed_by_ramp`]).
     // Repeated, since a join can carry the signal to another 555's input.
     let control = control_pairs(program);
+    // What is wired together, before the joins: a partition of several of
+    // these is solved at one instant, but no current passes between them. A
+    // decline for what a device is wired to asks this, not the partition.
+    let circuits = (!control.is_empty()).then(|| group(&mut uf, &fixed));
     tied.iter().for_each(|&(a, b)| uf.union(a, b));
     let ramps = if control.is_empty() { Vec::new() } else { ramp_moved(program, &resolved) };
     let (partitions, local_index) = loop {
@@ -568,6 +572,9 @@ fn build_joined(program: &Program, tied: &mut Vec<(usize, usize)>) -> Result<Par
             break (partitions, local_index);
         }
     };
+
+    let circuits = circuits.filter(|(c, _)| c.len() != partitions.len());
+    let (circuits, circuit_of) = circuits.as_ref().map_or((&partitions, &local_index), |(c, l)| (c, l));
 
     let mut capacitor_count = vec![0usize; partitions.len()];
     for device in &program.devices {
@@ -672,6 +679,7 @@ fn build_joined(program: &Program, tied: &mut Vec<(usize, usize)>) -> Result<Par
     // two fixed nodes belongs to no partition (rule 2a's analogue,
     // `solve::FixedPairInductor`).
     let mut state_device = vec![false; partitions.len()];
+    let mut state_circuit = vec![false; circuits.len()];
     for device in &program.devices {
         match device.kind {
             kinds::INDUCTOR => {
@@ -681,13 +689,15 @@ fn build_joined(program: &Program, tied: &mut Vec<(usize, usize)>) -> Result<Par
                 let (u, w) = (device.pins[0].node, device.pins[1].node);
                 if let Some((p, _)) = local_index[u].or(local_index[w]) {
                     state_device[p] = true;
+                    state_circuit[circuit_of[u].or(circuit_of[w]).expect("free in one, free in both").0] = true;
                 }
             }
             // Both windings carry state whatever either's pins are (`M`
             // couples them), and every free pin is in one partition (`Whole`).
             kinds::COUPLED_INDUCTOR => {
-                if let Some((p, _)) = device.pins.iter().find_map(|pin| local_index[pin.node]) {
-                    state_device[p] = true;
+                if let Some(node) = device.pins.iter().map(|pin| pin.node).find(|&node| local_index[node].is_some()) {
+                    state_device[local_index[node].expect("just found").0] = true;
+                    state_circuit[circuit_of[node].expect("free in one, free in both").0] = true;
                 }
             }
             // W1h H4c (R56 5): the thermistor's body temperature is a
@@ -699,6 +709,7 @@ fn build_joined(program: &Program, tied: &mut Vec<(usize, usize)>) -> Result<Par
                 let (u, w) = (device.pins[0].node, device.pins[1].node);
                 if let Some((p, _)) = local_index[u].or(local_index[w]) {
                     state_device[p] = true;
+                    state_circuit[circuit_of[u].or(circuit_of[w]).expect("free in one, free in both").0] = true;
                 }
             }
             _ => {}
@@ -820,6 +831,8 @@ fn build_joined(program: &Program, tied: &mut Vec<(usize, usize)>) -> Result<Par
         }
     }
     let reads = partition_reads(program, &partitions, &local_index, &fixed, &junctions);
+    let reads_apart = (circuits.len() != partitions.len()).then(|| partition_reads(program, circuits, circuit_of, &fixed, &junctions));
+    let circuit_reads = |c: usize| &reads_apart.as_ref().unwrap_or(&reads)[c];
     let hub: Vec<bool> = match rail {
         Some(t) if !t.exact => reads.iter().map(|nodes| nodes.binary_search(&t.rail).is_ok()).collect(),
         _ => vec![false; partitions.len()],
@@ -864,12 +877,8 @@ fn build_joined(program: &Program, tied: &mut Vec<(usize, usize)>) -> Result<Par
     // partition state. All fall back to classic.
     for device in program.devices.iter().filter(|d| d.kind == kinds::THERMISTOR) {
         let (u, w) = (device.pins[0].node, device.pins[1].node);
-        let part = local_index[u].or(local_index[w]).map(|(p, _)| p);
-        let on_rail = |p: usize| match rail {
-            Some(t) if t.exact => partitions[p].contains(&t.rail) || reads[p].binary_search(&t.rail).is_ok(),
-            Some(_) => hub[p],
-            None => false,
-        };
+        let part = circuit_of[u].or(circuit_of[w]).map(|(p, _)| p);
+        let on_rail = |p: usize| rail.is_some_and(|t| circuits[p].contains(&t.rail) || circuit_reads(p).binary_search(&t.rail).is_ok());
         match part {
             None if u == w => {}
             None if live[u] || live[w] || ramp_node[u] || ramp_node[w] => {
@@ -884,10 +893,11 @@ fn build_joined(program: &Program, tied: &mut Vec<(usize, usize)>) -> Result<Par
     // steps a sliding chip's two states as one joint system (rulings R103
     // (b), R113 (3)), which shares a capacitor's node between the states but
     // has no inductive or thermal state; until that is ruled, a winding or a
-    // thermistor in such a partition falls back to classic.
+    // thermistor in such a partition falls back to classic. One only joined
+    // to it (`circuits`) reads the same in both states, and steps as ever.
     for &node in &ic_free_supply_nodes {
-        if let Some((p, _)) = local_index[node] {
-            if state_device[p] {
+        if let Some((c, _)) = circuit_of[node] {
+            if state_circuit[c] {
                 return Err(BoError::unsupported_topology(format!("an inductor or thermistor in the partition of an IC's free supply (node {node}): the sliding chip's two-state step carries no inductive or thermal state, not ported")));
             }
         }
@@ -899,8 +909,8 @@ fn build_joined(program: &Program, tied: &mut Vec<(usize, usize)>) -> Result<Par
     // load.
     let ramp_bound = ramp_nonlinear_readers(program, &local_index, &ramp_node, &hub, rail.filter(|t| !t.exact).map(|t| t.rail));
     // Both inputs of a wired CTL's comparator beside a signal, or joined for
-    // being stepped (below): stepped, so that every trial is searched for the two meeting (`stepped`'s
-    // `comparator_reach` and `interior_crossing`).
+    // being stepped (below): stepped, so that every trial is searched for the
+    // two meeting (`stepped`'s `sine_extremum_reach` and `interior_crossing`).
     let mut control_signal = vec![false; partitions.len()];
     for &(cv, pin, _) in &control {
         if let (Some((p, _)), Some((q, _))) = (local_index[cv], local_index[pin]) {
@@ -982,25 +992,37 @@ fn build_joined(program: &Program, tied: &mut Vec<(usize, usize)>) -> Result<Par
     // either would have the chip read the other at another instant, and two
     // chips on one CTL each other's. The kinds are only known here, so the
     // partitions are built again with the two joined, until none is left.
+    // Repeated until nothing changes: a partition stepped for one 555 can hold
+    // a pin of another whose pair was exact until then.
     let joined = tied.len();
-    for &(a, b, gnd) in &control {
-        let dynamic = |node: usize| local_index[node].map(|(p, _)| p).filter(|&p| kinds_by_partition[p] != PartitionKind::Static);
-        let (Some(p), Some(q)) = (dynamic(a), dynamic(b)) else { continue };
-        let pin1_still = match local_index[gnd] {
-            None => !ramp_node[gnd] && rail.is_none_or(|t| t.rail != gnd),
-            Some((g, _)) => kinds_by_partition[g] == PartitionKind::Static && !hub[g],
-        };
-        let exact = hub[p] == hub[q] && pin1_still && [p, q].iter().all(|&r| kinds_by_partition[r] == PartitionKind::ClosedForm && !reads[r].iter().any(|&n| ramp_node[n]));
-        if exact {
-            continue;
+    loop {
+        tied.truncate(joined);
+        let mut changed = false;
+        for &(a, b, gnd) in &control {
+            let dynamic = |node: usize| local_index[node].map(|(p, _)| p).filter(|&p| kinds_by_partition[p] != PartitionKind::Static);
+            let (Some(p), Some(q)) = (dynamic(a), dynamic(b)) else { continue };
+            let pin1_still = match local_index[gnd] {
+                None => !ramp_node[gnd] && rail.is_none_or(|t| t.rail != gnd),
+                Some((g, _)) => kinds_by_partition[g] == PartitionKind::Static && !hub[g],
+            };
+            let exact = hub[p] == hub[q] && pin1_still && [p, q].iter().all(|&r| kinds_by_partition[r] == PartitionKind::ClosedForm && !reads[r].iter().any(|&n| ramp_node[n]));
+            if exact {
+                continue;
+            }
+            if p != q {
+                tied.push((a, b));
+            }
+            if dynamic(gnd).is_some_and(|g| g != p) {
+                tied.push((a, gnd));
+            }
+            for r in [p, q] {
+                changed |= kinds_by_partition[r] != PartitionKind::Stepped;
+                kinds_by_partition[r] = PartitionKind::Stepped;
+            }
         }
-        if p != q {
-            tied.push((a, b));
+        if !changed {
+            break;
         }
-        if dynamic(gnd).is_some_and(|g| g != p) {
-            tied.push((a, gnd));
-        }
-        kinds_by_partition[p] = PartitionKind::Stepped;
     }
     if tied.len() > joined {
         return build_joined(program, tied);
@@ -1048,13 +1070,13 @@ fn build_joined(program: &Program, tied: &mut Vec<(usize, usize)>) -> Result<Par
     let on_rail = |node: usize| rail.is_some_and(|t| t.rail == node);
     let moving = |node: usize| live[node] || ramp_node[node] || on_rail(node);
     let smooth = |node: usize| !on_rail(node) && smooth_node[node];
-    let mut beside_sliding = vec![false; partitions.len()];
+    let mut beside_sliding = vec![false; circuits.len()];
     if program.devices.iter().any(|d| devices::kernel::is_kernel_kind(d.kind)) {
         for device in program.devices.iter().filter(|d| digital::is_ic(d.kind)) {
             let ic = digital::IcRecord::from_device(device);
             if [ic.vcc.node, ic.gnd.node].into_iter().any(|node| fixed[node].is_none() || moving(node)) {
                 for pin in &device.pins {
-                    if let Some((q, _)) = local_index[pin.node] {
+                    if let Some((q, _)) = circuit_of[pin.node] {
                         beside_sliding[q] = true;
                     }
                 }
@@ -1076,7 +1098,8 @@ fn build_joined(program: &Program, tied: &mut Vec<(usize, usize)>) -> Result<Par
                     // of a chip beside it, so both two-state paths hold it
                     // (`static_part`'s per-state `solve_once` with the placed
                     // kernels; the stepped `capacitor_state_only`).
-                    (beside_sliding[p] && !devices::kernel::is_sliding_exempt_kind(device.kind)).then_some(KERNEL_DECLINE_SLIDING)
+                    let circuit = device.pins.iter().find_map(|pin| circuit_of[pin.node]).expect("free in one, free in both").0;
+                    (beside_sliding[circuit] && !devices::kernel::is_sliding_exempt_kind(device.kind)).then_some(KERNEL_DECLINE_SLIDING)
                 }
                 // N11 item 1: a memoryless kernel with every pin fixed and
                 // one on a live or ramped source is read at the published

@@ -537,6 +537,110 @@ describe("NE555 CTL, TRIG and THR each on a capacitor of its own", () => {
   });
 });
 
+describe("NE555 CTL joined with what drives TRIG and THR", () => {
+  // CTL on 10 nF and TRIG and THR on 100 nF behind a part a hub rail's or a sliding chip's own circuit cannot hold. Only the
+  // chip's comparators join the two, so the part loads, and every edge is where an ideal supply puts it.
+  const thermistor = (id: string, beta: number) => part(id, "thermistor", ["a", "b"], { rNominal: 10_000, beta, dissipationFactor: 0.007, thermalTau: 0.02 });
+  const L = (id: string, henries: number) => part(id, "inductor", ["a", "b"], { inductance: henries, dcr: 0 });
+  const supplyOf = (supply: Supply): Component => part("v", supply, ["pos", "neg"], supply === "bench_psu" ? { voltage: 5, iLimit: 1 } : { voltage: 5 });
+  const square = part("g", "signal_gen", ["pos", "neg"], { waveform: "square", frequency: 200, offset: 2.2, amplitude: 1.8, phaseDeg: 0, rSource: 0, duty: 0.4 });
+  /** `feeder` (its `a` on the square wave, its far end on TRIG and THR); `rs`, `cs`: the chip's supply through a resistor onto a capacitor. */
+  const board = (supply: Supply, feeder: Component[], { rs = 0, cs = 0, load = 1000 } = {}): SimCircuit => {
+    const last = feeder[feeder.length - 1]!.id;
+    return {
+      components: [supplyOf(supply), part("t", "ne555", P8), C("cc", 10e-9), square, ...feeder, C("ct", 100e-9), R("ro", load), ...(rs ? [R("rs", rs)] : []), ...(cs ? [C("cs", cs)] : [])],
+      wires: [w("t", "1", "v", "neg"), w("t", "4", "t", "8"), w("cc", "a", "t", "5"), w("cc", "b", "v", "neg"), w("g", "neg", "v", "neg"), w("g", "pos", feeder[0]!.id, "a"), ...(feeder.length === 2 ? [w(feeder[0]!.id, "b", last, "a")] : []),
+        w(last, "b", "t", "6"), w("t", "2", "t", "6"), w("ct", "a", "t", "6"), w("ct", "b", "v", "neg"), w("ro", "a", "t", "3"), w("ro", "b", "v", "neg"),
+        ...(rs ? [w("rs", "a", "v", "pos"), w("rs", "b", "t", "8")] : [w("t", "8", "v", "pos")]), ...(cs ? [w("cs", "a", "t", "8"), w("cs", "b", "v", "neg")] : [])],
+    };
+  };
+  const T = 0.02;
+  const edgesOf = (c: SimCircuit, frame: number, options: { noRailShortcut?: boolean } = {}) => {
+    const e = new CoreEngine();
+    e.load(c, undefined, options);
+    e.enableTrace(true);
+    for (let k = 1; k <= Math.round(T / frame); k++) e.advance(k * frame);
+    expect(e.lastAdvanceFailure).toBeFalsy();
+    return e.readTrace().filter((x) => x.t > 0).map((x) => ({ key: x.key, up: x.value === 1, t: x.t }));
+  };
+  const same = (got: ReturnType<typeof edgesOf>, want: ReturnType<typeof edgesOf>, within: number, what: string) => {
+    expect(got.map((x) => `${x.key} ${x.up}`), what).toEqual(want.map((x) => `${x.key} ${x.up}`));
+    got.forEach((x, i) => expect(Math.abs(x.t - want[i]!.t), `${what}, edge ${i}`).toBeLessThan(within));
+  };
+
+  it.each(["bench_psu", "battery_pack"] as Supply[])("a thermistor from a source of its own charges TRIG and THR beside a bypassed CTL, on a %s", (supply) => {
+    // beta 0: a plain 10 kohm, whose capacitor's voltage is known. This board did not load.
+    const c = (beta: number): SimCircuit => ({
+      components: [supplyOf(supply), part("t", "ne555", P8), C("cc", 10e-9), part("d", "voltage_source", ["pos", "neg"], { voltage: 3 }), thermistor("th", beta), C("ct", 1e-6), R("ro", 1000)],
+      wires: [w("t", "8", "v", "pos"), w("t", "4", "v", "pos"), w("t", "1", "v", "neg"), w("cc", "a", "t", "5"), w("cc", "b", "v", "neg"), w("d", "neg", "v", "neg"), w("d", "pos", "th", "a"), w("th", "b", "t", "6"), w("t", "2", "t", "6"),
+        w("ct", "a", "t", "6"), w("ct", "b", "v", "neg"), w("ro", "a", "t", "3"), w("ro", "b", "v", "neg")],
+    });
+    for (const t of [2e-3, 10e-3, 30e-3]) {
+      const { e } = run(c(0), t);
+      expect(Math.abs(volts(e, "t", "6") - 3 * (1 - Math.exp(-t / 0.01))), `TRIG at ${t} s`).toBeLessThan(1e-3);
+      expect(volts(e, "t", "5"), `CTL at ${t} s`).toBeCloseTo(10 / 3, 4);
+    }
+    expect(run(c(3950), 1e-3).e.lastAdvanceFailure).toBeFalsy();
+  });
+
+  const feeds: [string, Component[]][] = [["a thermistor", [thermistor("f", 3950)]], ["an inductor", [L("f", 0.5), R("fr", 10_000)]]];
+  for (const [name, feeder] of feeds) {
+    for (const supply of ["bench_psu", "battery_pack"] as Supply[]) {
+      for (const noRailShortcut of [false, true]) {
+        it(`${name} into TRIG and THR on a ${supply}${noRailShortcut ? ", the rail solved as a node" : ""}`, () => {
+          const want = edgesOf(board("voltage_source", feeder), T);
+          expect(want).toHaveLength(8);
+          for (const frame of [T, 1e-4]) same(edgesOf(board(supply, feeder), frame, { noRailShortcut }), want, 1e-6, `${frame} s frames`);
+        });
+      }
+    }
+    it(`${name} into TRIG and THR of a chip supplied through a resistor onto a capacitor`, () => {
+      const want = edgesOf(board("voltage_source", feeder, { rs: 100, cs: 1e-6 }), 1e-5);
+      expect(want.length).toBeGreaterThan(7);
+      for (const supply of ["voltage_source", "bench_psu"] as Supply[]) same(edgesOf(board(supply, feeder, { rs: 100, cs: 1e-6 }), T), want, 1e-6, supply);
+    });
+  }
+
+  it("a chip held at its minimum supply by its own load reads a thermistor and an inductor as it does a resistor", () => {
+    // 300 ohm from the supply and 300 ohm on OUT: the chip switches itself on and off at 4.05 V while OUT is high. The thermistor (beta 0)
+    // and the inductor (1 uH) are no more than the 10 kohm.
+    const options = { rs: 300, load: 300 };
+    const want = edgesOf(board("voltage_source", [R("f", 10_000)], options), T);
+    expect(want.length).toBeGreaterThan(6);
+    for (const supply of ["voltage_source", "bench_psu", "battery_pack"] as Supply[]) {
+      for (const feeder of [[thermistor("f", 0)], [L("f", 1e-6), R("fr", 10_000)]]) same(edgesOf(board(supply, feeder, options), T), want, 1e-6, `${feeder[0]!.kind}, ${supply}`);
+    }
+  });
+
+  it.each(["bench_psu", "battery_pack"] as Supply[])("a transistor into the TRIG of a second chip that shares CTL, on a %s", (supply) => {
+    // The transistor's chip has an ideal supply, the other the hub's. On the battery each solve of the rail used to wait for the transistor's.
+    const c = (v: Supply): SimCircuit => ({
+      components: [supplyOf(v), part("vb", "voltage_source", ["pos", "neg"], { voltage: 5 }), part("t", "ne555", P8), part("u", "ne555", P8), C("cc", 10e-9), square, R("rb", 10_000), R("rc", 10_000), part("q", "bjt_npn", ["c", "b", "e"]), C("cq", 100e-9), R("r1", 10_000), C("c1", 100e-9)],
+      wires: [w("t", "8", "v", "pos"), w("t", "4", "v", "pos"), w("t", "1", "v", "neg"), w("u", "8", "vb", "pos"), w("u", "4", "vb", "pos"), w("u", "1", "v", "neg"), w("vb", "neg", "v", "neg"), w("t", "5", "u", "5"), w("cc", "a", "t", "5"), w("cc", "b", "v", "neg"), w("g", "neg", "v", "neg"),
+        w("g", "pos", "rb", "a"), w("rb", "b", "q", "b"), w("q", "e", "v", "neg"), w("rc", "a", "vb", "pos"), w("rc", "b", "q", "c"), w("cq", "a", "q", "c"), w("cq", "b", "v", "neg"), w("u", "2", "q", "c"), w("u", "6", "q", "c"),
+        w("g", "pos", "r1", "a"), w("r1", "b", "t", "6"), w("t", "2", "t", "6"), w("c1", "a", "t", "6"), w("c1", "b", "v", "neg")],
+    });
+    const want = edgesOf(c("voltage_source"), T);
+    expect(new Set(want.map((x) => x.key))).toEqual(new Set(["t", "u"]));
+    const began = performance.now();
+    same(edgesOf(c(supply), T), want, 1e-6, supply);
+    // 0.1 s; it was 15 s.
+    expect(performance.now() - began).toBeLessThan(3000);
+  });
+
+  it.each(["bench_psu", "battery_pack"] as Supply[])("two chips on one CTL switch alike whichever is listed first, on a %s", (supply) => {
+    // `u` stands on the rail itself (pin 1 on 5 V, 12 V on pin 8), which has CTL stepped; `t` is an astable whose own pair was judged before that.
+    const c = (v: Supply, first: "t" | "u"): SimCircuit => ({
+      components: [supplyOf(v), part("v12", "voltage_source", ["pos", "neg"], { voltage: 12 }), ...(first === "t" ? ["t", "u"] : ["u", "t"]).map((id) => part(id, "ne555", P8)), C("cc", 100e-9), R("ra", RA), R("rb", RB), C("ct", 100e-9), R("rk", 1000), R("rl", 2200)],
+      wires: [w("v12", "neg", "v", "neg"), w("t", "8", "v", "pos"), w("t", "4", "v", "pos"), w("t", "1", "v", "neg"), w("ra", "a", "v", "pos"), w("ra", "b", "t", "7"), w("rb", "a", "t", "7"), w("rb", "b", "t", "6"), w("t", "2", "t", "6"), w("ct", "a", "t", "6"), w("ct", "b", "v", "neg"),
+        w("u", "8", "v12", "pos"), w("u", "4", "v12", "pos"), w("u", "1", "v", "pos"), w("u", "5", "t", "5"), w("cc", "a", "t", "5"), w("cc", "b", "v", "neg"), w("rk", "a", "t", "5"), w("rk", "b", "u", "2"), w("u", "6", "u", "2"), w("rl", "a", "t", "5"), w("rl", "b", "v", "neg")],
+    });
+    const want = edgesOf(c("voltage_source", "t"), T);
+    expect(want).toHaveLength(23);
+    for (const first of ["t", "u"] as const) for (const frame of [T, 1e-4]) same(edgesOf(c(supply, first), frame), want, 1e-6, `${first} first, ${frame} s frames`);
+  });
+});
+
 describe("NE555 CTL with pin 1 off ground", () => {
   const supplied = (supply: Supply): Component => part("v", supply, ["pos", "neg"], supply === "bench_psu" ? { voltage: 5, iLimit: 1 } : { voltage: 5 });
   const wave = (id: string, waveform: string, frequency: number, offset: number, amplitude: number) => part(id, "signal_gen", ["pos", "neg"], { waveform, frequency, offset, amplitude, phaseDeg: 0, rSource: 0 });

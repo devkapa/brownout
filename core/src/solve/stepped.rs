@@ -1509,6 +1509,23 @@ pub(crate) fn capacitor_state_only(shape: &DynShape) -> Result<(), StepError> {
     Err(StepError::Failed(format!("stepped: {} (a state other than a capacitor's in a two-state solve)", crate::partition::KERNEL_DECLINE_SLIDING)))
 }
 
+/// Whether a partition joined for a 555's comparators holds its kernels in
+/// circuits of their own, which the hub rail does not reach: every pin off the
+/// rail, at a sensitivity `s` of exactly 0, as the solve gives a circuit with
+/// no path to the rail.
+fn kernels_off_rail(part: &Partition, s: &[f64], rail: usize) -> bool {
+    part.control_signal && part.shape.kernels.as_ref().is_some_and(|k| k.pins().iter().all(|p| p.node != rail && p.local.is_none_or(|l| s.get(l) == Some(&0.0))))
+}
+
+/// Whether every node a state other than a capacitor's reads (a winding, a
+/// thermistor, a kernel) stands alike in a sliding chip's two states, to well
+/// under W0: the sliding does not reach it.
+fn other_states_alike(shape: &DynShape, x_on: &[f64], x_off: &[f64]) -> bool {
+    let kernels = shape.kernels.iter().flat_map(|k| k.pins()).collect::<Vec<_>>();
+    let pins = shape.inductors.iter().flat_map(|l| &l.pins).chain(shape.coupled.iter().flat_map(|m| &m.pins)).chain(shape.thermistors.iter().flat_map(|t| &t.pins)).chain(&kernels);
+    pins.filter_map(|p| p.local.filter(|&l| l < shape.n)).all(|l| (x_on[l] - x_off[l]).abs() <= 1e-9 * (1.0 + x_on[l].abs()))
+}
+
 /// Ruling R113 (3): a chip whose supply node this stepped partition holds
 /// (not one beside it, [`two_state_of`]) sliding at its edge, solved over a
 /// step in R103 (b)'s two states ([`solve_own_two_state`]): the duty `w`
@@ -1793,12 +1810,15 @@ fn solve_own_two_state(
     let x: Vec<f64> = x_on.iter().zip(&x_off).map(|(&a, &b)| mix(a, b)).collect();
     let bnd = bnd_on;
     // `partition::build` declines a winding, a thermistor or a charged kernel
-    // in a partition holding an IC's free supply, so the joint system carries
-    // capacitors only; held in release too (N5 item 6), where the joint
-    // system would drop such a state silently.
-    capacitor_state_only(shape)?;
-    let mut vc = vec![0.0; shape.capacitors.len()];
-    let mut i_new = vec![0.0; shape.capacitors.len()];
+    // wired to an IC's free supply, so the joint system shares capacitors
+    // only. One in a circuit merely stepped beside it (a wired 555 CTL's
+    // joins) reads the same nodes in both states and ends as in any step;
+    // anything else is refused, in release too (N5 item 6).
+    if !other_states_alike(shape, &x_on, &x_off) {
+        capacitor_state_only(shape)?;
+    }
+    let mut vc = vec![0.0; state_slots(shape)];
+    let mut i_new = vec![0.0; state_slots(shape)];
     let xz: Vec<f64> = x.iter().copied().chain(std::iter::once(u)).collect();
     for (idx, c) in shape.capacitors.iter().enumerate() {
         let contrib = companion(c, h, vc_from[idx], i_prev[idx], method);
@@ -1808,6 +1828,9 @@ fn solve_own_two_state(
             Method::Be => vc_from[idx] + (h / c.c) * i_new[idx],
             Method::Trap => vc_from[idx] + (h / (2.0 * c.c)) * (i_new[idx] + i_prev[idx]),
         };
+    }
+    if state_slots(shape) > shape.capacitors.len() {
+        state_device_ends(shape, live_params, h, vc_from, i_prev, method, &xz, &bnd, &mut vc, &mut i_new);
     }
     // A hub partition's sensitivity in the rail (a CC rail's taken at the
     // rail the step solved, as each state's is in `take_cc_two_state`):
@@ -6470,10 +6493,15 @@ impl SteppedSolver {
         // A stepped solve is not polished to the solution (a known
         // follow-up of R20), so no rounding floor is formed for it.
         let floors = crate::solve::curvature::Floors::default();
+        // A kernel the rail does not reach curves nothing in it: without this
+        // one only joined to a hub partition (`control_signal`) held it to the
+        // narrowest band, a rail solve every microvolt of a sagging cell.
+        let off_rail = (part.shape.kernels.is_some() && kernels_off_rail(part, &sens.s, rail)).then(|| DynShape { kernels: None, ..part.shape.clone() });
+        let shape = off_rail.as_ref().unwrap_or(&part.shape);
         let band = match (ic, supply) {
             _ if !part.curved() => Some(rails::RAIL_RESOLVE_V),
-            (Some((ic, _)), _) => crate::solve::curvature::hub_band(&part.shape, live_params, &bnd, x, u_p, &sens, &ic, floors, false).0,
-            (None, Some((ic, _))) => crate::solve::curvature::supply_band(&part.shape, live_params, &bnd, x, u_p, &sens, &ic, floors, false).0,
+            (Some((ic, _)), _) => crate::solve::curvature::hub_band(shape, live_params, &bnd, x, u_p, &sens, &ic, floors, false).0,
+            (None, Some((ic, _))) => crate::solve::curvature::supply_band(shape, live_params, &bnd, x, u_p, &sens, &ic, floors, false).0,
             (None, None) => None,
         };
         Ok(StepSens { s: sens.s, i: sens.i, g: sens.g, u_p, band })
@@ -6538,10 +6566,11 @@ impl SteppedSolver {
         let rail = self.rail?;
         let part = self.partitions.get(&p)?;
         let sens = part.sens.as_ref()?;
-        // A thermistor never sits here (a thermistor in the hub rail's
-        // partition declines at load, partition.rs W1h H4c), so its body
-        // temperature, which has no companion, needs no rate below.
-        if !part.hub || part.two.is_some() || part.holds_free_ic_supply || part.shape.kernels.is_some() || !part.shape.thermistors.is_empty() {
+        // A thermistor wired to the hub rail declines at load (partition.rs
+        // W1h H4c). One here is in a circuit of its own, joined for a 555's
+        // comparators: no part of the draw, so its body temperature, which
+        // has no companion, needs no rate below.
+        if !part.hub || part.two.is_some() || part.holds_free_ic_supply || (part.shape.kernels.is_some() && !kernels_off_rail(part, &sens.s, rail)) {
             return None;
         }
         #[cfg(test)]
