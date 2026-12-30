@@ -111,6 +111,17 @@ fn trimming_bytes() -> [u8; 24] {
     b
 }
 
+/// The first owed conversion end still converted at `now`: past the last
+/// thousand, the schedule jumps to `ends + skipped * period`.
+fn skip_owed(ends: f64, period: f64, now: f64) -> f64 {
+    let owed = ((now - ends) / period).floor();
+    if owed > 1000.0 {
+        period.mul_add(owed - 1000.0, ends)
+    } else {
+        ends
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Bmp280 {
     pub address: u8,
@@ -284,10 +295,7 @@ impl Bmp280 {
                     // Past the last thousand owed conversions the IIR filter
                     // has converged to well below one raw count.
                     let period = self.period();
-                    let owed = ((now - ends) / period).floor();
-                    if owed > 1000.0 {
-                        self.conversion_ends = Some(ends + (owed - 1000.0) * period);
-                    }
+                    self.conversion_ends = Some(skip_owed(ends, period, now));
                 }
             }
         }
@@ -434,6 +442,22 @@ fn filtered(previous: Option<f64>, raw: f64, coefficient: f64) -> f64 {
     match previous {
         Some(p) if coefficient != 1.0 => (p * (coefficient - 1.0) + raw) / coefficient,
         _ => raw,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_skipped_conversions_end_is_rounded_once() {
+        use crate::devices::sources::exact::rounded_once;
+        for &(ends, period) in &[(0.01, 0.0069), (1e-3, 0.0125), (0.37, 0.0435), (2.5e-4, 0.5069), (0.1, 1.0 / 30.0)] {
+            for n in 1..3000i64 {
+                let got = skip_owed(ends, period, ends + (n as f64 + 1000.5) * period);
+                assert!(rounded_once(&[(1, ends), (n, period)], got, 0.0), "ends {ends} period {period} skipped {n}: {got:e}");
+            }
+        }
     }
 }
 
