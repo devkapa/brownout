@@ -185,25 +185,38 @@ impl Rp2040 {
         self.system_reset(PSM_ALL, RESETS_ALL);
     }
 
-    /// The host's upload (module doc): a RUN pulse into the boot ROM, the
-    /// ROM's `watchdog_reboot(0, SRAM_END, 1000)` writes, then its counter
-    /// reaching zero. ZERO TIME: the upload and the ROM's countdown take
-    /// none here; the reset lands at the call's instant.
+    /// The host's upload (module doc): a RUN pulse into the boot ROM's USB
+    /// boot, the ROM's `watchdog_reboot(0, SRAM_END, 1000)` writes, then
+    /// the BOOTSEL span in simulated time: the counter counts down from
+    /// LOAD at two a 1 us tick (DS 4.7.3 p.520, RP2040-E1 p.609), so the
+    /// watchdog reset (REASON TIMER, the flash boot through boot2) lands
+    /// 500 ms after the call, when its alarm fires. Until then core 0 sits
+    /// in the ROM (`bootrom_main.c:184-212` `_usb_boot`, IRQ-driven USB
+    /// over `async_task_worker`): the program does not run; here core 0
+    /// sleeps as a WFI with no interrupt enabled, and the ROM drives no
+    /// user GPIO (`bootrom_main.c:254` `_usb_boot(0, 0)`: no activity pin),
+    /// so the pins stay as the RUN pulse left them.
+    ///
+    /// ZERO TIME (no source times them): entering BOOTSEL, the host's USB
+    /// enumeration, the UF2 copy and the flash writes all land at the
+    /// call's instant; the countdown alone takes simulated time. The ROM's
+    /// own SRAM use there (its stack below SRAM_END) is within the 256
+    /// bytes boot2 overwrites at the reset; `bootrom_main.c:199` clears the
+    /// USB DPRAM, done here.
     pub fn upload_reset(&mut self) {
         self.run_reset();
+        self.dpram.fill(0);
         let w = |m: &mut Self, offset: u32, value: u32| m.watchdog_write(offset, value);
+        // runtime.c:75-98 (`watchdog_reboot`).
         self.periph.psm.wdsel = PSM_ALL_BUT_OSCILLATORS;
         w(self, 0x1c, 0); // SCRATCH4: no vector (pc 0)
-        w(self, 0x04, 1000 * 1000); // LOAD
-        w(self, 0x2c, 12 | (1 << 9)); // TICK: 12 cycles, enabled
-        w(self, 0x00, 1 << 30); // CTRL ENABLE
-        // The count the ROM loaded has run out: the counter stands at 0 and
-        // fires as at the end of any countdown (REASON TIMER, re-armed past
-        // the wrap as `watchdog_alarm_fired` does).
-        let now = self.clock.nanos;
-        self.periph.watchdog.timer.set(0.0, now);
-        self.clock.cancel(AlarmId::Watchdog);
-        self.watchdog_alarm_fired();
+        w(self, 0x04, 1000 * 1000); // LOAD: delay_ms * 1000
+        w(self, 0x2c, 12 | (1 << 9)); // TICK: 12 cycles of the 12 MHz clk_ref, enabled
+        w(self, 0x00, 1 << 30); // CTRL ENABLE: the alarm at LOAD / 2 us
+        self.with_core(0, |m| {
+            m.cpu.waiting = true;
+            m.cpu.wfe_wait = false;
+        });
     }
 
     /// AIRCR.SYSRESETREQ from core `k` (module doc): only that core's

@@ -293,11 +293,15 @@ fn the_hosts_upload_to_a_pico_is_the_boot_roms_watchdog_reboot() {
     assert_eq!(driven(&mut e), Some(GP7_DRIVEN | 1));
     e.board_call(0, 11, &[2.0]).expect("a Pico takes the host's upload");
     assert_eq!(driven(&mut e), None);
-    e.advance(2e-3).unwrap();
+    // PICO2C-H: in BOOTSEL for the 500 ms the ROM's count takes (part 2
+    // below), the program not running.
+    e.advance(0.5009).unwrap();
+    assert_eq!(driven(&mut e), None, "still in BOOTSEL");
+    e.advance(0.502).unwrap();
     // REASON TIMER; scratch4 0 (boot2 path); scratch0 cleared by the RUN
     // pulse into BOOTSEL.
     assert_eq!(driven(&mut e), Some(GP7_DRIVEN | GP4_TIMER | GP3_BOOT2 | 2));
-    e.advance(5e-3).unwrap();
+    e.advance(0.505).unwrap();
     assert_eq!(driven(&mut e), Some(GP7_DRIVEN | GP4_TIMER | GP3_BOOT2 | 2));
 }
 
@@ -351,4 +355,55 @@ fn the_hosts_reset_keeps_sram_as_at_its_instant() {
     }
     assert_eq!(sram_word(&host.board, SRAM_BOOTS), 2, "core 0 booted again");
     assert_eq!(sram_word(&host.board, SEEN), count_at, "the restarted program found COUNT as it was at the reset's instant");
+}
+
+// ---- PICO2C-H part 2: the upload's BOOTSEL span in simulated time --------
+//
+// pico-bootrom-rp2040 (ef22cd8e): `virtual_disk.c:164` calls
+// `safe_reboot(0, SRAM_END, 1000)` once the UF2 is written, which is
+// `usb_boot_device.c:499-500` `watchdog_reboot`; `runtime.c:88` LOAD =
+// 1000 * 1000, `runtime.c:93-98` clk_ref on the 12 MHz crystal and TICK
+// 12 cycles: a 1 us tick. The counter goes down twice a tick (DS 4.7.3
+// p.520, errata RP2040-E1 p.609), so it reaches zero 500 ms after the
+// writes. Until then core 0 runs the ROM's USB boot (`bootrom_main.c:184-
+// 212`), never the program, and the ROM drives no user GPIO
+// (`_usb_boot(0, 0)`: no activity pin). Then the watchdog resets the chip
+// and the program boots as at power-on (the zero-time restart, blocker 75).
+// The image is reset_led_tests.s: GP25 driven high, then a spin.
+
+const LED_FLASH: &[u32] = &[0x21054803, 0x48036001, 0x61414903, 0xe7fe6241, 0x400140cc, 0xd0000000, 0x02000000];
+
+/// GP25's drive changes in `b` up to `end` ns: (ns, state).
+fn gp25_edges(b: &mut PicoBoard, end: f64) -> Vec<(f64, u32)> {
+    let mut out = Vec::new();
+    while b.nanos() < end {
+        if let BoardStop::Halt(h) = b.run(end) {
+            panic!("halted: {h:?}");
+        }
+        out.extend(b.take_edges().into_iter().filter(|e| e.pin == 25).map(|e| (e.nanos, e.state)));
+    }
+    out
+}
+
+#[test]
+fn the_hosts_upload_leaves_the_pico_in_bootsel_until_the_watchdog_runs_out() {
+    use super::sio::PIN_HIGH;
+    let mut b = PicoBoard::from_images(&super::r7_tests::bootrom(), LED_FLASH);
+    // Power-on: FUNCSEL makes GP25 an SIO input, then it is driven high.
+    let lit = gp25_edges(&mut b, 1e6);
+    assert_eq!(lit.last().map(|e| e.1), Some(PIN_HIGH), "power-on lights GP25: {lit:?}");
+    let t0 = b.nanos();
+    b.host_reset(true);
+    let off: Vec<_> = b.take_edges().into_iter().filter(|e| e.pin == 25).map(|e| (e.nanos, e.state)).collect();
+    assert_eq!(off.len(), 1, "the upload lets GP25 go at once: {off:?}");
+    // Released to its pad's reset pull-down (PADS_BANK0 0x56, PDE).
+    assert_eq!(off, vec![(t0, super::sio::PIN_INPUT_PULLDOWN)]);
+    let bootsel = 1000.0 * 1000.0 / 2.0 * 1e3; // LOAD counts, 2 a 1 us tick, in ns
+    let dark = gp25_edges(&mut b, t0 + bootsel - 8.0);
+    assert!(dark.is_empty(), "the program does not run in BOOTSEL: {dark:?}");
+    let again = gp25_edges(&mut b, t0 + bootsel + 1e6);
+    // Lit the program's boot time after the counter runs out, as at
+    // power-on (GP25 already reads its pull-down, so FUNCSEL makes no edge).
+    let boot = lit.last().unwrap().0;
+    assert_eq!(again, vec![(t0 + bootsel + boot, PIN_HIGH)], "the program boots as at power-on once the counter runs out");
 }

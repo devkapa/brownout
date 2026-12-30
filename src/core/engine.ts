@@ -1232,8 +1232,10 @@ export class CoreEngine implements EngineReadout {
    * Uno's or Nano's button or upload, which runs the registered bootloader; without one, or with no image registered,
    * the sketch starts at address 0 with MCUSR 0. On a Raspberry Pi Pico (PICO2C-G, release blocker 74) the reset, with
    * no cause or "button", is a RUN pulse: the whole RP2040 resets, its watchdog and scratch registers with it, SRAM and
-   * flash kept, and both cores boot again; "upload" is what the boot ROM does once a UF2 is written to flash, a watchdog
-   * reboot from flash (REASON TIMER). Other components are not affected by it.
+   * flash kept, and both cores boot again; "upload" is what the boot ROM does once a UF2 is written to flash: the chip
+   * sits in the BOOTSEL ROM, the program not running, for the 500 ms the ROM's watchdog count takes (PICO2C-H), then a
+   * watchdog reboot from flash (REASON TIMER). Entering BOOTSEL and the UF2 copy take no simulated time. Other
+   * components are not affected by it.
    */
   resetArduino(componentId: string, cause?: McuResetCause): void {
     const code = cause === "button" ? 1 : cause === "upload" ? 2 : undefined;
