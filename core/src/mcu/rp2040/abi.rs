@@ -194,7 +194,8 @@ pub unsafe extern "C" fn rp_run(m: *mut Rp2040, max_steps: f64) -> f64 {
 }
 
 /// 0 running, 1 peripheral, 2 USB DPRAM, 3 unaligned read, 4 out of range,
-/// 5 break, 6 idle, 7 input read, 8 ADC sample, 9 core-1 launch (CORE1R).
+/// 5 break, 6 idle, 7 input read, 8 ADC sample, 9 core-1 launch (CORE1R), 10
+/// watchdog reset (PICOWDG).
 ///
 /// # Safety
 /// `m` from `rp_create`.
@@ -211,6 +212,7 @@ pub unsafe extern "C" fn rp_stop_kind(m: *mut Rp2040) -> u32 {
         Some(Stop::InputRead { .. }) => 7,
         Some(Stop::AdcSample) => 8,
         Some(Stop::Core1Launch { .. }) => 9,
+        Some(Stop::WatchdogReset { .. }) => 10,
     }
 }
 

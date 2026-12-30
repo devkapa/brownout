@@ -22188,3 +22188,38 @@ fn exact_modes_extrapolated_cell_pair_steps_no_more_than_the_plain_pair() {
         }
     }
 }
+
+/// EXACT-R3B: fixture 38's 1y falls when 1a (5 V through 20 kohm into
+/// 100 nF, tau 2 ms) reaches the 74HC14's V_T+, 2.7 V at its nominal 5 V
+/// scaled with its supply (5 V through 5 kohm into 100 nF, tau 0.5 ms), then
+/// the package delay (param 12). Closed form: 5 (1 - e^(-t/2ms)) = 2.7 (1 -
+/// e^(-t/0.5ms)) at t = 1.420516 ms. Its watched partition's exact step read
+/// the supply as the parabola through the supply partition's pending trial:
+/// at 1 ms frames 1y fell 180 ns past the closed form (the threshold
+/// 1.65e-4 V high at the crossing, a 122 us supply trial), where the
+/// stepper's fall is 11 ns past. A watch on a moving supply
+/// now declines the exact step, so the fall is the stepper's at both frame
+/// sizes and no further from the closed form.
+#[test]
+fn exact_r3b_a_74hc14_on_a_moving_supply_falls_no_later_than_the_stepper_against_the_closed_form() {
+    let p = fixture_38();
+    let delay = p.devices[1].params[12];
+    let (s, a) = (|t: f64| 5.0 * (1.0 - (-t / 5e-4).exp()), |t: f64| 5.0 * (1.0 - (-t / 2e-3).exp()));
+    let (mut lo, mut hi) = (1e-3, 2e-3);
+    for _ in 0..200 {
+        let m = 0.5 * (lo + hi);
+        if a(m) - 2.7 * s(m) / 5.0 < 0.0 { lo = m } else { hi = m }
+    }
+    let cf = 0.5 * (lo + hi);
+    assert!((cf - 1.420516e-3).abs() < 1e-9, "the closed form's crossing {cf:e}");
+    for host in [1e-3, 1.0 / 60.0] {
+        let (_, exact) = clk_flips(&p, 0, host, 3e-3);
+        crate::solve::stepped::LINEXP_OFF.with(|c| c.set(true));
+        let (_, stepper) = clk_flips(&p, 0, host, 3e-3);
+        crate::solve::stepped::LINEXP_OFF.with(|c| c.set(false));
+        assert_eq!((exact.len(), stepper.len()), (1, 1), "one fall each: {exact:?} {stepper:?}");
+        let (e, st) = (exact[0] - delay - cf, stepper[0] - delay - cf);
+        eprintln!("EXACTR3B fixture 38 at {host:e} s frames: 1y falls {e:.3e} s past the closed form, the stepper {st:.3e} s");
+        assert!(e.abs() <= st.abs(), "at {host:e} s frames 1y falls {e:.3e} s from the closed form, the stepper {st:.3e} s");
+    }
+}

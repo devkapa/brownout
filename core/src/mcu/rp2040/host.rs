@@ -43,6 +43,11 @@ pub const HORIZON: f64 = 1e-3;
 /// (src/core/errors.ts `PICO_CORE1_LAUNCH`).
 pub const CORE1_LAUNCH_REASON: &str = "pico-core1-launch";
 
+/// PICOWDG (release blocker 74): the reason a Pico's run fails with when its
+/// watchdog resets it, the same way as `CORE1_LAUNCH_REASON`
+/// (src/core/errors.ts `PICO_WATCHDOG_RESET`).
+pub const WATCHDOG_RESET_REASON: &str = "pico-watchdog-reset";
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Due {
     Read,
@@ -50,6 +55,8 @@ enum Due {
     Horizon,
     /// CORE1R: the board halted on a core-1 launch at this time.
     Core1Launch { entry: u32 },
+    /// PICOWDG: the board halted on a watchdog reset at this time.
+    WatchdogReset,
 }
 
 #[derive(Clone)]
@@ -213,7 +220,8 @@ impl PicoHost {
         loop {
             match self.pending {
                 // CORE1R: the board stays halted at the launch; nothing runs.
-                Some((_, Due::Core1Launch { .. })) => break,
+                // PICOWDG: the same at a watchdog reset.
+                Some((_, Due::Core1Launch { .. } | Due::WatchdogReset)) => break,
                 Some((at, due)) if at <= now => {
                     self.pending = None;
                     // An interrupt input changed at any stop is given
@@ -247,6 +255,9 @@ impl PicoHost {
                 // CORE1R: kept due at the launch's instant, where the run
                 // fails (`core1_launch`).
                 Stop::Halt(super::Stop::Core1Launch { entry, .. }) => Some((at, Due::Core1Launch { entry })),
+                // PICOWDG: kept due at the reset's own instant
+                // (`watchdog_reset`).
+                Stop::Halt(super::Stop::WatchdogReset { at_ns }) => Some((self.time_of(at_ns as f64), Due::WatchdogReset)),
                 // A halted board runs no more; what it drove stays.
                 Stop::Halt(_) => None,
             };
@@ -264,6 +275,17 @@ impl PicoHost {
         match self.pending {
             Some((at, Due::Core1Launch { entry })) if at <= now => Some(format!(
                 "{CORE1_LAUNCH_REASON}: the Pico's program launched core 1 (entry {entry:#010x}) at {at} s; the RP2040 model runs core 0 only (release blocker 69)"
+            )),
+            _ => None,
+        }
+    }
+
+    /// PICOWDG: the message the run fails with once `now` reaches the
+    /// instant of the watchdog reset (`WATCHDOG_RESET_REASON` first).
+    pub fn watchdog_reset(&self, now: f64) -> Option<String> {
+        match self.pending {
+            Some((at, Due::WatchdogReset)) if at <= now => Some(format!(
+                "{WATCHDOG_RESET_REASON}: the Pico's watchdog reset it at {at} s; the RP2040 model has no reset (release blocker 74)"
             )),
             _ => None,
         }
@@ -294,6 +316,7 @@ impl crate::snapshot::HeapBytes for Due {
             Due::Adc(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
             Due::Horizon => 0,
             Due::Core1Launch { entry } => crate::snapshot::HeapBytes::heap_bytes(entry, w),
+            Due::WatchdogReset => 0,
         }
     }
 }

@@ -662,8 +662,76 @@ pub(super) fn mean(cache: &mut Option<Box<ExactSys>>, shape: &DynShape, live_par
     let bm = Bnd::new(&vm);
     let (ym, b) = sys.instant(shape, live_params, &bm, &ideal)?;
     let rhs: Vec<f64> = (0..n).map(|k| (s1[k] - s0[k]) / h - b[k]).collect();
-    let sm = crate::lu::solve(sys.a.clone(), n, rhs).ok()?;
+    // EXACT-R4 (ruling 53 R4 item 2): a rate whose `|l h|` is under
+    // `PHI_SWITCH` (a loop of windings with no resistance, a floating
+    // capacitor island: a zero or all but zero eigenvalue) is not divided
+    // by; its mode's mean is the closed form's own integral. Only a real
+    // rate is singular there: a pair's diagonal is its real part, all but
+    // zero for a lossless LC, yet the pair is regular. The phi form needs
+    // the modal split and a straight-line drive; any other step keeps
+    // CAPF2's solve, as it had before (a sine-driven island included).
+    let slow = sys.modal.as_ref().filter(|md| md.blocks().iter().any(|blk| blk.kind == modal::BlockKind::Real && (md.d()[blk.start * n + blk.start] * h).abs() < PHI_SWITCH));
+    let line = match slow {
+        Some(md) if matches!(drive_over(shape, &ic_ctx.bnd, ic_ctx.ramps, t0, t0 + h), Some(Drive::Line)) => Some(md),
+        _ => None,
+    };
+    let sm = if let Some(md) = line {
+        let at = |t: f64| ic_ctx.bnd.at_time(ic_ctx.ramps, t);
+        let b0 = sys.instant(shape, live_params, &at(t0), &ideal)?.1;
+        let b1 = sys.instant(shape, live_params, &at(t0 + h), &ideal)?.1;
+        let du: Vec<f64> = b1.iter().zip(&b0).map(|(e, s)| (e - s) / h).collect();
+        match modal_mean(md, s0, &b0, &du, &rhs, h) {
+            Some(m) => m,
+            None => crate::lu::solve(sys.a.clone(), n, rhs).ok()?,
+        }
+    } else {
+        crate::lu::solve(sys.a.clone(), n, rhs).ok()?
+    };
     sm.iter().all(|v| v.is_finite()).then(|| sys.result(shape, &bm, &ideal, &ym, sm))
+}
+
+/// EXACT-R4: below this `|l h|` a mode's mean is its closed form's integral
+/// ([`modal_mean`]); above it, `(y1 - y0) / h` less the forcing's mean over
+/// `l`, whose rounding (`eps |y| / |l h|`, 2.2e-10 of the state here) the
+/// switch keeps far under W0. Steps with no such mode keep the solve they
+/// had (CAPF2), bit for bit.
+const PHI_SWITCH: f64 = 1e-6;
+
+/// EXACT-R4: the states' mean over `[0, h]` in the modal coordinates of
+/// `md` (`x = S y`, `y' = D y + S^-1 (b0 + du t)`), per block. A real rate
+/// with `|z| = |l h| < PHI_SWITCH` integrates its closed form, `mean y =
+/// phi_1(z) y0 + h phi_2(z) g0 + h^2 phi_3(z) g1` (`integral of t^k phi_k(l
+/// t) dt = h^(k+1) phi_(k+1)(l h)`), finite at `l = 0`; every other block
+/// solves `D_j mean y = S^-1 rhs` (`rhs = (s1 - s0) / h - mean b`, the
+/// identity CAPF2 solved whole). `None` where a pair or merged block is
+/// singular (its own solve fails), as CAPF2's whole solve was.
+fn modal_mean(md: &modal::Modal, s0: &[f64], b0: &[f64], du: &[f64], rhs: &[f64], h: f64) -> Option<Vec<f64>> {
+    let n = s0.len();
+    let (s, sinv, d) = (md.s(), md.s_inv(), md.d());
+    let map = |v: &[f64]| -> Vec<f64> { (0..n).map(|i| (0..n).map(|k| sinv[i * n + k] * v[k]).sum()).collect() };
+    let (y0, g0, g1, r) = (map(s0), map(b0), map(du), map(rhs));
+    let mut my = vec![0.0; n];
+    for blk in md.blocks() {
+        let j = blk.start;
+        let k = blk.size;
+        if blk.kind == modal::BlockKind::Real {
+            let z = d[j * n + j] * h;
+            if z.abs() < PHI_SWITCH {
+                let [_, p1, p2] = modal::real_exp_phi(z);
+                // phi_3 = 1/6 + z/24 + z^2/120 + ...: the next term is under
+                // 1e-21 of it at |z| < 1e-6.
+                let p3 = 1.0 / 6.0 + z * (1.0 / 24.0 + z / 120.0);
+                my[j] = p1 * y0[j] + h * p2 * g0[j] + h * h * p3 * g1[j];
+            } else {
+                my[j] = r[j] / d[j * n + j];
+            }
+            continue;
+        }
+        let blk_d: Vec<f64> = (0..k * k).map(|e| d[(j + e / k) * n + j + e % k]).collect();
+        let sol = crate::lu::solve(blk_d, k, r[j..j + k].to_vec()).ok()?;
+        my[j..j + k].copy_from_slice(&sol);
+    }
+    Some((0..n).map(|i| (0..n).map(|k| s[i * n + k] * my[k]).sum()).collect())
 }
 
 /// LINEXP5: whether a partition holding a winding and a junction (or a
@@ -885,6 +953,274 @@ pub(super) fn attempt_rosenbrock(
     }
     let step = StepResult { x: y_end, vc: s1, i: i_end, lu: None, u: None, rail_q: None, stage: None, two: None, own: None, rail_gain: None, fine_end: None };
     Some((step, ratio))
+}
+
+// ---- EXACT-R3 (ruling 53 R3, EXACT1 DESIGN point 3): crossings on the closed form ----
+
+/// The most terms (polynomial orders plus exponentials) the crossing search
+/// takes; a watched partition with more declines the exact step.
+pub(super) const CROSS_TERMS_MAX: usize = 16;
+
+/// `f(t) = p0 + p1 t + p2 t^2 + sum_j w_j e^(l_j t)` at `t`, with the sum of
+/// the terms' magnitudes (the rounding scale of the value).
+pub(super) fn exp_eval(p: &[f64; 3], w: &[f64], l: &[f64], t: f64) -> (f64, f64) {
+    let (a, b, c) = (p[0], p[1] * t, p[2] * t * t);
+    let (mut v, mut s) = (a + b + c, a.abs() + b.abs() + c.abs());
+    for (wj, lj) in w.iter().zip(l) {
+        let e = wj * (lj * t).exp();
+        v += e;
+        s += e.abs();
+    }
+    (v, s)
+}
+
+/// The value within which `f` counts as touching zero, not on a side of it
+/// (EXACT1 DESIGN point 3, "Rounding": 64 ulp of the terms' scale).
+fn touch_band(scale: f64) -> f64 {
+    64.0 * f64::EPSILON * scale + 1e-300
+}
+
+/// Narrows `[a, b]`, where `f - target` changes sign, by the Illinois
+/// regula falsi (bisection whenever it stalls) until `done(lo, hi, f(hi))`
+/// or the bracket is down to rounding; returns `(lo, hi)` with `lo` on the
+/// side `f(a)` was on.
+fn narrow(f: &dyn Fn(f64) -> f64, mut a: f64, mut b: f64, target: f64, done: &dyn Fn(f64, f64, f64) -> bool) -> (f64, f64) {
+    let (mut fa, mut fb) = (f(a) - target, f(b) - target);
+    let mut side = 0i8;
+    for it in 0..200 {
+        if done(a, b, fb + target) || (b - a).abs() <= 4.0 * f64::EPSILON * a.abs().max(b.abs()) {
+            break;
+        }
+        let mut m = if it % 4 == 3 { 0.5 * (a + b) } else { b - fb * (b - a) / (fb - fa) };
+        if !(m > a.min(b) && m < a.max(b)) {
+            m = 0.5 * (a + b);
+        }
+        let fm = f(m) - target;
+        if fm == 0.0 {
+            return (m, m);
+        }
+        if (fm > 0.0) == (fb > 0.0) {
+            b = m;
+            fb = fm;
+            if side == 1 {
+                fa *= 0.5;
+            }
+            side = 1;
+        } else {
+            a = m;
+            fa = fm;
+            if side == -1 {
+                fb *= 0.5;
+            }
+            side = -1;
+        }
+    }
+    (a, b)
+}
+
+/// Every sign change of `f(t) = p0 + p1 t + p2 t^2 + sum_j w_j e^(l_j t)` on
+/// `[0, h]` (real rates, any order), as brackets `(a, b, rising)` in time
+/// order, each holding exactly one zero of `f` with `f(a)` and `f(b)` on its
+/// two sides beyond the touching band. Complete by construction (EXACT1
+/// DESIGN point 3, the Rolle recursion): the polynomial is differentiated
+/// away and each exponential removed by `(e^(-l t) f)' = e^(-l t) (f' - l f)`,
+/// down to a single term, which has no zero; unwinding, the zeros of level
+/// `k + 1` cut `[0, h]` into pieces on which `e^(-l t) f_k` (or `f_k`, after a
+/// plain derivative) is monotone, so each piece holds at most one zero of
+/// `f_k` and its end signs decide it. `None` past [`CROSS_TERMS_MAX`] terms
+/// or on a non-finite value.
+pub(super) fn sign_changes(p: [f64; 3], w: &[f64], l: &[f64], h: f64) -> Option<Vec<(f64, f64, bool)>> {
+    // Merge equal rates, drop zero weights and zero rates (into p0).
+    let mut p = p;
+    let (mut ws, mut ls): (Vec<f64>, Vec<f64>) = (Vec::new(), Vec::new());
+    for (&wj, &lj) in w.iter().zip(l) {
+        if !wj.is_finite() || !lj.is_finite() || !p.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        if lj == 0.0 {
+            p[0] += wj;
+        } else if let Some(k) = ls.iter().position(|&x| x == lj) {
+            ws[k] += wj;
+        } else if wj != 0.0 {
+            ws.push(wj);
+            ls.push(lj);
+        }
+    }
+    let poly_terms = |p: &[f64; 3]| p.iter().rposition(|&v| v != 0.0).map_or(0, |d| d + 1);
+    if poly_terms(&p) + ws.len() > CROSS_TERMS_MAX {
+        return None;
+    }
+    // The levels, f_0 = f first.
+    let mut levels: Vec<([f64; 3], Vec<f64>, Vec<f64>)> = vec![(p, ws, ls)];
+    loop {
+        let (p, w, l) = levels.last().unwrap();
+        if poly_terms(p) + w.iter().filter(|&&v| v != 0.0).count() <= 1 {
+            break;
+        }
+        let next = if poly_terms(p) > 0 {
+            ([p[1], 2.0 * p[2], 0.0], w.iter().zip(l).map(|(a, b)| a * b).collect(), l.clone())
+        } else {
+            let lk = *l.last().unwrap();
+            let k = l.len() - 1;
+            (p.map(|_| 0.0), w[..k].iter().zip(&l[..k]).map(|(a, b)| a * (b - lk)).collect(), l[..k].to_vec())
+        };
+        levels.push(next);
+    }
+    let mut cuts: Vec<f64> = Vec::new();
+    let mut out = Vec::new();
+    for (depth, (p, w, l)) in levels.iter().enumerate().rev() {
+        let f = |t: f64| exp_eval(p, w, l, t).0;
+        let mut ends = Vec::with_capacity(cuts.len() + 2);
+        ends.push(0.0);
+        ends.extend(cuts.iter().copied().filter(|&c| c > 0.0 && c < h));
+        ends.push(h);
+        let mut next = Vec::new();
+        let mut prev: Option<(f64, f64)> = None;
+        for &t in &ends {
+            let (v, s) = exp_eval(p, w, l, t);
+            if !v.is_finite() {
+                return None;
+            }
+            let v = if v.abs() <= touch_band(s) { 0.0 } else { v };
+            if let Some((a, va)) = prev {
+                if va != 0.0 && v != 0.0 && (va > 0.0) != (v > 0.0) {
+                    if depth == 0 {
+                        out.push((a, t, v > 0.0));
+                    } else {
+                        let (lo, hi) = narrow(&f, a, t, 0.0, &|_, _, _| false);
+                        next.push(0.5 * (lo + hi));
+                    }
+                }
+            }
+            // A touching end is passed over: the side before it carries on.
+            if v != 0.0 || prev.is_none() {
+                prev = Some((t, v));
+            }
+        }
+        cuts = next;
+    }
+    Some(out)
+}
+
+/// The landing instant in a bracket from [`sign_changes`]: the first point
+/// past the zero where `f` is beyond it by at most `tol` (the stepper's
+/// `CROSS_TOLERANCE_V`, aimed at half of it), or the bracket's far end once
+/// it is `t_floor` wide.
+pub(super) fn landing(p: &[f64; 3], w: &[f64], l: &[f64], a: f64, b: f64, rising: bool, tol: f64, t_floor: f64) -> f64 {
+    let f = |t: f64| exp_eval(p, w, l, t).0;
+    let sign = if rising { 1.0 } else { -1.0 };
+    let done = |lo: f64, hi: f64, fh: f64| (sign * fh > 0.0 && sign * fh <= tol) || hi - lo <= t_floor;
+    let (_, hi) = narrow(&f, a, b, 0.5 * sign * tol, &done);
+    // `hi` is on the far side of the aimed level, so past the zero.
+    hi
+}
+
+/// EXACT-R3: node `local`'s voltage over the exact step `attempt` just took
+/// from `s0` at `t0` over `h`, as `p0 + p1 tau + sum_j w_j e^(l_j tau)` in
+/// `tau = t - t0` (`Modal::terms` on the node's row of the unknowns at unit
+/// state, plus the zero-state unknowns' line). `None` unless the boundary is
+/// a line over the step and every rate is real (a winding's pair or a merged
+/// block declines: no per-step count bound, EXACT1 DESIGN point 3).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn node_terms(cache: &mut Option<Box<ExactSys>>, shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, ic_ctx: &IcStampCtx, t0: f64, h: f64, s0: &[f64], local: usize) -> Option<([f64; 3], Vec<f64>, Vec<f64>)> {
+    let sys = cache.as_deref_mut()?;
+    let ideal = ideal_slots(shape, shape.n);
+    let t1 = t0 + h;
+    let at = |t: f64| ic_ctx.bnd.at_time(ic_ctx.ramps, t);
+    if !matches!(drive_over(shape, &ic_ctx.bnd, ic_ctx.ramps, t0, t1)?, Drive::Line) {
+        return None;
+    }
+    let (y0, b0) = sys.instant(shape, live_params, &at(t0), &ideal)?;
+    let (y1, b1) = sys.instant(shape, live_params, &at(t1), &ideal)?;
+    let n = sys.n;
+    if local >= sys.size || s0.len() != n {
+        return None;
+    }
+    let du: Vec<f64> = b1.iter().zip(&b0).map(|(e, s)| (e - s) / h).collect();
+    let c: Vec<f64> = (0..n).map(|k| sys.xs[local * n + k]).collect();
+    let md = sys.modal.as_ref()?;
+    let mut terms = md.terms_buffer();
+    md.terms(&c, s0, &b0, &du, &mut terms).ok()?;
+    let (mut w, mut l) = (Vec::with_capacity(terms.len), Vec::with_capacity(terms.len));
+    for j in 0..terms.len {
+        if terms.lambda[j].1 != 0.0 || terms.w[j].1 != 0.0 {
+            return None;
+        }
+        w.push(terms.w[j].0);
+        l.push(terms.lambda[j].0);
+    }
+    Some(([terms.c0 + y0[local], terms.q + (y1[local] - y0[local]) / h, 0.0], w, l))
+}
+
+#[cfg(test)]
+mod cross_tests {
+    use super::{exp_eval, landing, sign_changes};
+
+    /// The brute-force reference: every sign change of `f` on a 1 ns grid
+    /// over `[0, h]`, as the grid cell holding it.
+    fn scan(p: &[f64; 3], w: &[f64], l: &[f64], h: f64) -> Vec<(f64, f64)> {
+        let n = (h / 1e-9).round() as usize;
+        let mut out = Vec::new();
+        let mut prev = exp_eval(p, w, l, 0.0).0;
+        for k in 1..=n {
+            let t = (k as f64 * 1e-9).min(h);
+            let v = exp_eval(p, w, l, t).0;
+            if (prev > 0.0) != (v > 0.0) && prev != 0.0 && v != 0.0 {
+                out.push((t - 1e-9, t));
+            }
+            if v != 0.0 {
+                prev = v;
+            }
+        }
+        out
+    }
+
+    /// EXACT-R3: the Rolle recursion finds every crossing the 1 ns scan
+    /// finds, no more, each in the scan's own cell, on three closed forms:
+    /// the RC-RC ladder's second node against a 74HC14's VT+ (2.7 V) and
+    /// VT- (1.6 V) at 5 V (rising and falling back inside one 10 ms step),
+    /// three rates under a ramp against a moving (parabolic) threshold, and a
+    /// node that turns just short of its threshold (no crossing).
+    #[test]
+    fn the_rolle_search_finds_every_crossing_a_1ns_scan_finds() {
+        // Ladder: C1 4.7 uF at 5 V, R1 300 ohm, C2 1 uF from 0 V, R2 1 kohm;
+        // v2(t) = k (e^(l1 t) - e^(l2 t)), l the eigenvalues of
+        // [[-1/(R1 C1), 1/(R1 C1)], [1/(R1 C2), -(1/R1 + 1/R2)/C2]].
+        let (r1, r2, c1, c2): (f64, f64, f64, f64) = (300.0, 1000.0, 4.7e-6, 1e-6);
+        let (a, b, c, d) = (-1.0 / (r1 * c1), 1.0 / (r1 * c1), 1.0 / (r1 * c2), -(1.0 / r1 + 1.0 / r2) / c2);
+        let (tr, det) = (a + d, a * d - b * c);
+        let disc = (tr * tr / 4.0 - det).sqrt();
+        let (l1, l2) = (tr / 2.0 + disc, tr / 2.0 - disc);
+        let k = 5.0 * c / (l1 - l2);
+        let h = 1e-2;
+        let mut cases: Vec<([f64; 3], Vec<f64>, Vec<f64>, usize)> = Vec::new();
+        for th in [2.7, 1.6] {
+            cases.push(([-th, 0.0, 0.0], vec![k, -k], vec![l1, l2], 2));
+        }
+        // Three rates, a ramp, a parabolic threshold: f = 0.4 + 30 t - 2e5 t^2
+        // - 1.0 e^(-2e3 t) + 0.7 e^(-9e3 t) - 0.05 e^(-4e4 t) over 1 ms.
+        cases.push(([0.4, 30.0, -2e5], vec![-1.0, 0.7, -0.05], vec![-2e3, -9e3, -4e4], usize::MAX));
+        // The ladder's node against a level 1 mV above its peak: none.
+        let peak = (0..200_000).map(|i| exp_eval(&[0.0; 3], &[k, -k], &[l1, l2], i as f64 * 5e-8).0).fold(f64::MIN, f64::max);
+        cases.push(([-(peak + 1e-3), 0.0, 0.0], vec![k, -k], vec![l1, l2], 0));
+        for (i, (p, w, l, want)) in cases.iter().enumerate() {
+            let h = if i == 2 { 1e-3 } else { h };
+            let oracle = scan(p, w, l, h);
+            let found = sign_changes(*p, w, l, h).expect("searchable");
+            if *want != usize::MAX {
+                assert_eq!(oracle.len(), *want, "case {i}: the scan's own count");
+            }
+            assert!(!oracle.is_empty() || *want == 0, "case {i}: a case with crossings");
+            assert_eq!(found.len(), oracle.len(), "case {i}: search {found:?} vs scan {oracle:?}");
+            for ((lo, hi, up), (s0, s1)) in found.iter().zip(&oracle) {
+                let t = landing(p, w, l, *lo, *hi, *up, 1e-9, 1e-11);
+                let v = exp_eval(p, w, l, t).0;
+                assert!(t >= *s0 - 1e-12 && t <= *s1 + 1e-12, "case {i}: landing {t} outside the scan's cell [{s0}, {s1}]");
+                assert!(if *up { v > 0.0 && v <= 1e-9 } else { v < 0.0 && v >= -1e-9 }, "case {i}: landed {v} past the zero");
+            }
+            eprintln!("EXACTR3 scan case {i}: {} crossings, search and scan agree", found.len());
+        }
+    }
 }
 
 // ---- W2a: heap bytes (generated by core/scripts/gen_heap_bytes.py; regenerate, do not edit) ----

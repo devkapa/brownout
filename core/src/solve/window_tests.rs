@@ -1213,6 +1213,35 @@ fn edge3_a_replanned_supply_partition_has_its_readers_planned_against_the_new_tr
     assert_eq!(end(&s, pin), pin_end, "from the state it first planned from, it plans the step it first planned");
 }
 
+/// EXACT-R3B sibling of the EDGE3 test above: the reader's watched RC reads
+/// its 74ls04's thresholds off the stepped supply's pending trial, which
+/// moves, so the exact step declines (`exact_thresholds`; fixture 38 in
+/// rail_tests measures why) and the reader plans the stepper's step, the one
+/// it plans with the exact step switched off, on the first plan and again
+/// after the supply's trial is planned again.
+#[test]
+fn edge3_a_reader_on_a_moving_supply_plans_the_steppers_step() {
+    let ends = |off: bool| {
+        crate::solve::stepped::LINEXP_OFF.with(|c| c.set(off));
+        let p = a_stepped_pin_beside_a_stepped_supply();
+        let mut s = PartitionedSolver::build(&p).unwrap();
+        let (supply, pin) = (s.partition_of_node(2).unwrap().0 as usize, s.partition_of_node(3).unwrap().0 as usize);
+        let all = everything(&s);
+        s.resolve_dirty(&all, 0.0, &[]).unwrap();
+        let end = |s: &PartitionedSolver, q: usize| s.stepped.pending_end(q, &s.voltages).expect("a trial pending").t1;
+        let first = (end(&s, supply), end(&s, pin));
+        let mut readers = Vec::new();
+        let (live, drivers) = (s.live_params.clone(), Vec::new());
+        s.stepped.replan(&[supply], 0.0, &drivers, &drivers, &live, &mut s.voltages, &mut s.currents, &mut readers).unwrap();
+        let planned = s.stepped.replan_dependents(supply, 0.0, &drivers, &live, &s.voltages).unwrap();
+        assert_eq!(planned, vec![pin]);
+        crate::solve::stepped::LINEXP_OFF.with(|c| c.set(false));
+        (first, (end(&s, supply), end(&s, pin)))
+    };
+    let (exact, stepper) = (ends(false), ends(true));
+    assert_eq!(exact, stepper, "the reader's trials (supply, reader; first plan, after the replan) are the stepper's");
+}
+
 // ---- a table someone else holds, the source-walk guard, and `restore` -------
 
 type DynamicSnapshot = ((Vec<f64>, Vec<f64>), closed_form::Snapshot, stepped::Snapshot, Vec<(f64, EventKind)>, Option<f64>, Rc<Vec<Driver>>, Vec<f64>, bool, f64);

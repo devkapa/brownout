@@ -133,6 +133,29 @@ function expectSameCpu(classic: SimEngine, core: CoreEngine): void {
   expect(Array.from(core.readMcuData("U1", 0x100, 16)!)).toEqual(Array.from(classic.readMcuData("U1", 0x100, 16)!));
 }
 
+/**
+ * After a reset with no cause the core keeps SRAM (SRAMKEEP; ATmega328P datasheet 15.1 p.72: a reset sets the I/O
+ * registers and names no other memory), where classic zero-fills it. The CPU and the register file and I/O space
+ * (below 0x100) still match classic's exactly; an SRAM byte may differ only where classic holds 0 and the core holds
+ * the byte it had before the reset (`before`): what the C start-up and the sketch wrote since is the same on both.
+ */
+function expectSameCpuAfterReset(classic: SimEngine, core: CoreEngine, before: number[]): void {
+  const a = classic.mcuDebugSnapshot("U1")!;
+  const b = core.mcuDebugSnapshot("U1")!;
+  expect({ ...b, registers: Array.from(b.registers) }).toEqual({ ...a, registers: Array.from(a.registers) });
+  const got = Array.from(core.readMcuData("U1", 0, 0x1000)!);
+  const ref = Array.from(classic.readMcuData("U1", 0, 0x1000)!);
+  expect(got.length).toBe(ref.length);
+  expect(got.slice(0, 0x100)).toEqual(ref.slice(0, 0x100));
+  const kept: number[] = [];
+  for (let i = 0x100; i < got.length; i++) {
+    if (got[i] === ref[i]) continue;
+    expect([i, ref[i], got[i]], "differs from classic only by a byte kept through the reset").toEqual([i, 0, before[i]]);
+    kept.push(i);
+  }
+  expect(kept.length, "the sketch left bytes above its stack that the reset kept").toBeGreaterThan(0);
+}
+
 beforeAll(async () => {
   await initCore();
   setAvr8Module(retimedAvr8);
@@ -232,12 +255,13 @@ describe("MCU board debugging on the core vs classic (W4AVR-26)", () => {
 
       // Reset: the pause ends, the breakpoint stays (paused again at the first A after boot), and the clock reboots now,
       // its first cycle AVR_START_UP_S on (EDGEIC5: a reset starts the start-up again, so both runs below take LEAD more).
+      const before = Array.from(core.readMcuData("U1", 0, 0x1000)!);
       for (const e of both) e.resetArduino("U1");
       classicLag = []; // the reset rebuilds classic's clock from the boot time
       expect(core.pausedMcus()).toEqual({});
       runTo(both, 2300 + LEAD);
       expect(core.pausedMcus()).toEqual({ U1: A });
-      expectSameCpu(classic, core);
+      expectSameCpuAfterReset(classic, core, before);
       for (const e of both) {
         e.setMcuBreakpoints("U1", []);
         e.resumeMcu("U1");

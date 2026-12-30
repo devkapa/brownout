@@ -702,7 +702,8 @@ export type SimWarningCode =
   | "missing_flyback"
   | "rail_ic_power_chatter"
   | "gate_loop_oscillation"
-  | "bootloader_not_run";
+  | "bootloader_not_run"
+  | "pico_reset_unsupported";
 
 /**
  * A latched, session-only advisory: a condition the engine measured (or saw

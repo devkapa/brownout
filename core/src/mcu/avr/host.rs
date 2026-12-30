@@ -24,6 +24,7 @@
 //! goes with the old machine, as on classic's `resetArduino`.
 
 use super::board::{AvrBoard, Stop, BOARD_PINS};
+use super::cpu::REGISTER_SPACE;
 use super::debug::Debugger;
 use super::bmp280::Bmp280Given;
 use super::ssd1306::{Ssd1306Given, Ssd1306Image};
@@ -690,7 +691,7 @@ impl BoardHost {
                 // the load and judges the board after a step's solve. Any
                 // other outage, and every booting board, waits it out.
                 let load_power_up = self.lead == 0 && self.pending.is_none() && self.board.cpu.cycles == 0 && off <= self.origin_time;
-                self.reset(now, lost);
+                self.reset(now, lost, self.cycle_by(off));
                 self.carried.extend(kept);
                 self.carried_bus.extend(kept_bus);
                 if load_power_up {
@@ -1303,7 +1304,7 @@ impl BoardHost {
                     Some(&c) if c == 1.0 || c == 2.0 => self.caused_reset(now, c == 2.0),
                     _ => {
                         self.carry_boot_skip(self.cycle_by(now));
-                        self.reset(now, 0);
+                        self.reset(now, 0, self.cycle_by(now));
                     }
                 }
                 return Ok(true);
@@ -1383,6 +1384,19 @@ impl BoardHost {
         Some(board)
     }
 
+    /// SRAMKEEP: the board as it stood at `target` when it has run past it
+    /// (its checkpoint replayed there, as `board_at`), powered or not;
+    /// `None`: the board itself stands there.
+    #[cold]
+    fn board_by_cycle(&self, target: u64) -> Option<AvrBoard> {
+        let cp = self.checkpoint.as_ref().filter(|_| self.board.cpu.cycles > target)?;
+        let mut board = cp.board.clone();
+        if cp.board.cpu.cycles <= target {
+            cp.replay(&mut board, target);
+        }
+        Some(board)
+    }
+
     /// Breakpoints or a step set while the board runs take effect from
     /// `now`: a board that ran past it is brought back (its checkpoint) so
     /// the checks run from there; with no checkpoint, from where it stands.
@@ -1423,7 +1437,15 @@ impl BoardHost {
     ///
     /// BOOTPOR: `lost` is the MCUSR flag of the power loss that ended (0 for
     /// none: the host's own reset, or an external reset alone).
-    fn reset(&mut self, now: f64, lost: u8) {
+    ///
+    /// SRAMKEEP: a reset sets the I/O registers to their initial values
+    /// (Atmel-42735B 15.1 p.72), not SRAM: unless the supply fell to VPOT (a
+    /// power-on reset, `lost` PORF), SRAM keeps what it held at cycle `at`,
+    /// the reset's moment (the board may have run past it). A brown-out's
+    /// supply stays above VPOT, and the chip's MCUSR flags survive it
+    /// (15.9.1 p.79): SRAM is kept there too. The registers r0-r31 start
+    /// zeroed as before (the datasheet gives them no reset value either).
+    fn reset(&mut self, now: f64, lost: u8, at: u64) {
         // RESETAREF2: released from an external reset, MCUSR keeps its flags
         // and gains EXTRF (Atmel-42735B 15.9.1 p.79: only a power-on reset
         // or a written zero clears a flag), and the chip starts at its reset
@@ -1432,6 +1454,11 @@ impl BoardHost {
         let ext = std::mem::take(&mut self.ext_held);
         let mut fresh = AvrBoard::new((*self.board.cpu.prog).clone());
         fresh.cpu.eeprom_memory_mut().copy_from_slice(self.board.cpu.eeprom_memory());
+        if lost != super::boot::PORF {
+            let then = self.board_by_cycle(at);
+            let sram = &then.as_ref().unwrap_or(&self.board).cpu.data[REGISTER_SPACE..];
+            fresh.cpu.data[REGISTER_SPACE..].copy_from_slice(sram);
+        }
         std::mem::swap(&mut fresh.cpu.p.parts, &mut self.board.cpu.p.parts);
         fresh.cpu.parts_after_board_reset();
         // SLEEP2: the reset vector carries.
@@ -1493,7 +1520,7 @@ impl BoardHost {
         let running = self.off_since.is_none();
         if !(image && running) {
             self.carry_boot_skip(self.cycle_by(now));
-            self.reset(now, 0);
+            self.reset(now, 0, self.cycle_by(now));
             if !image && running && self.boot_skip_t.is_none() {
                 self.boot_skip_t = Some(now);
             }
@@ -1505,7 +1532,7 @@ impl BoardHost {
         let kept_bus = self.bus_take_to(off_cycle, Some(off_cycle));
         let flag = if upload { super::sleep::WDRF } else { super::boot::EXTRF };
         let mcusr = self.board.cpu.data[super::sleep::MCUSR] | flag;
-        self.reset(now, 0);
+        self.reset(now, 0, self.cycle_by(now));
         self.carried.extend(kept);
         self.carried_bus.extend(kept_bus);
         let cpu = &mut self.board.cpu;

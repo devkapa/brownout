@@ -461,10 +461,13 @@ impl AvrBoard {
     /// reads by count carry over; MCUSR keeps its flags and gains WDRF, which
     /// holds WDE set (15.9.1, 15.9.2), so the watchdog runs on at 16 ms on a
     /// bare chip; a board's bootloader then runs (SLEEP2, boot.rs). Every
-    /// pin that was not an input becomes one at `at`.
+    /// pin that was not an input becomes one at `at`. SRAMKEEP: SRAM keeps
+    /// its bytes (the reset sets the I/O registers, 15.1 p.72; the supply
+    /// stays), the registers r0-r31 start zeroed as `BoardHost::reset`'s.
     fn watchdog_reset(&mut self, at: u64) {
         let mut fresh = AvrBoard::new((*self.cpu.prog).clone());
         fresh.cpu.eeprom_memory_mut().copy_from_slice(self.cpu.eeprom_memory());
+        fresh.cpu.data[super::cpu::REGISTER_SPACE..].copy_from_slice(&self.cpu.data[super::cpu::REGISTER_SPACE..]);
         std::mem::swap(&mut fresh.cpu.p.parts, &mut self.cpu.p.parts);
         std::mem::swap(&mut fresh.cpu.p.bus, &mut self.cpu.p.bus);
         if let (Some(new), Some(old)) = (fresh.cpu.p.usart.as_mut(), self.cpu.p.usart.as_mut()) {

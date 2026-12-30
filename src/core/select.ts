@@ -10,7 +10,7 @@
 
 import type { SimCircuit } from "../sim/engine/sim-engine.js";
 import type { CoreAdvanceFailure } from "./engine.js";
-import { BENCH_PSU_BACK_DRIVEN, PICO_CORE1_LAUNCH, CoreLoadError, CorePoisonedError, CoreStaleInstanceError, CoreTrapError, CoreUnsupportedError } from "./errors.js";
+import { BENCH_PSU_BACK_DRIVEN, PICO_CORE1_LAUNCH, PICO_WATCHDOG_RESET, CoreLoadError, CorePoisonedError, CoreStaleInstanceError, CoreTrapError, CoreUnsupportedError } from "./errors.js";
 import { CORE_SUPPORTED_KINDS } from "./kinds.js";
 
 /** Which engine is driving a host adapter's load()/run(). */
@@ -79,12 +79,14 @@ export function coreFailureReasons(err: unknown): readonly string[] | null {
  * before the record existed) it is `mid-run:advance-failed`. A bench supply
  * driven to sink is `mid-run:bench-psu-back-driven`, without the message, so
  * a host can match it whole; so is a Pico program launching core 1,
- * `mid-run:pico-core1-launch` (CORE1R).
+ * `mid-run:pico-core1-launch` (CORE1R), and a Pico's watchdog reset
+ * `mid-run:pico-watchdog-reset` (PICOWDG).
  */
 export function coreAdvanceFailureReason(failure: CoreAdvanceFailure | null): string {
   if (failure === null) return "mid-run:advance-failed";
   if (failure.code === -4 && failure.message.startsWith(BENCH_PSU_BACK_DRIVEN)) return `mid-run:${BENCH_PSU_BACK_DRIVEN}`;
   if (failure.code === -4 && failure.message.startsWith(PICO_CORE1_LAUNCH)) return `mid-run:${PICO_CORE1_LAUNCH}`;
+  if (failure.code === -4 && failure.message.startsWith(PICO_WATCHDOG_RESET)) return `mid-run:${PICO_WATCHDOG_RESET}`;
   const what = failure.code === -4 ? "solve-failed" : failure.code === -7 ? "livelock" : `code ${failure.code}`;
   return `mid-run:${what}:${failure.message}`;
 }
