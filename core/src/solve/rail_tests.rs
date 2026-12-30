@@ -4386,7 +4386,7 @@ fn a_clock_publishes_its_edges_as_events_and_its_slot_at_every_instant() {
     let mut e = Engine::load(&p).unwrap();
     assert_eq!((e.voltages()[1], e.digital_slots()[0]), (5.0, 1.0), "HIGH at load");
     let walked = walk_events(&mut e, 1, 0, 10.25e-3);
-    let want: Vec<(f64, f64, f64)> = (1..=20).map(|k| if k % 2 == 1 { ((k / 2) as f64 * 1e-3 + 5e-4, 0.0, 0.0) } else { ((k / 2) as f64 * 1e-3, 5.0, 1.0) }).collect();
+    let want: Vec<(f64, f64, f64)> = (1..=20).map(|k| if k % 2 == 1 { (((k / 2) as f64).mul_add(1e-3, 5e-4), 0.0, 0.0) } else { ((k / 2) as f64 * 1e-3, 5.0, 1.0) }).collect();
     assert_eq!(walked, want);
     assert_eq!(e.stat(19), 20.0, "stat 19 counts the edges");
     // The load and the node's shunt.
@@ -4408,21 +4408,23 @@ fn a_clock_publishes_its_edges_as_events_and_its_slot_at_every_instant() {
 
 #[test]
 fn a_clamped_fall_on_its_successors_instant_applies_first_and_the_clock_reads_high() {
-    // 1 kHz, duty 0.9999999999999999: the fall of cycle 18 computes to
-    // 0.019000000000000003, past the rise at 0.019, and is clamped onto it
-    // (Sources point 2). The fall keeps its place before the rise, so the
-    // instant ends HIGH; the reverse order would leave the clock LOW for a
+    // 1 kHz, duty 0.9999999999999999, delay 0.25: the fall of cycle 32
+    // computes to 0.28300000000000003, past the rise at 0.283, and is clamped
+    // onto it (Sources point 2). The fall keeps its place before the rise, so
+    // the instant ends HIGH; the reverse order would leave the clock LOW for a
     // whole period.
-    let p = program(2, vec![clock(0, 1, 0, 1000.0, 0.9999999999999999, 0), resistor(1, 1, 0, 1000.0)]);
+    let mut c = clock(0, 1, 0, 1000.0, 0.9999999999999999, 0);
+    c.params[4] = 0.25;
+    let p = program(2, vec![c, resistor(1, 1, 0, 1000.0)]);
     let mut e = Engine::load(&p).unwrap();
-    e.advance(0.0185).unwrap();
+    e.advance(0.2825).unwrap();
     let edges = e.stat(19);
     assert_eq!(e.voltages()[1], 5.0);
-    assert_eq!(e.next_event_time(), 0.019, "the clamped fall is due at the rise's instant");
-    e.advance(0.019).unwrap();
+    assert_eq!(e.next_event_time(), 0.283, "the clamped fall is due at the rise's instant");
+    e.advance(0.283).unwrap();
     assert_eq!(e.stat(19) - edges, 2.0, "the fall and the rise, at one instant");
     assert_eq!((e.voltages()[1], e.digital_slots()[0]), (5.0, 1.0), "HIGH after the instant");
-    e.advance(0.0195).unwrap();
+    e.advance(0.2835).unwrap();
     assert_eq!(e.voltages()[1], 5.0);
 }
 
