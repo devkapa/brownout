@@ -4733,12 +4733,24 @@ impl PartitionedSolver {
         if self.wave.sources[w].sine && now >= self.wave.sources[w].watch_until {
             self.schedule_sine_watches(w, now);
         }
+        let drivers = Rc::clone(&self.driver_snapshot);
+        // A chip the ramp powers up or down starts or stops driving here with
+        // no driver committed: each partition it drives catches up to here as
+        // the chip stood, as to an edge, and re-solves from here.
+        let turned = self.partitions_ramp_power_turns(now);
+        if !turned.is_empty() {
+            let on_cc = self.stepped.catch_up_on_cc_rail(&turned, now, &drivers, &self.live_params, &self.voltages);
+            self.on_error(on_cc)?;
+            let result = self.stepped.catch_up(&turned, now, &drivers, &self.live_params, &self.voltages);
+            self.on_error(result)?;
+            let held = self.take_stepped_holds();
+            self.on_error(held)?;
+        }
         self.refresh_ramps(now);
         for k in self.wave_entries[w].clone() {
             let node = self.wave.resolved[k as usize].child_node;
             readers.extend(self.node_ic_readers[node].iter().map(|&d| DeviceId(d)));
         }
-        let drivers = Rc::clone(&self.driver_snapshot);
         self.static_solver.set_inputs_bounded(false);
         let result = self.static_solver.resolve_dirty_into(&[], now, &drivers, &mut readers);
         self.on_error(result)?;
@@ -4746,7 +4758,29 @@ impl PartitionedSolver {
         self.on_error(held)?;
         let published = self.finish_publish(now);
         self.on_error(published)?;
-        Ok((Vec::new(), readers))
+        Ok((turned.into_iter().map(|p| PartitionId(p as u32)).collect(), readers))
+    }
+
+    /// The stepped partitions driven by a chip whose supply a running ramp
+    /// takes across an edge of its power window between the published
+    /// instant and `now`.
+    fn partitions_ramp_power_turns(&self, now: f64) -> Vec<usize> {
+        let mut turned = Vec::new();
+        for (_, ic) in &self.ics {
+            let supply = [ic.vcc.node, ic.gnd.node];
+            if !supply.iter().any(|&n| self.wave.ramping[n]) {
+                continue;
+            }
+            let was = supply.map(|n| self.voltages[n]);
+            let is = supply.map(|n| self.wave.value(n, now, &self.voltages).unwrap_or(self.voltages[n]));
+            if digital::power::powered(ic, was[0], was[1]) != digital::power::powered(ic, is[0], is[1]) {
+                let parts = ic.logic.iter().filter_map(|pin| self.local_index[pin.node]).map(|(p, _)| p);
+                turned.extend(parts.filter(|&p| self.partition_kinds[p] == PartitionKind::Stepped));
+            }
+        }
+        turned.sort_unstable();
+        turned.dedup();
+        turned
     }
 
     /// Every waveform source's digital slot (Readouts: never `NaN`).

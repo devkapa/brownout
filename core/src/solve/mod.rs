@@ -5286,7 +5286,8 @@ impl PartitionedSolver {
         // the 555 would read the pin short of the reference the search has
         // seen it pass, and not again until the next step's end.
         let swept = on_pin.is_some_and(|p| self.stepped.is_control_signal(p));
-        let margin = if on_pin.is_some_and(|p| self.stepped.reads_rail(p)) { SWEPT_RAIL_MARGIN_V } else { 0.0 };
+        // A pin 1 that is no source's node moves by as much when OUT switches.
+        let margin = if on_pin.is_some_and(|p| self.stepped.reads_rail(p)) || (ic.sense.is_none() && self.local_index[ic.gnd.node].is_some()) { SWEPT_RAIL_MARGIN_V } else { 0.0 };
         let make = |held: bool| -> ThresholdFn {
             let ic = ic.clone();
             if swept {

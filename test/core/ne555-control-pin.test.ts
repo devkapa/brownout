@@ -467,6 +467,62 @@ describe("NE555 CTL against a signal", () => {
   });
 });
 
+describe("NE555 CTL with pin 1 off ground", () => {
+  const supplied = (supply: Supply): Component => part("v", supply, ["pos", "neg"], supply === "bench_psu" ? { voltage: 5, iLimit: 1 } : { voltage: 5 });
+  const wave = (id: string, waveform: string, frequency: number, offset: number, amplitude: number) => part(id, "signal_gen", ["pos", "neg"], { waveform, frequency, offset, amplitude, phaseDeg: 0, rSource: 0 });
+
+  it.each(["voltage_source", "bench_psu"] as Supply[])("an astable whose pin 1 takes its supply under the chip's minimum and back runs on from there, on a %s", (supply) => {
+    // CTL held at 3 V. Pin 1's crest (1.1 V at 5.15 ms) leaves the chip 3.9 V, under the 4.05 V it works from, for 1.1 ms.
+    const c: SimCircuit = {
+      components: [supplied(supply), part("t", "ne555", P8), wave("g1", "triangle", 97, 0.4, 0.7), part("dc", "voltage_source", ["pos", "neg"], { voltage: 3 }), R("ra", 3000), R("rb", 10_000), C("ct", 30e-9)],
+      wires: [w("t", "8", "v", "pos"), w("t", "4", "v", "pos"), w("g1", "neg", "v", "neg"), w("g1", "pos", "t", "1"), w("dc", "neg", "v", "neg"), w("dc", "pos", "t", "5"),
+        w("ra", "a", "v", "pos"), w("ra", "b", "t", "7"), w("rb", "a", "t", "7"), w("rb", "b", "t", "6"), w("t", "2", "t", "6"), w("ct", "a", "t", "6"), w("ct", "b", "v", "neg")],
+    };
+    const T = 0.01;
+    const back = (1 / 97) * (0.5 + 0.15 / 2.8);
+    const [one, ...others] = [T, T / 10, T / 1000].map((frame) => run(c, T, { frame }));
+    // Output low when power went, it is low when power is back, and CT falls from near VCC to half of CTL first.
+    expect(one!.falls.some((t) => Math.abs(t - back) < 1e-8)).toBe(true);
+    const set = one!.rises.find((t) => t > back)!;
+    const v1 = (t: number) => 0.4 + 0.7 * (3 - 4 * 97 * t);
+    const until = run(c, back - 1e-9).e;
+    let vc = volts(until, "t", "6");
+    const dt = (set - back) / 20_000;
+    for (let k = 0; k < 20_000; k++) {
+      const vd = (5 / 3000 + vc / 10_000 + v1(back + (k + 0.5) * dt) / DIS) / (1 / 3000 + 1 / 10_000 + 1 / DIS);
+      vc += (dt * (vd - vc)) / (10_000 * 30e-9);
+    }
+    expect(Math.abs(vc - (3 + v1(set)) / 2), "CT at the set, against half of CTL").toBeLessThan(2e-3);
+    for (const other of others) {
+      expect(other.falls).toHaveLength(one!.falls.length);
+      expect(other.rises).toHaveLength(one!.rises.length);
+      other.rises.forEach((t, i) => expect(Math.abs(t - one!.rises[i]!)).toBeLessThan(1e-6));
+    }
+  });
+
+  it.each(["voltage_source", "bench_psu"] as Supply[])("a few ohms under pin 1 move the thresholds of a swept CTL by the chip's own current through them, on a %s", (supply) => {
+    const board = (ohms: number): SimCircuit => ({
+      components: [supplied(supply), part("t", "ne555", P8), wave("g1", "sine", 97, 0.1, 0.4), wave("gc", "sine", 311, 3, 0.8), part("d2", "voltage_source", ["pos", "neg"], { voltage: 1.55 }), part("d6", "voltage_source", ["pos", "neg"], { voltage: 3.05 }), R("r1", ohms)],
+      wires: [w("t", "8", "v", "pos"), w("t", "4", "v", "pos"), w("g1", "neg", "v", "neg"), w("g1", "pos", "r1", "a"), w("r1", "b", "t", "1"), w("gc", "neg", "v", "neg"), w("gc", "pos", "t", "5"),
+        w("d2", "neg", "v", "neg"), w("d2", "pos", "t", "2"), w("d6", "neg", "v", "neg"), w("d6", "pos", "t", "6")],
+    });
+    const T = 0.03;
+    const sine = (offset: number, amplitude: number, f: number, t: number) => offset + amplitude * Math.sin(2 * Math.PI * f * t);
+    for (const ohms of [0.05, 0.5, 2, 10]) {
+      const { e, rises, falls } = run(board(ohms), T, { frame: T / 600 });
+      expect(e.lastAdvanceFailure, `${ohms} ohm`).toBeFalsy();
+      expect(rises, `${ohms} ohm`).toHaveLength(9);
+      expect(falls, `${ohms} ohm`).toHaveLength(9);
+      // TRIG stands at (CTL + pin 1) / 2 there, which gives pin 1; its height over the generator is the chip's 5.1 to 5.3 mA.
+      for (const t of rises) {
+        const drop = 2 * 1.55 - sine(3, 0.8, 311, t) - sine(0.1, 0.4, 97, t);
+        expect(drop / ohms).toBeGreaterThan(5.0e-3);
+        expect(drop / ohms).toBeLessThan(5.35e-3);
+      }
+    }
+  });
+});
+
 describe("NE555 CTL tied to ground", () => {
   it("holds the output low: 0 V is the upper threshold, and nothing is below half of it", () => {
     const c = astable({ wires: [w("t", "5", "t", "1")] });

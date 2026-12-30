@@ -4598,7 +4598,16 @@ test/core/sine-read-by-chips.test.ts holds the core to the table.
       waveform source is tapped, joined or sampled, and on one that has a
       source, a tap no signal reaches is one more static node. A generator with neither pin tied to the
       datum (riding on a divider) is a branch of its partition instead, which
-      the ordinary stepper takes in small steps.
+      the ordinary stepper takes with no such search: in long frames an edge
+      there can come late or be missed.
+    - **Pin 1 off ground.** A pin 1 behind a resistor moves by up to a
+      microvolt or so when OUT switches, so a swept comparator lands 1 uV past
+      there too. A load OUT sinks through that resistor moves it by
+      millivolts, enough to undo the comparison that switched OUT: such a
+      board has no consistent state and stops with -7, as with CTL open. A
+      ramp that takes the supply out of the chip's window and back turns the
+      drive off and on with no driver committed, so `ramp_crossing_at` brings
+      the partitions it drives up to that instant and solves them again.
     - **Power-on.** CTL's capacitor holds it at 0 V, where a timing capacitor
       also stands: neither is ahead. A comparator is not asked to decide on
       less than `CTL_RESOLUTION_V` (1 mV) while CTL is that near pin 1, at

@@ -127,6 +127,10 @@ Included:
   the size of the frames. The classic engine does not model the pin: it reads 0 V or whatever
   is wired to it, and the thresholds stay at a third and two thirds of the
   supply.
+  A signal generator with neither pin on the supply (riding on a divider) is
+  the exception: in long frames its edges can come late or be missed. A 555
+  whose OUT sinks a load through a resistor in its own ground pin can stop the
+  simulation, since switching moves the ground enough to undo the switch.
 - Loops of plain gates (`74ls00`, `74hc14` and the other combinational parts).
   A latch of like gates powers up on one fixed side, not a random one: the
   loop's gate outputs start low and move one at a time, a gate just upset by
