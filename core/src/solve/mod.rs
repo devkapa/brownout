@@ -3791,6 +3791,10 @@ fn build_watch_dependents(ics: &[(usize, digital::IcRecord)], local_index: &[Opt
     out
 }
 
+/// See `PartitionedSolver::register_control_watch`: a thousandth of a real
+/// comparator's offset.
+const SWEPT_RAIL_MARGIN_V: f64 = 1e-6;
+
 /// Which partition's re-solve moves the reference another partition's 555 watch
 /// stands against, for every wired CTL ([`partition::control_pairs`]): the
 /// comparator's other pin and pin 1, `(moves, re-aim)`. Two closed forms are
@@ -4417,6 +4421,9 @@ impl PartitionedSolver {
         // inside their windows.
         for (p, nodes) in pb.ramp_windowed.iter().enumerate().filter(|(_, n)| !n.is_empty()) {
             stepped.set_ramp_window(p, nodes.clone());
+        }
+        for p in (0..pb.kinds.len()).filter(|&p| pb.control_signal[p]) {
+            stepped.set_control_signal(p);
         }
         // W4AVR-43: a node whose value moves only at an event that re-solves
         // its readers (`board_event_node`).
@@ -5259,7 +5266,7 @@ impl PartitionedSolver {
     /// partition is watched against the other; with both closed forms, their
     /// difference is (`ClosedFormSolver::watch_control`), and with both
     /// stepped the pin is, against CTL's trial (`partition::build` leaves no
-    /// other mix).
+    /// other mix, and no such pin on a waveform source's own node).
     fn register_control_watch(&mut self, device_index: usize, ic: &digital::IcRecord, against: usize) {
         let reader = DeviceId(device_index as u32);
         let (pin, control, gnd) = (ic.logic[against].node, ic.logic[digital::NE555_CV].node, ic.gnd.node);
@@ -5270,9 +5277,25 @@ impl PartitionedSolver {
             (None, Some(_)) => (control, pin),
             (None, None) => return,
         };
+        // Beside a signal every step is searched for the two meeting, so only
+        // the direction the latch acts on is asked: THR rising past its
+        // reference, TRIG falling below its own. On a supply rail the step's
+        // end is solved again with the rail after it lands, which moves both
+        // inputs by some nanovolts: it lands `SWEPT_RAIL_MARGIN_V` past, or
+        // the 555 would read the pin short of the reference the search has
+        // seen it pass, and not again until the next step's end.
+        let swept = on_pin.is_some_and(|p| self.stepped.is_control_signal(p));
+        let margin = if on_pin.is_some_and(|p| self.stepped.reads_rail(p)) { SWEPT_RAIL_MARGIN_V } else { 0.0 };
         let make = |held: bool| -> ThresholdFn {
             let ic = ic.clone();
-            if watched == pin {
+            if swept {
+                Box::new(move |voltages: &[f64]| {
+                    let mut at = digital::ne555::pin_thresholds(&ic, against, voltages, true);
+                    at.retain(|t| t.rising == (against == digital::NE555_THR));
+                    at.iter_mut().for_each(|t| t.value += if t.rising { margin } else { -margin });
+                    at
+                })
+            } else if watched == pin {
                 Box::new(move |voltages: &[f64]| digital::ne555::pin_thresholds(&ic, against, voltages, held))
             } else {
                 Box::new(move |voltages: &[f64]| digital::ne555::control_thresholds(&ic, against, voltages))
@@ -5292,7 +5315,6 @@ impl PartitionedSolver {
         if switch || self.partition_kinds[p] == PartitionKind::Stepped {
             self.stepped.add_supply_dependency(watched, other);
             self.stepped.add_supply_dependency(watched, gnd);
-            self.stepped.add_ramped_reference(watched, other);
         }
     }
 

@@ -1414,6 +1414,11 @@ impl Engine {
         crate::carry::validate(&program.devices, &program.carry).map_err(BoError::malformed)?;
         let with_soc = crate::carry::with_carried_soc(program);
         let program = with_soc.as_ref().unwrap_or(program);
+        // The nodes and devices the caller knows: `voltages` and `currents`
+        // stop there.
+        let (node_count, device_count) = (program.node_count, program.devices.len());
+        let tapped = crate::partition::expand_control_taps(program)?;
+        let program = tapped.as_ref().unwrap_or(program);
         // W3-H H1: hub rails in separate components run one one-hub solver
         // per section; a program with at most one hub never builds one.
         let (solver, partition_count, static_solve_count, largest_partition, fixed_count, multi_capacitor_linear_partitions): (Box<dyn PartitionSolver>, _, _, _, _, _) = match crate::partition::hub_sections(program)? {
@@ -1495,8 +1500,8 @@ impl Engine {
         stats[STAT_MULTI_CAPACITOR_LINEAR_PARTITIONS as usize] = multi_capacitor_linear_partitions;
 
         let mut engine = Engine {
-            node_count: program.node_count,
-            device_count: program.devices.len(),
+            node_count,
+            device_count,
             kernel,
             stats,
             options: program.options,

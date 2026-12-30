@@ -121,7 +121,10 @@ Included:
   supply. Comparator offsets, input bias currents and delays are not modelled,
   and the divider's resistors are the nominal 5 kohm (real ones differ from
   chip to chip together, which moves CTL's source resistance but not its two
-  thirds). The classic engine does not model the pin: it reads 0 V or whatever
+  thirds). With a signal generator on CTL, TRIG or THR the edges are within
+  0.1 us of the waveforms' own crossings on an ideal supply; on a `bench_psu`
+  or battery, whose rail is solved too, they can move by up to about 10 us with
+  the size of the frames. The classic engine does not model the pin: it reads 0 V or whatever
   is wired to it, and the thresholds stay at a third and two thirds of the
   supply.
 - Loops of plain gates (`74ls00`, `74hc14` and the other combinational parts).

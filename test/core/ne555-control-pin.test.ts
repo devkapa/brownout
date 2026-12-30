@@ -181,6 +181,15 @@ describe("NE555 CTL: a capacitor that moves the threshold while the timing capac
     const { e, rises, falls } = run(c, 1e-3);
     expect([rises, falls, e.digitalState.t]).toEqual([[], [], 1]);
   });
+  it.each(["3", "4"])("a gate switching pin %s while CTL has yet to leave ground does not reset it", (pin) => {
+    // The timing capacitor's ESR stands 0.45 mV over ground from the first instant, CTL's capacitor under that until
+    // 45 ns. The gate's edge at some tens of nanoseconds reads the 555 again in between.
+    const c = astable({ ct: 1e-6, extra: [C("cc", 100e-9), part("inv", "74hc14", ["1a", "1y", "2a", "2y", "3a", "3y", "gnd", "4y", "4a", "5y", "5a", "6y", "6a", "vcc"]), R("rg", 10_000)],
+      wires: [w("cc", "a", "t", "5"), w("cc", "b", "v", "neg"), w("inv", "vcc", "v", "pos"), w("inv", "gnd", "v", "neg"), w("inv", "1a", "v", "neg"), w("inv", "1y", "rg", "a"), w("rg", "b", "t", pin)] });
+    c.components.find((x) => x.id === "ct")!.params.esr = 1;
+    const { falls } = run(c, 1e-3);
+    expect(falls).toEqual([]);
+  });
   it("is the same whatever frames it is read in", () => {
     const c = astable({ extra: [C("cc", 1e-6)], wires: [w("cc", "a", "t", "5"), w("cc", "b", "v", "neg")] });
     const one = run(c, 0.012), many = run(c, 0.012, { frame: 1e-4 });
@@ -202,54 +211,165 @@ describe("NE555 CTL: a threshold that moves past a still input", () => {
   });
 });
 
-describe("NE555 CTL driven by a signal", () => {
-  /** Every OUT edge to `T` with CTL at `ctl(t)`: exact exponentials between edges, the crossing bisected. */
-  function edges(ctl: (t: number) => number, ct: number, T: number): number[] {
+describe("NE555 CTL against a signal", () => {
+  type Wave = (t: number, high: boolean) => number;
+  /** Every OUT edge to `T` with CTL at `ctl(t)` and TRIG and THR together on `pin`, or on the astable's capacitor `ct`: the drawn waveforms scanned every `h` and each crossing bisected. */
+  function edges(ctl: Wave, on: { ct: number } | { pin: Wave }, T: number, h: number): number[] {
     const out: number[] = [];
     let t0 = 0, v0 = 0, high = true;
-    while (true) {
-      const [to, tau] = high ? [5, (RA + RB) * ct] : [K * 5, R_LOW * ct];
-      const past = (t: number) => {
-        const v = to + (v0 - to) * Math.exp(-(t - t0) / tau);
-        return high ? v - ctl(t) : ctl(t) / 2 - v;
-      };
-      let a = t0;
-      const h = tau / 2000;
-      while (past(a + h) <= 0 && a < T) a += h;
-      if (a >= T) return out;
+    const pinAt = (t: number): number => {
+      if ("pin" in on) return on.pin(t, high);
+      const [to, tau] = high ? [5, (RA + RB) * on.ct] : [K * 5, R_LOW * on.ct];
+      return to + (v0 - to) * Math.exp(-(t - t0) / tau);
+    };
+    const past = (t: number) => (high ? pinAt(t) > ctl(t, high) : pinAt(t) < ctl(t, high) / 2);
+    for (let a = 0; ;) {
+      while (!past(a + h) && a < T) a += h;
+      if (a >= T) return out.filter((t) => t <= T);
       let b = a + h;
-      for (let i = 0; i < 60; i++) {
+      for (let i = 0; i < 50; i++) {
         const m = (a + b) / 2;
-        if (past(m) > 0) b = m;
+        if (past(m)) b = m;
         else a = m;
       }
-      v0 = to + (v0 - to) * Math.exp(-(b - t0) / tau);
-      t0 = b;
+      v0 = pinAt(b);
+      a = t0 = b;
       high = !high;
       out.push(b);
     }
   }
+  const sine = (offset: number, amplitude: number, f: number): Wave => (t) => offset + amplitude * Math.sin(2 * Math.PI * f * t);
+  const gen = (id: string, f: number, offset: number, amplitude: number, rSource = 0, waveform = "sine") =>
+    part(id, "signal_gen", ["pos", "neg"], { waveform, amplitude, offset, frequency: f, phaseDeg: 0, rSource });
+  /** CTL with a source `v` behind `r` on it, beside the chip's own 3.33 V behind 3.33 kohm. */
+  const behind = (r: number, v: Wave): Wave => (t, high) => (v(t, high) * R_CTL + (10 / 3) * r) / (R_CTL + r);
 
-  it.each([["slower than the timer", 100], ["as fast as the timer", 700], ["faster than it", 5000]])("a sine %s moves both thresholds", (_, f) => {
-    const [offset, amplitude, T] = [3.2, 0.7, 0.02];
-    const { e, falls, rises } = run(astable({
-      extra: [part("g", "signal_gen", ["pos", "neg"], { waveform: "sine", amplitude, offset, frequency: f, phaseDeg: 0, rSource: 0 })],
-      wires: [w("g", "pos", "t", "5"), w("g", "neg", "v", "neg")],
-    }), T);
-    const want = edges((t) => offset + amplitude * Math.sin(2 * Math.PI * f * t), 100e-9, T);
-    const got = [...falls, ...rises].sort((x, y) => x - y);
-    expect(got).toHaveLength(want.length);
-    const worst = Math.max(...got.map((t, i) => Math.abs(t - want[i]!)));
-    expect(worst, `worst edge ${worst} s`).toBeLessThan(1e-9);
-    expect(volts(e, "t", "5")).toBeCloseTo(offset + amplitude * Math.sin(2 * Math.PI * f * T), 9);
+  function check(c: SimCircuit, want: number[], T: number, tol: number, frames = [T, T / 20, T / 200]) {
+    for (const frame of frames) {
+      const { falls, rises } = run(c, T, { frame });
+      const got = [...falls, ...rises].sort((x, y) => x - y);
+      expect(got.length, `edges in ${frame} s frames`).toBe(want.length);
+      const worst = Math.max(...got.map((t, i) => Math.abs(t - want[i]!)));
+      expect(worst, `worst edge, ${frame} s frames`).toBeLessThan(tol);
+    }
+  }
+
+  it.each([
+    // f, offset, amplitude, rSource, CT
+    [100, 3.2, 0.7, 0, 100e-9],
+    [700, 3.2, 0.7, 0, 100e-9],
+    [5000, 3.2, 0.7, 0, 100e-9],
+    [10_000, 2.8, 0.5, 0, 1e-6],
+    [6968, 2.8, 1.16, 50, 0.77e-6],
+    [1000, 2.8, 0.7, 600, 1e-6],
+    [1000, 2.8, 0.7, 0, 1e-6],
+  ])("an astable with a %d Hz sine on CTL (offset %d, amplitude %d, %d ohm, CT %d)", (f, offset, amplitude, r, ct) => {
+    const T = 0.04;
+    const c = astable({ ct, extra: [gen("g", f, offset, amplitude, r)], wires: [w("g", "pos", "t", "5"), w("g", "neg", "v", "neg")] });
+    check(c, edges(behind(r, sine(offset, amplitude, f)), { ct }, T, Math.min(1 / f, ct * RB) / 1000), T, 1e-7);
+  });
+
+  /** The engine's triangle and its rising sawtooth, both from the bottom at t = 0. */
+  const triangle = (offset: number, amplitude: number, f: number): Wave => (t) => { const x = (f * t) % 1; return offset + amplitude * (x < 0.5 ? 4 * x - 1 : 3 - 4 * x); };
+
+  it.each([
+    // f, rSource, supply: each edge is where the capacitor's exponential meets CTL's straight line.
+    [30, 0, "voltage_source"],
+    [30, 50, "voltage_source"],
+    [2000, 0, "voltage_source"],
+    [2000, 600, "voltage_source"],
+    [2000, 0, "bench_psu"],
+    [2000, 600, "bench_psu"],
+  ] as [number, number, Supply][])("an astable with a %d Hz triangle on CTL (%d ohm) on a %s", (f, r, supply) => {
+    const T = 0.04;
+    const c = astable({ supply, ct: 470e-9, extra: [gen("g", f, 2.8, 0.9, r, "triangle")], wires: [w("g", "pos", "t", "5"), w("g", "neg", "v", "neg")] });
+    check(c, edges(behind(r, triangle(2.8, 0.9, f)), { ct: 470e-9 }, T, 1e-6), T, 1e-7);
+  });
+
+  it("a sine on CTL on a battery is the same in every frame", () => {
+    const c = astable({ supply: "battery_pack", ct: 470e-9, extra: [gen("g", 2000, 2.8, 0.9, 50)], wires: [w("g", "pos", "t", "5"), w("g", "neg", "v", "neg")] });
+    const all = [0.04, 0.002, 0.0002].map((frame) => { const { falls, rises } = run(c, 0.04, { frame }); return [...falls, ...rises].sort((x, y) => x - y); });
+    expect(all[0]!.length).toBeGreaterThan(8);
+    for (const other of all.slice(1)) {
+      expect(other).toHaveLength(all[0]!.length);
+      other.forEach((t, i) => expect(Math.abs(t - all[0]![i]!)).toBeLessThan(1e-6));
+    }
+  });
+
+  it("a sine whose crest only just reaches the pin's threshold sets the output there, and one that just fails to does not", () => {
+    const T = 0.02, f = 3283, ct = 850e-9, h = 1e-7;
+    const want = (amplitude: number) => edges(sine(2.5, amplitude, f), { ct }, T, h);
+    // The first rise jumps by most of a period where one more crest reaches the threshold: bisect the amplitude to it.
+    let [short, enough] = [0.75, 0.75];
+    const start = want(short)[1]!;
+    while (start - want(enough)[1]! < 0.5 / f) enough += 0.002;
+    short = enough - 0.002;
+    while (enough - short > 1e-6) {
+      const m = (short + enough) / 2;
+      if (want(short)[1]! - want(m)[1]! > 0.5 / f) enough = m;
+      else short = m;
+    }
+    for (const amplitude of [short - 5e-6, enough + 5e-6]) {
+      const c = astable({ ct, extra: [gen("g", f, 2.5, amplitude)], wires: [w("g", "pos", "t", "5"), w("g", "neg", "v", "neg")] });
+      check(c, want(amplitude).slice(0, 2), want(amplitude)[1]! + 1e-5, 1e-6);
+    }
+  });
+
+  /** TRIG and THR together on generator `g`; `extra` on CTL. */
+  const driven = (g: Component, extra: Component[], wires: SimCircuit["wires"]): SimCircuit => ({
+    components: [part("v", "voltage_source", ["pos", "neg"], { voltage: 5 }), part("t", "ne555", P8), g, ...extra],
+    wires: [w("t", "8", "v", "pos"), w("t", "1", "v", "neg"), w("t", "4", "v", "pos"), w("t", "2", "t", "6"), w("g", "pos", "t", "6"), w("g", "neg", "v", "neg"), ...wires],
+  });
+
+  it.each([[60, 0.05], [1730, 0.02]])("a %d Hz sine on TRIG and THR against a CTL with 1 Mohm on it", (f, T) => {
+    const c = driven(gen("g", f, 2.5, 2.4), [R("rl", 1e6)], [w("rl", "a", "t", "5"), w("rl", "b", "v", "neg")]);
+    check(c, edges(behind(1e6, () => 0), { pin: sine(2.5, 2.4, f) }, T, 1 / f / 1000), T, 1e-7);
+  });
+
+  it("a 2 Hz triangle on TRIG and THR against a CTL that OUT moves through 22 kohm", () => {
+    const c = driven(gen("g", 2, 2.5, 2.4, 0, "triangle"), [R("rh", 22_000)], [w("rh", "a", "t", "3"), w("rh", "b", "t", "5")]);
+    const tri = triangle(2.5, 2.4, 2);
+    const probe = run(c, 0.1, { frame: 0.1 }).e;
+    expect(volts(probe, "t", "6"), "the triangle this test draws is the generator's").toBeCloseTo(tri(0.1, true), 6);
+    check(c, edges(behind(22_020, (_t, high) => (high ? 4.9 : 0.1)), { pin: tri }, 1, 1e-4), 1, 1e-6);
+  });
+
+  it("on a battery the output flips where the pins meet, not at the end of the step after", () => {
+    // The battery's rail is solved again once the step has landed, which moves both pins by nanovolts.
+    const c = driven({ ...gen("g", 22.85, 1.91, 1.618, 50) }, [gen("gc", 24.04, 3.4, 0.225, 600), C("cx", 25.5e-9)],
+      [w("gc", "pos", "cx", "a"), w("cx", "b", "t", "5"), w("gc", "neg", "v", "neg")]);
+    c.components[0] = part("v", "battery_pack", ["pos", "neg"], { voltage: 5 });
+    for (const [id, deg] of [["g", 59], ["gc", 99]] as const) c.components.find((x) => x.id === id)!.params!.phaseDeg = deg;
+    const T = 0.06;
+    const rises = [T, T / 60, T / 2000].map((frame) => run(c, T, { frame }).rises.filter((t) => t > 0));
+    expect(rises[0]!.length).toBeGreaterThan(0);
+    for (const other of rises) {
+      expect(other).toHaveLength(rises[0]!.length);
+      other.forEach((t, i) => expect(Math.abs(t - rises[2]![i]!)).toBeLessThan(1e-6));
+    }
+  });
+
+  it.each([
+    // CTL's sine: f, offset, amplitude, rSource; the pin's f
+    [500, 3.2, 0.7, 0, 1730],
+    [500, 3.2, 0.7, 50, 1730],
+    [1000, 3.2, 0.7, 50, 100],
+    [200, 3.2, 0.7, 50, 5000],
+  ])("a %d Hz sine on CTL (offset %d, amplitude %d, %d ohm) against a %d Hz one on TRIG and THR", (f, offset, amplitude, r, fp) => {
+    const T = 0.04;
+    const c = driven(gen("g", fp, 2.5, 2.4), [gen("gc", f, offset, amplitude, r)], [w("gc", "pos", "t", "5"), w("gc", "neg", "v", "neg")]);
+    check(c, edges(behind(r, sine(offset, amplitude, f)), { pin: sine(2.5, 2.4, fp) }, T, 1 / Math.max(f, fp) / 1000), T, 1e-7);
   });
 });
 
 describe("NE555 CTL tied to ground", () => {
   it("holds the output low: 0 V is the upper threshold, and nothing is below half of it", () => {
     const c = astable({ wires: [w("t", "5", "t", "1")] });
-    const { e, rises } = run(c, 0.02);
+    const { e, rises, falls } = run(c, 0.02);
     expect(rises).toEqual([]);
+    // Set at power-on, it resets once THR stands the comparator's 1 mV over ground (README point 14).
+    expect(falls).toHaveLength(1);
+    expect(rel(falls[0]!, -(RA + RB) * 100e-9 * Math.log(1 - 1e-3 / 5))).toBeLessThan(1e-3);
     expect(e.digitalState.t).toBe(0);
     expect(volts(e, "t", "3")).toBeLessThan(0.11);
   });

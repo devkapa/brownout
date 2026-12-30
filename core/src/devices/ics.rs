@@ -671,8 +671,8 @@ impl IcEvaluator {
             if let (true, Some(drive)) = (ic.ctl, &mut result) {
                 let last = self.ctl_drives.iter_mut().find(|d| d.0 == at as u32);
                 let hold = match &last {
-                    // The load, before CTL's capacitor has any charge.
-                    _ if !self.journaling => (*drive != stored && digital::ne555::unreferenced(ic, voltages)).then_some(stored),
+                    // Power-on, before CTL's capacitor has any charge.
+                    _ if *drive != stored && digital::ne555::unreferenced(ic, voltages) => Some(stored),
                     // One change of mind per instant on so little.
                     Some(last) => (*drive != last.1).then_some(last.1),
                     None => None,

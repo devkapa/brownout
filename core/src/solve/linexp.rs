@@ -430,7 +430,7 @@ impl ExactSys {
 }
 
 /// Every boundary node a stamp of the partition reads.
-fn boundary_nodes(shape: &DynShape, bnd: &Bnd) -> Vec<usize> {
+pub(super) fn boundary_nodes(shape: &DynShape, bnd: &Bnd) -> Vec<usize> {
     let mut out: Vec<usize> = Vec::new();
     let mut add = |p: &DynPin| {
         if bnd.local(p).is_none() && !out.contains(&p.node) {

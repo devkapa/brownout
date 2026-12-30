@@ -4564,19 +4564,43 @@ test/core/sine-read-by-chips.test.ts holds the core to the table.
       instant and published together (`add_control_peers`): a comparator
       never reads one side from before an event and the other from after it.
       Exact only where both follow the same known rail or none, pin 1 stands
-      still and neither reads a ramp; otherwise `partition::build` steps both.
+      still and no signal moves either; otherwise `partition::build` steps
+      both.
     - **Stepped.** The pin is watched against CTL's trial at the trial's own
       instant, as against a moving supply.
+    - **A signal.** Where a generator's ramp or sine moves CTL, TRIG or THR of
+      a 555 whose CTL is wired, all three are unknowns of one Stepped
+      partition (`PartitionBuild::control_signal`), so that one solution holds
+      both sides of each comparison at every instant. An input whose net the
+      generator fixes outright has no unknown to give: `Engine::load` puts it
+      behind a 1 ohm tap of its own (`expand_control_taps`; the pin draws
+      nothing, so the tap drops nothing, and the caller's nodes and devices
+      keep their numbers). On an ideal supply the partition takes the exact
+      step (`linexp`) and samples it: the crossing is looked for on the exact
+      solution, the step halved until its quarter points agree with a parabola
+      through its ends and middle (`follows`), and a crest that passes the
+      threshold and comes back within the step is found at its turning point
+      (`interior_crossing`). A sine is sampled at least 8 times a period. On a
+      `bench_psu` or battery the ordinary stepper does it, at least 16 steps a
+      period, landing 1 uV past the threshold (`SWEPT_RAIL_MARGIN_V`) because
+      the rail is solved again after the step. Edges agree with the drawn
+      waveforms' own crossings to 0.1 us in the tests of
+      `ne555-control-pin.test.ts`, whatever the frames, and between frame
+      sizes to about 10 us at worst on a supply that is itself solved. Such a
+      555 costs tens of times what a free-running one does; no other board is
+      tapped, joined or sampled.
     - **Power-on.** CTL's capacitor holds it at 0 V, where a timing capacitor
       also stands: neither is ahead. A comparator is not asked to decide on
       less than `CTL_RESOLUTION_V` (1 mV) while CTL is that near pin 1, at
-      load, nor twice in one instant; the flip-flop keeps the state it has
+      load or later, nor twice in one instant; the flip-flop keeps the state it has
       and the crossing is looked for at the resolution. Without it a
       millivolt of timing-capacitor ESR reset the chip for some nanoseconds
       at every power-on, a pulse a counter behind it counted, and a stepped
       partition's seed set and reset it for ever.
     - **CTL on ground.** The upper reference is 0 V and nothing is below half
-      of it, so OUT stays LOW. Before this point such a board oscillated.
+      of it, so OUT stays LOW. It powers up set like any other, and resets once
+      THR stands the resolution's 1 mV above ground (0.22 us with 11 kohm and
+      100 nF). Before this point such a board oscillated.
 
 
 ## Kernel semantics: rails and sources (W1f)

@@ -8,6 +8,7 @@ import { CoreEngine } from "../../../src/core/engine.js";
 import { initCore } from "../../../src/core/wasm.js";
 import type { SimCircuit } from "../../../src/sim/engine/sim-engine.js";
 import { SimEngine } from "../../../src/sim/engine/sim-engine.js";
+import { buildNets } from "../../../src/sim/engine/graph.js";
 import { withNe555Ladder } from "./ne555-ladder.js";
 
 const FIXTURES = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../fixtures");
@@ -46,7 +47,9 @@ describe("classic beside the 555's divider", () => {
   });
   it.each(boards)("%s: no 555 switches before its bypass capacitor has charged", (_, circuit) => {
     withNe555Ladder(circuit);
-    const cap = Math.max(0, ...circuit.components.filter((x) => x.kind === "capacitor" && x.params.capacitance === 1e-8).map(() => 1e-8));
+    // The capacitors on the 555s' own CTL nets, whatever their value.
+    const onCtl = new Set(buildNets(circuit).filter((net) => net.pins.some(([id, pin]) => pin === "5" && circuit.components.some((x) => x.id === id && x.kind === "ne555"))).flatMap((net) => net.pins.map(([id]) => id)));
+    const cap = Math.max(0, ...circuit.components.filter((x) => x.kind === "capacitor" && onCtl.has(x.id)).map((x) => Number(x.params.capacitance)));
     const engine = new CoreEngine();
     try {
       engine.load(circuit);

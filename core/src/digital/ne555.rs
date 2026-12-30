@@ -110,7 +110,8 @@ pub fn undecided(ic: &IcRecord, out_high: bool, voltages: &[f64]) -> bool {
     }
     let (v_lower, v_upper) = references(ic, voltages, 0.0);
     let over = if out_high { v_lower - at(TRIG) } else { at(THR) - v_upper };
-    over < CTL_RESOLUTION_V
+    // A search that lands on the resolution ([`overdrive_reach`]) is decided.
+    over < CTL_RESOLUTION_V - CROSS_NUDGE_V
 }
 
 /// NE555 point 3: the comparators over inputs already relative to pin 1, all
@@ -267,9 +268,10 @@ pub fn watch_thresholds(logic_index: usize, v_vcc: f64, v_gnd: f64) -> Vec<Thres
 
 /// [`watch_thresholds`] of `ic` at `voltages`, for a read pin of a 555 whose
 /// CTL is wired as well as bare: TRIG and THR then stand against the pin
-/// itself. A bare 555's are the supply's, bit for bit. `held` for a closed
-/// form, which has to meet a power-on's held pin ([`CTL_RESOLUTION_V`]); a
-/// stepped partition reads its 555 again at every step.
+/// itself. A bare 555's are the supply's, bit for bit. `held` for a search
+/// over a whole closed-form curve, which has to meet a power-on's held pin
+/// ([`CTL_RESOLUTION_V`]); a partition in small steps reads its 555 again at
+/// every one.
 pub fn pin_thresholds(ic: &IcRecord, logic_index: usize, voltages: &[f64], held: bool) -> Vec<Threshold> {
     let v_gnd = voltages[ic.gnd.node];
     match control_share(ic, logic_index) {
@@ -727,6 +729,50 @@ mod tests {
         assert_ne!(at(3), at(5), "the two capacitors stand apart: the comparator draws nothing");
         assert_eq!(pb.kinds[at(3)], PartitionKind::ClosedForm, "the timing capacitor");
         assert_eq!(pb.kinds[at(5)], PartitionKind::ClosedForm, "CTL's");
+    }
+
+    /// A 1 kHz `signal_gen` sine of 0.7 V about 3.2 V, ideal.
+    fn sine_gen(ci: usize, pos: usize) -> Device {
+        use crate::kinds::signal_gen_param as sg;
+        let mut params = vec![0.0; kinds::shape(kinds::SIGNAL_GEN).unwrap().params];
+        params[sg::ENABLED] = 1.0;
+        params[sg::WAVEFORM] = sg::SHAPE_SINE as f64;
+        params[sg::AMPLITUDE] = 0.7;
+        params[sg::OFFSET] = 3.2;
+        params[sg::FREQUENCY] = 1000.0;
+        Device { kind: kinds::SIGNAL_GEN, component_index: ci, pins: vec![pin(pos), pin(0)], params, blob: vec![0.0] }
+    }
+
+    #[test]
+    fn a_source_on_ctl_is_read_through_a_tap_beside_the_timing_capacitor() {
+        let p = wired_astable(vec![sine_gen(8, 5)]);
+        let tapped = partition::expand_control_taps(&p).unwrap().expect("CTL's net is the generator's");
+        assert_eq!((tapped.node_count, tapped.devices.len()), (p.node_count + 1, p.devices.len() + 1), "one node and one resistor, after everything else");
+        let tap = p.node_count;
+        assert_eq!(tapped.devices[5].pins[2 + CV].node, tap);
+        assert_eq!(tapped.devices[6].pins[1].node, 5, "the divider stays on the net itself");
+        assert_eq!([tapped.devices[5].pins[2 + THR].node, tapped.devices[5].pins[2 + TRIG].node], [3, 3], "a pin no source fixes keeps its node");
+        let pb = partition::build(&tapped).unwrap();
+        let part = |node: usize| pb.local_index[node].expect("free").0;
+        assert_eq!(part(tap), part(3), "both inputs of the comparator in one partition");
+        assert!(pb.control_signal[part(3)]);
+        assert_eq!(pb.kinds[part(3)], PartitionKind::Stepped);
+        let e = Engine::load(&p).unwrap();
+        assert_eq!((e.voltages().len(), e.currents().len()), (p.node_count, p.devices.len()), "the caller sees its own program");
+    }
+
+    #[test]
+    fn no_other_program_is_tapped_or_joined() {
+        // A generator beside a bare CTL, and a wired CTL with no generator.
+        let mut bare = astable_program(1000.0, 1000.0, 1e-6, false);
+        bare.node_count = 6;
+        bare.devices.extend([sine_gen(6, 5), resistor(7, 5, 0, 1000.0)]);
+        for p in [bare, wired_astable(vec![capacitor(8, 5, 0, 10e-9)])] {
+            assert!(partition::expand_control_taps(&p).unwrap().is_none());
+            let pb = partition::build(&p).unwrap();
+            assert!(!pb.control_signal.contains(&true));
+            assert_eq!(pb.kinds[pb.local_index[3].unwrap().0], PartitionKind::ClosedForm);
+        }
     }
 
     // ---- item 3: KCL on the idle-draw benchmark circuit -------------------

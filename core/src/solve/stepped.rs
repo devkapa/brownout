@@ -4265,8 +4265,10 @@ struct Partition {
     /// windows it plans no step: its solution is its static one there
     /// ([`SteppedSolver::flat_between_ramps`]).
     ramp_window: Vec<usize>,
-    /// Fixed nodes its watches stand against (`add_ramped_reference`).
-    references: Vec<usize>,
+    /// [`SteppedSolver::set_control_signal`], and then every node outside the
+    /// partition its parts reach, a capacitor's far plate included.
+    control_signal: bool,
+    control_boundary: Vec<usize>,
     /// Within a horizon clamp (`sync_partition`): a step of it left CC at
     /// its cut, and the clamp's later steps are solved in CV.
     cc_exited: bool,
@@ -4411,7 +4413,8 @@ impl Partition {
             rail_q: None,
             parked: false,
             ramp_window: Vec::new(),
-            references: Vec::new(),
+            control_signal: false,
+            control_boundary: Vec::new(),
             cc_exited: false,
             cc_switch: false,
             pend_dense: PendDense::default(),
@@ -6900,20 +6903,21 @@ impl SteppedSolver {
         }
     }
 
-    /// Records that the watch on `node` stands against `reference`, a wired 555
-    /// CTL or the pin one is compared with, where that is a fixed node: a
-    /// running ramp or sine moves it inside a step, so the thresholds are read
-    /// at its value at each instant ([`ThresholdEnv::with_references`]).
-    pub fn add_ramped_reference(&mut self, node: usize, reference: usize) {
-        if self.node_owner.contains_key(&reference) {
-            return;
+    /// `p` holds both inputs of a wired CTL's comparator beside a signal
+    /// (`PartitionBuild::control_signal`).
+    pub fn set_control_signal(&mut self, p: usize) {
+        if let Some(part) = self.partitions.get_mut(&p) {
+            part.control_signal = true;
+            part.control_boundary = linexp::boundary_nodes(&part.shape, &Bnd::new(&vec![0.0; part.shape.nodes.iter().max().map_or(0, |n| n + 1)]));
         }
-        if let Some(&(p, _)) = self.node_owner.get(&node) {
-            let part = self.partitions.get_mut(&p).expect("node_owner and partitions built together");
-            if !part.references.contains(&reference) {
-                part.references.push(reference);
-            }
-        }
+    }
+
+    pub fn reads_rail(&self, p: usize) -> bool {
+        self.partitions.get(&p).is_some_and(|part| part.hub || part.on_rail)
+    }
+
+    pub fn is_control_signal(&self, p: usize) -> bool {
+        self.partitions.get(&p).is_some_and(|part| part.control_signal)
     }
 
     pub fn steps_taken(&self) -> f64 {
@@ -8544,7 +8548,11 @@ impl SteppedSolver {
         // not hold (`exact_watch_readers`); its crossings are found on the
         // closed form below (`exact_crossing`), so a watch alone no longer
         // declines.
-        let watch_admit = part.watches.is_empty() || exact_watch_readers(&part.watches, ics, &in_p);
+        // A comparator beside a signal (`control_signal`) has its other
+        // input's own closed form for a threshold, a sine's included, which no
+        // parabola is: its step is sampled instead (`sampled_crossing`).
+        let watch_admit = part.watches.is_empty() || exact_watch_readers(&part.watches, ics, &in_p, part.control_signal);
+        let linexp_h = if part.control_signal { linexp_h.min(sampled_reach(&part.control_boundary, ramps, part.t)) } else { linexp_h };
         let linexp_shape = linexp::qualifies(&part.shape, &ic_ctx, part.vc.len()) && watch_admit && !supplies_a_watch && !part.regimes && !held_here;
         let mut ic_pieces = if linexp_shape { Some(linexp::ic_pieces(&ic_ctx, &x0)) } else { None };
         let linexp_ok = matches!(ic_pieces, Some(Ok(_)));
@@ -8594,21 +8602,29 @@ impl SteppedSolver {
         // exact step (`census::DECLINE_WATCH`).
         let linexp_h = if linexp_step.is_some() && !part.watches.is_empty() {
             let t0 = part.t;
-            let mut env = ThresholdEnv::new(&part.shape.nodes, &traces, voltages, &mut *scratch, ic_ctx.cc).with_lin(lin).with_references(&part.references, ramps);
+            let mut env = ThresholdEnv::new(&part.shape.nodes, &traces, voltages, &mut *scratch, ic_ctx.cc).with_lin(lin);
             let quiet = |local: usize, w: usize| {
                 let reader = part.watches[&local][w].0.0 as usize;
                 let node = part.shape.nodes[local];
                 self.board_quiet.iter().any(|(d, from, to, nodes)| *d == reader && *from <= t0 && t0 + linexp_h < *to && nodes.contains(&node))
             };
-            let found = exact_crossing(&mut part.linexp, &part.shape, live_params, &ic_ctx, &part.watches, ics, &traces, &mut env, &x0, &part.vc, t0, linexp_h, quiet);
+            let found = if part.control_signal {
+                let mut take = |h: f64| linexp::attempt(&mut part.linexp, &part.shape, live_params, &ic_ctx, linexp::ic_pieces(&ic_ctx, &x0).ok()?, voltages.len(), t0, h, &part.vc);
+                sampled_crossing(&mut take, linexp_step.take().expect("just taken"), &part.watches, &x0, t0, linexp_h, &mut env).map(|(h, step)| {
+                    linexp_step = Some(step);
+                    (h < linexp_h).then_some(h)
+                })
+            } else {
+                exact_crossing(&mut part.linexp, &part.shape, live_params, &ic_ctx, &part.watches, ics, &traces, &mut env, &x0, &part.vc, t0, linexp_h, quiet)
+            };
             match found {
                 Some(None) => linexp_h,
                 Some(Some(tau)) => {
                     let h_cut = if clamp && tau < H_MIN { H_MIN.min(linexp_h) } else { tau };
-                    linexp_step = match linexp::ic_pieces(&ic_ctx, &x0) {
+                    linexp_step = if part.control_signal && h_cut == tau { linexp_step } else { match linexp::ic_pieces(&ic_ctx, &x0) {
                         Ok(pieces) => linexp::attempt(&mut part.linexp, &part.shape, live_params, &ic_ctx, pieces, voltages.len(), t0, h_cut, &part.vc),
                         Err(_) => None,
-                    };
+                    } };
                     #[cfg(test)]
                     EXACT_CROSS_CUTS.with(|c| c.set(c.get() + 1));
                     h_cut
@@ -8877,7 +8893,7 @@ impl SteppedSolver {
         // BATRAIL: a cell's row is capped as a held rail is.
         if let (true, false, Some(m), false, None) = (cap_on, part.watches.is_empty(), half.as_ref(), coarse_x.is_empty(), ic_ctx.cc.filter(|c| !c.cell())) {
             let order = if method == Method::Trap || trb { 2 } else { 1 };
-            let mut env = ThresholdEnv::new(&part.shape.nodes, &traces, voltages, &mut *scratch, ic_ctx.cc).with_lin(lin).with_references(&part.references, ramps);
+            let mut env = ThresholdEnv::new(&part.shape.nodes, &traces, voltages, &mut *scratch, ic_ctx.cc).with_lin(lin);
             let rt = crossing_time_ratio(&part.watches, &mut env, &x0, part.t, &m.x, &accepted.x, h, &coarse_x, order);
             let capped = edge_cap(part.h, h, rt, order);
             #[cfg(test)]
@@ -9037,7 +9053,14 @@ impl SteppedSolver {
         // step's crossing was found and landed on its closed form (EXACT-R3).
         if !part.watches.is_empty() && path != census::PATH_EXACT {
             let t0 = part.t;
-            let mut env = ThresholdEnv::new(&part.shape.nodes, &traces, voltages, scratch, ic_ctx.cc).with_lin(lin).with_references(&part.references, ramps);
+            let mut env = ThresholdEnv::new(&part.shape.nodes, &traces, voltages, scratch, ic_ctx.cc).with_lin(lin);
+            if let Some(m) = half.as_ref().filter(|_| part.control_signal && find_crossing(&part.watches, &x0, t0, &accepted.x, t0 + h, &mut env).is_none()) {
+                if let Some(u) = interior_crossing(&part.watches, (&x0, &m.x, &accepted.x), None, t0, h, &mut env) {
+                    let cut = take_fine(&part.shape, live_params, u * h, &vc0, &x0, &i_prev, method, &mut part.newton_iterations, &ic_ctx, t0).map_err(StepError::into_message)?;
+                    h *= u;
+                    (half, accepted) = cut;
+                }
+            }
             // POLL3 (release blocker 39): a crossing of a board's read level
             // that the board cannot observe is not refined (`board_quiet`):
             // the board, which had run past the step's end, read none of the
@@ -11070,15 +11093,13 @@ struct ThresholdEnv<'a> {
     rail: Option<(usize, f64)>,
     /// EDGE4: the rail as a line in time (`Bnd::with_lin`), off a CC rail.
     lin: Option<(usize, f64, f64, f64)>,
-    /// Fixed nodes a running ramp may move (`Partition::references`).
-    references: Option<(&'a [usize], &'a RampEval)>,
 }
 
 impl<'a> ThresholdEnv<'a> {
     fn new(nodes: &'a [usize], traces: &'a [SupplyTrace], published: &[f64], scratch: &'a mut Vec<f64>, cc: Option<CcStep>) -> Self {
         scratch.clear();
         scratch.extend_from_slice(published);
-        ThresholdEnv { nodes, traces, scratch, rail: cc.map(|cc| (cc.rail, cc.u0)), lin: None, references: None }
+        ThresholdEnv { nodes, traces, scratch, rail: cc.map(|cc| (cc.rail, cc.u0)), lin: None }
     }
 
     /// Reads the rail on `lin` at each instant (EDGE4: the line the step
@@ -11086,12 +11107,6 @@ impl<'a> ThresholdEnv<'a> {
     /// meets).
     fn with_lin(mut self, lin: Option<(usize, f64, f64, f64)>) -> Self {
         self.lin = lin.filter(|_| self.rail.is_none());
-        self
-    }
-
-    /// Reads `nodes` on the running ramps at each instant.
-    fn with_references(mut self, nodes: &'a [usize], ramps: Option<&'a RampEval>) -> Self {
-        self.references = ramps.filter(|_| !nodes.is_empty()).map(|r| (nodes, r));
         self
     }
 
@@ -11111,13 +11126,6 @@ impl<'a> ThresholdEnv<'a> {
         }
         if let Some((rail, t0, u0, slope)) = self.lin {
             self.scratch[rail] = u0 + slope * (t - t0);
-        }
-        if let Some((nodes, ramps)) = self.references {
-            for &node in nodes {
-                if let Some(v) = ramps.value(node, t, self.scratch) {
-                    self.scratch[node] = v;
-                }
-            }
         }
         self.scratch
     }
@@ -11338,7 +11346,12 @@ fn sine_extremum_reach(part: &Partition, boundary: &[usize], ramps: Option<&crat
     let t = part.t;
     let half = std::f64::consts::PI;
     let mut reach = f64::INFINITY;
-    for &node in boundary.iter().chain(&part.references) {
+    for &node in if part.control_signal { &part.control_boundary[..] } else { boundary } {
+        // A ramp's end can be a jump: the step stops there, so what the node
+        // met on the way up is searched for.
+        if let Some((_, _, end)) = r.node_ramp_span(node).filter(|s| part.control_signal && s.2 > t + H_MIN) {
+            reach = reach.min(end - t);
+        }
         let Some((_, omega, d, phi)) = r.sine_motion(node, t) else { continue };
         if !(omega > 0.0) {
             continue;
@@ -11352,8 +11365,58 @@ fn sine_extremum_reach(part: &Partition, boundary: &[usize], ramps: Option<&crat
             at = d + (half / 2.0 + k * half - phi) / omega;
         }
         reach = reach.min(at - t);
+        // Two inputs of one comparator are each monotone there, and their
+        // difference is not: it is sampled closely enough for the parabola
+        // through a step's start, middle and end to follow it
+        // ([`interior_crossing`]).
+        if part.control_signal {
+            reach = reach.min(half / 8.0 / omega);
+        }
     }
     reach
+}
+
+/// The longest exact step [`sampled_crossing`] starts from: an eighth of the
+/// fastest running sine's period, whose arc a parabola describes to about
+/// 1 % of its swing.
+fn sampled_reach(boundary: &[usize], ramps: Option<&crate::solve::live::RampEval>, t: f64) -> f64 {
+    let Some(r) = ramps else { return f64::INFINITY };
+    boundary.iter().filter_map(|&node| r.sine_motion(node, t)).filter(|m| m.1 > 0.0).map(|m| std::f64::consts::PI / 4.0 / m.1).fold(f64::INFINITY, f64::min)
+}
+
+/// Where in a step of `h`, as a fraction of it, a watched node and its
+/// threshold have met and parted again, which [`find_crossing`], seeing only
+/// the two ends, takes for never meeting: the turning point of the parabola
+/// through their difference at the start, the middle (`xm`) and the end, if
+/// that is on the other side. A step cut there ends past the threshold.
+/// With the state at the quarter point (`quarter`) a turn that comes closer
+/// than the parabola is good for counts too: the step's end is then the
+/// closed form's own value at the turn, which says whether they met.
+fn interior_crossing(watches: &HashMap<usize, Vec<(DeviceId, SharedThresholdFn)>>, (x0, xm, x1): (&[f64], &[f64], &[f64]), quarter: Option<&[f64]>, t0: f64, h: f64, env: &mut ThresholdEnv) -> Option<f64> {
+    let mut first: Option<f64> = None;
+    for (&local, watchers) in watches {
+        for (_, thresholds) in watchers {
+            let lists = [(x0, 0.0), (xm, 0.5), (x1, 1.0)].map(|(x, u)| thresholds(env.at(x, t0 + u * h, None)));
+            let at_quarter = quarter.map(|x| (x, thresholds(env.at(x, t0 + 0.25 * h, None))));
+            for (i, ((th0, thm), th1)) in lists[0].iter().zip(&lists[1]).zip(&lists[2]).enumerate() {
+                // Distance on the side it starts from, so meeting is falling to 0.
+                let side = if th0.rising { -1.0 } else { 1.0 };
+                let [d0, dm, d1] = [(x0, th0), (xm, thm), (x1, th1)].map(|(x, th)| side * (x[local] - th.value));
+                let (a, b) = (2.0 * (d0 - 2.0 * dm + d1), 4.0 * dm - 3.0 * d0 - d1);
+                if !(d0 > 0.0 && d1 > 0.0 && a > 0.0 && b < 0.0) {
+                    continue;
+                }
+                let u = -b / (2.0 * a);
+                let least = d0 + 0.5 * b * u;
+                let off = at_quarter.as_ref().map_or(0.0, |(x, th)| (0.375 * d0 + 0.75 * dm - 0.125 * d1 - side * (x[local] - th[i].value)).abs());
+                let near = u > 0.02 && u < 0.98 && least < 3.0 * off;
+                if u < 1.0 && (near || least < -CROSS_TOLERANCE_V) && first.is_none_or(|f| u < f) {
+                    first = Some(u);
+                }
+            }
+        }
+    }
+    first
 }
 
 /// pec3's crossing search within a planned step (`:668-680`), linear
@@ -11380,9 +11443,9 @@ thread_local! {
 /// `register_ne555_watches`, the board watches), with neither supply node in
 /// this partition (an IC supplied from inside it is a free supply, which the
 /// exact step declines on its own, `linexp::attempt`'s guards), nor a wired
-/// 555 CTL, the other input of its comparators.
-fn exact_watch_readers(watches: &HashMap<usize, Vec<(DeviceId, SharedThresholdFn)>>, ics: &[(usize, digital::IcRecord)], in_p: &dyn Fn(usize) -> bool) -> bool {
-    watches.values().flatten().all(|(reader, _)| ics.iter().find(|(d, _)| *d == reader.0 as usize).is_some_and(|(_, ic)| !in_p(ic.vcc.node) && !in_p(ic.gnd.node) && !(ic.ctl && in_p(ic.logic[digital::NE555_CV].node))))
+/// 555 CTL, the other input of its comparators, unless the step is `sampled`.
+fn exact_watch_readers(watches: &HashMap<usize, Vec<(DeviceId, SharedThresholdFn)>>, ics: &[(usize, digital::IcRecord)], in_p: &dyn Fn(usize) -> bool, sampled: bool) -> bool {
+    watches.values().flatten().all(|(reader, _)| ics.iter().find(|(d, _)| *d == reader.0 as usize).is_some_and(|(_, ic)| !in_p(ic.vcc.node) && !in_p(ic.gnd.node) && (sampled || !(ic.ctl && in_p(ic.logic[digital::NE555_CV].node)))))
 }
 
 /// EXACT-R3: the threshold `index` of every watch as a parabola in
@@ -11495,6 +11558,105 @@ fn exact_crossing(
         }
     }
     Some(best)
+}
+
+/// The first watched crossing in the exact step `(end, mid)` over `h`, by
+/// trial steps of the same closed form (`take`): the step cut at it and its
+/// length, or the step itself (shortened where three samples do not describe
+/// it, below), or `None` where a trial declines or the step starts past a
+/// threshold its committed state was not (a jump: the stepper's refinement
+/// owns that case).
+///
+/// The step's ends show a node past its threshold; the parabola through its
+/// start, middle and end shows one that met it and came back
+/// ([`interior_crossing`]). A quarter point checks that parabola: a watch it
+/// misses by more than a quarter of the distance left to the threshold halves
+/// the step, so a fast transient beside a slow signal is followed at its own
+/// pace while it lasts.
+fn sampled_crossing(
+    take: &mut dyn FnMut(f64) -> Option<(StepResult, StepResult)>,
+    (mut end, mut mid): (StepResult, StepResult),
+    watches: &HashMap<usize, Vec<(DeviceId, SharedThresholdFn)>>,
+    x0: &[f64],
+    t0: f64,
+    mut h: f64,
+    env: &mut ThresholdEnv,
+) -> Option<(f64, (StepResult, StepResult))> {
+    let crossing = loop {
+        // Its middle is this step's quarter point, its end the middle.
+        let first = take(0.5 * h)?;
+        if h > 4.0 * H_MIN && !follows(watches, [x0, &first.1.x, &mid.x, &end.x], t0, h, env) {
+            h *= 0.5;
+            (end, mid) = first;
+            continue;
+        }
+        if let Some(c) = find_crossing(watches, x0, t0, &mid.x, t0 + 0.5 * h, env) {
+            h *= 0.5;
+            (end, mid) = first;
+            break Some(c);
+        }
+        if let Some(c) = find_crossing(watches, x0, t0, &end.x, t0 + h, env) {
+            break Some(c);
+        }
+        let Some(u) = interior_crossing(watches, (x0, &mid.x, &end.x), Some(&first.1.x), t0, h, env) else { break None };
+        h *= u;
+        (end, mid) = take(h)?;
+        break find_crossing(watches, x0, t0, &end.x, t0 + h, env);
+    };
+    let Some(c) = crossing else { return Some((h, (end, mid))) };
+    let thresholds = &watches[&c.local][c.watcher].1;
+    let side = if c.rising { 1.0 } else { -1.0 };
+    let mut past = |x: &[f64], t: f64| thresholds(env.at(x, t, None)).get(c.index).map(|th| side * (x[c.local] - th.value));
+    // Illinois to the middle of the landing band, `(0, CROSS_TOLERANCE_V]` past.
+    let aim = 0.5 * CROSS_TOLERANCE_V;
+    let (mut lo, mut g_lo) = (0.0, past(x0, t0)? - aim);
+    let mut g_hi = past(&end.x, t0 + h)? - aim;
+    let mut last = 0i8;
+    for _ in 0..CROSS_REFINE_MAX_ITERS {
+        if g_hi <= aim || h - lo <= f64::EPSILON * (t0 + h) {
+            break;
+        }
+        let trial = (lo + (h - lo) * (-g_lo / (g_hi - g_lo))).clamp(lo + 1e-3 * (h - lo), h - 1e-3 * (h - lo));
+        let step = take(trial)?;
+        let g = past(&step.0.x, t0 + trial)? - aim;
+        if g > -aim {
+            (h, g_hi) = (trial, g);
+            (end, mid) = step;
+            if last == 1 {
+                g_lo *= 0.5;
+            }
+            last = 1;
+        } else {
+            (lo, g_lo) = (trial, g);
+            if last == -1 {
+                g_hi *= 0.5;
+            }
+            last = -1;
+        }
+    }
+    (h >= H_MIN * 1e-3).then_some((h, (end, mid)))
+}
+
+/// Whether the parabola through the start, middle and end of a step (`x[0]`,
+/// `x[2]`, `x[3]`) gives every watched node's distance from its threshold at
+/// the quarter point (`x[1]`) to a quarter of what is left of it at each
+/// sample ([`sampled_crossing`]).
+fn follows(watches: &HashMap<usize, Vec<(DeviceId, SharedThresholdFn)>>, x: [&[f64]; 4], t0: f64, h: f64, env: &mut ThresholdEnv) -> bool {
+    watches.iter().all(|(&local, watchers)| {
+        watchers.iter().all(|(_, thresholds)| {
+            let lists = [(x[0], 0.0), (x[1], 0.25), (x[2], 0.5), (x[3], 1.0)].map(|(x, u)| thresholds(env.at(x, t0 + u * h, None)));
+            (0..lists[0].len()).all(|i| {
+                let side = if lists[0][i].rising { -1.0 } else { 1.0 };
+                let d: Vec<f64> = (0..4).map(|k| side * (x[k][local] - lists[k][i].value)).collect();
+                // On the far side already, this direction has nothing to meet.
+                if d[0] <= 0.0 && d[1..].iter().all(|&v| v <= 0.0) {
+                    return true;
+                }
+                let off = (0.375 * d[0] + 0.75 * d[2] - 0.125 * d[3] - d[1]).abs();
+                d.iter().all(|&v| v.abs() > 4.0 * off) || off < CROSS_TOLERANCE_V
+            })
+        })
+    })
 }
 
 fn find_crossing(watches: &HashMap<usize, Vec<(DeviceId, SharedThresholdFn)>>, x0: &[f64], t0: f64, x1: &[f64], t1: f64, env: &mut ThresholdEnv) -> Option<Crossing> {
@@ -13012,7 +13174,8 @@ impl crate::snapshot::HeapBytes for Partition {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.pend_held, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.parked, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.ramp_window, w); }
-        { n += crate::snapshot::HeapBytes::heap_bytes(&self.references, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.control_signal, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.control_boundary, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.cc_exited, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.cc_switch, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.pend_dense, w); }

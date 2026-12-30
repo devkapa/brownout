@@ -4626,10 +4626,7 @@ impl PartitionedSolver {
             if digital::is_ne555(ic.kind) {
                 for li in [digital::NE555_TRIG, digital::NE555_RST, digital::NE555_THR] {
                     if ic.logic[li].node == node {
-                        thresholds.extend(digital::ne555::pin_thresholds(ic, li, &self.voltages, false).iter().map(|t| t.value));
-                    }
-                    if ic.ctl && ic.logic[digital::NE555_CV].node == node {
-                        thresholds.extend(digital::ne555::control_thresholds(ic, li, &self.voltages).iter().map(|t| t.value));
+                        thresholds.extend(digital::ne555::watch_thresholds(li, vv, vg).iter().map(|t| t.value));
                     }
                 }
             } else {
