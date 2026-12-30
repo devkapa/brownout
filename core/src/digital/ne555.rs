@@ -761,25 +761,6 @@ pub fn watch_thresholds(logic_index: usize, v_vcc: f64, v_gnd: f64) -> Vec<Thres
     both(value)
 }
 
-/// How near its reference a read pin counts as standing on it
-/// ([`on_reference`]): past the farthest a crossing lands, 1 uV beside a rail that moves
-/// ([`CROSS_NUDGE_V`] elsewhere).
-const ON_REFERENCE_V: f64 = 1.5e-6;
-
-/// Whether read pin `logic_index` of `ic` stands on the reference it is
-/// watched against, as a crossing leaves it.
-pub fn on_reference(ic: &IcRecord, logic_index: usize, voltages: &[f64]) -> bool {
-    let gnd = if ic.ctl { ic.reference() } else { ic.gnd.node };
-    let (lower, upper) = references(ic, voltages, (voltages[ic.vcc.node] - voltages[gnd]).max(0.0));
-    let at = match logic_index {
-        TRIG => lower,
-        THR => upper,
-        RST => 0.5,
-        _ => return false,
-    };
-    (voltages[ic.logic[logic_index].node] - voltages[gnd] - at).abs() <= ON_REFERENCE_V
-}
-
 /// [`watch_thresholds`] of `ic` at `voltages`, for a read pin of a 555 whose
 /// CTL is wired as well as bare: TRIG and THR then stand against the pin
 /// itself. THR has a third, where a reset that waits

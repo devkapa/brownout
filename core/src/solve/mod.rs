@@ -4140,8 +4140,6 @@ pub struct PartitionedSolver {
     /// index: logged before the call, folded into the bounds and checked
     /// after it.
     written: Vec<u32>,
-    /// [`Self::freshen_ne555_pins`]'s list, reused between calls.
-    stale_scratch: Vec<usize>,
     /// The classified dirty ids of one `resolve_dirty` call, reused.
     static_ids: crate::shared::Scratch<PartitionId>,
     /// The readers `resolve_dirty_into` and `handle_dynamic_event_into`
@@ -4825,7 +4823,6 @@ impl PartitionedSolver {
             cf_parts: cf_parts.into(),
             stepped_parts: stepped_parts.into(),
             written: Vec::new(),
-            stale_scratch: Vec::new(),
             static_ids: crate::shared::Scratch::default(),
             readers_buf: crate::shared::Scratch::default(),
             cf_ids: crate::shared::Scratch::default(),
@@ -5285,7 +5282,6 @@ impl PartitionedSolver {
                 self.register_control_watch(device_index, ic, against);
             }
         }
-        self.closed_form.pair_ne555(ic);
         let supply_stable = self.supply_is_load_stable(ic.vcc.node) && self.supply_is_load_stable(ic.gnd.node);
         let bare = [digital::NE555_TRIG, digital::NE555_RST, digital::NE555_THR];
         for &logic_index in if ic.ctl { &bare[1..2] } else { &bare[..] } {
@@ -5707,26 +5703,6 @@ impl PartitionedSolver {
                 }
             }
         }
-    }
-
-    /// Brings the 555 pins left standing on their references to `now`
-    /// (`ClosedFormSolver::stale_pins`), before the call that may have their
-    /// chip read. Nothing is aimed again: only what is published moves.
-    fn freshen_ne555_pins(&mut self, now: f64) {
-        let mut stale = std::mem::take(&mut self.stale_scratch);
-        stale.clear();
-        self.closed_form.stale_pins(now, &self.voltages, &mut stale);
-        if !stale.is_empty() {
-            // An owed rail slope reads the nodes and drivers as they are now:
-            // every caller comes here before it touches either.
-            self.seal_rail_slope();
-            self.begin_dynamic_writes(&stale, false, false);
-            for &p in &stale {
-                self.closed_form.publish_one_at(p, now, &self.live_params, &mut self.voltages, &mut self.currents);
-            }
-            self.end_dynamic_writes();
-        }
-        self.stale_scratch = stale;
     }
 
     /// Folds the voltages and capacitor currents the dynamic partitions named
@@ -7067,7 +7043,6 @@ impl PartitionedSolver {
         drivers: &[Driver],
         readers: &mut Vec<DeviceId>,
     ) -> Result<(), String> {
-        self.freshen_ne555_pins(now);
         // `StaticPartitionSolver::resolve_dirty` recomputes every resistor/
         // switch current UNCONDITIONALLY, even for a device with no
         // partition at all (both terminals fixed) — so it (and the copy-in
@@ -7154,7 +7129,6 @@ impl PartitionedSolver {
         if gates.is_none() {
             self.end_gate_chase();
         }
-        self.freshen_ne555_pins(now);
         if self.exact.is_some() {
             self.push_exact_stamp();
         }
@@ -7538,6 +7512,9 @@ impl PartitionSolver for PartitionedSolver {
             if triples.iter().any(|&(d, _, _)| hub.direct_devices.binary_search(&d).is_ok()) {
                 hub.dirty = true;
             }
+        }
+        for p in &touched {
+            self.closed_form.edited(p.0 as usize);
         }
         touched.into_iter().collect()
     }
@@ -8117,7 +8094,6 @@ impl PartitionSolver for PartitionedSolver {
     }
 
     fn rail_event(&mut self, now: f64) -> Result<(Vec<PartitionId>, Vec<DeviceId>), String> {
-        self.freshen_ne555_pins(now);
         self.rail_event_at(now)
     }
 
@@ -8138,7 +8114,6 @@ impl PartitionSolver for PartitionedSolver {
 
     fn source_edge(&mut self, device: DeviceId, version: Version, now: f64) -> Result<(Vec<PartitionId>, Vec<DeviceId>), String> {
         self.end_gate_chase();
-        self.freshen_ne555_pins(now);
         if version & live::WATCH_BIT != 0 {
             self.ramp_crossing_at(device.0 as usize, now)
         } else {
@@ -9640,7 +9615,6 @@ impl crate::snapshot::HeapBytes for PartitionedSolver {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.cf_parts, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.stepped_parts, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.written, w); }
-        { n += crate::snapshot::HeapBytes::heap_bytes(&self.stale_scratch, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.static_ids, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.readers_buf, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.cf_ids, w); }

@@ -4367,23 +4367,15 @@ records").
      another, and so could the other pin on another node, so every other
      chip has both ways watched and the invariant above.
      The echo needs the node to have gone on past its reference, and a 555's
-     own delay sees to that. A part that answers at once and turns the node
-     round at the very instant it lands (before the delay, the 555 itself),
-     faster than about 1e6 V/s (an RC of a few us), leaves none: the way back
-     is within the 1e-15 s, and the published voltage stays 1e-9 V past until
-     the partition's next solve. With TRIG, THR and RST on one partition that
-     solve comes before the chip reads them again. With one of them elsewhere
-     (TRIG on its own RC from OUT, THR on the timing capacitor), the other's
-     crossing would read the pin where it was: a TRIG still "below" `vLower`
-     holds OUT HIGH against THR, and the clock stops. So before a solve, a partition's event, a source's
-     edge or a rail event, such a pin published within 1.5 uV of its
-     reference is published again where its segment has it by then
-     (`ClosedFormSolver::stale_pins`); nothing is aimed again. A pin with
-     no such partner (`pair_ne555`) is not looked at. A pin whose
-     own chip's CTL moves is left to that pair's events (point 14's CTL
-     group), and a partition is looked at only from its last aim until its
-     pins are found off their references, so a board of many 555s pays
-     nothing for the ones at rest.
+     own delay sees to that: nothing it drives turns the node round within
+     115 ns of the landing. Only another part, switched by the same node at
+     the same level to within the landing's 1e-9 V and answering at once,
+     could turn it there; faster than about 1e6 V/s (an RC of a few us) the
+     way back is then within the 1e-15 s and is no event, and the published
+     voltage stays 1e-9 V past until the partition's next solve, where a chip
+     read at another partition's event finds it.
+     A host's edit can do the same, so a partition it touches forgets its
+     landing (`ClosedFormSolver::edited`): the way back is then an event.
    - **Stepped** (W1b point 6; the promotion of point 6). A step that shows
      a crossing is bisected onto it, landing within 1e-9 V past the
      threshold, and every step re-reads its readers. Crossing times carry

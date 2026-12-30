@@ -168,6 +168,44 @@ describe("a 555 with TRIG fed from OUT through its own RC, THR on another capaci
     }
   });
 
+  // A switch closed at the very instant the pin's 1 ms RC meets its reference
+  // pulls the pin back over it within nanoseconds. The other pins' generator
+  // then has the chip read again, inside the same frame.
+  for (const [pin, held, pull, gen, reference, want] of [
+    ["2", "neg", "pos", ["6"], VS / 3, "a reset"],
+    ["6", "pos", "neg", ["2"], (2 * VS) / 3, "nothing"],
+    ["4", "neg", "pos", ["2", "6"], 0.5, "every edge"],
+  ] as const) {
+    it(`reads pin ${pin} where a switch closed at its crossing has it`, () => {
+      const e = new CoreEngine();
+      e.load(
+        circuit(
+          [P("v", "voltage_source", ["pos", "neg"], { voltage: VS }), chip("t"), R("rq", 1000), C("cq", 1e-6), P("sw", "switch", ["a", "b"], { closed: 1 }), R("rs", 1), pulse("g", { v1: 0, v2: VS, td: 0, tr: 1e-9, tf: 1e-9, pw: 2e-5, per: 5e-5 })],
+          [W("v.pos", "t.8", ...(pin === "4" ? [] : ["t.4"])), W("v.neg", "t.1", "g.neg", "cq.b"), W("cq.a", "rq.a", "rs.a", `t.${pin}`), W("rq.b", `v.${held}`), W("rs.b", "sw.a"), W(`v.${pull}`, "sw.b"), W("g.pos", ...gen.map((x) => `t.${x}`))],
+        ),
+      );
+      e.enableTrace(true);
+      e.advance(1.3e-4);
+      const closed = (x: number) => e.setParams([{ componentId: "sw", params: { closed: x } }]);
+      closed(0);
+      const node = e.getNetIdForPin("cq", "a")!;
+      let t0 = 0;
+      for (let k = 0; Math.abs(e.getNetV()[node]! - reference) > 1e-8; k++) {
+        expect(k).toBeLessThan(4000);
+        t0 = e.nextEventTime();
+        e.advance(t0);
+      }
+      const at = e.readTrace().length;
+      closed(1);
+      e.advance(t0 + 1e-3);
+      const got = e.readTrace().slice(at).filter((x) => x.key === "t").map((x) => x.value);
+      e.dispose();
+      if (want === "a reset") expect(got.at(-1)).toBe(0);
+      else if (want === "nothing") expect(got).toEqual([]);
+      else expect(got.length).toBeGreaterThanOrEqual(40);
+    });
+  }
+
   for (const cc of [0, 10e-9]) {
     it(`does so while its TRIG node also triggers a monostable with ${cc ? "a capacitor" : "nothing"} on CTL`, () => {
       const v = BOARDS["microseconds"]!;

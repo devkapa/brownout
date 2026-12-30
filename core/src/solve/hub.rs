@@ -4508,6 +4508,9 @@ impl PartitionedSolver {
         }
         dirty.sort_unstable();
         dirty.dedup();
+        for p in &dirty {
+            self.closed_form.edited(p.0 as usize);
+        }
         readers.sort_unstable();
         readers.dedup();
         // Every slow device is driven afresh at the settle, as at load.
