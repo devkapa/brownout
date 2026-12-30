@@ -4595,8 +4595,9 @@ test/core/sine-read-by-chips.test.ts holds the core to the table.
       `ne555-control-pin.test.ts`, whatever the frames, and between frame
       sizes to about 10 us at worst on a supply that is itself solved. Such a
       555 costs tens of times what a free-running one does. No board without a
-      waveform source is tapped, joined or sampled, and on one that has a
-      source, a tap no signal reaches is one more static node. A generator with neither pin tied to the
+      waveform source is tapped, and on one that has a source, a tap no signal
+      reaches is one more static node. Without one a board is joined and
+      sampled only under **One partition** below. A generator with neither pin tied to the
       datum (riding on a divider) is a branch of its partition instead, which
       the ordinary stepper takes with no such search: in long frames an edge
       there can come late or be missed.
@@ -4606,6 +4607,25 @@ test/core/sine-read-by-chips.test.ts holds the core to the table.
       beside a signal. Apart, a step of CTL had the chip compare it with TRIG
       as TRIG stood at its last step, which set the output for a few tenths of
       a us, and chips sharing a CTL took each other through millions of steps.
+      Joining two makes a third stepped, so the search repeats until nothing
+      changes: the partitions do not depend on the order of the chips.
+    - **Joined, not connected.** No current passes between the circuits of a
+      joined partition, so what `partition::build` declines beside a hub rail,
+      an IC's free supply or a sliding chip is judged on each circuit as it is
+      wired (`state_circuit`): the joining never makes a board fail to load. A
+      thermistor wired to the hub rail itself, or a winding or thermistor
+      wired to an IC's free supply, still declines as it does without a 555.
+      A kernel the rail does not reach is left out of the rail's band
+      (`kernels_off_rail`), and a state other than a capacitor's is carried
+      through a sliding chip's two states where both read it alike
+      (`other_states_alike`).
+    - **Ringing.** A winding against a capacitor can pass a threshold and come
+      back between the samples of a long exact step. While such a ring moves a
+      watched node by more than 0.1 mV against its threshold, a step is at
+      most an eighth of its period (`ring_reach`); once it has died away the
+      steps are as long as before. On a solved supply the ordinary stepper
+      follows it, and a joined board with a ring that does not die away runs
+      up to five times slower than it did apart.
     - **Pin 1 off ground.** A pin 1 behind a resistor moves by up to a
       microvolt or so when OUT switches, so a swept comparator lands 1 uV past
       there too. A load OUT sinks through that resistor moves it by
