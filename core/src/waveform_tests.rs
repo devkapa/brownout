@@ -802,3 +802,41 @@ fn a_square_edge_that_rounds_just_after_the_delay_while_the_hold_is_already_past
     assert_eq!(sched.load_state(3.3e-4).0.value, 0.0);
     assert_eq!(sched.voltage(3.3e-4 + 1e-3), 0.0);
 }
+
+// ---- CLKROUND: a scheduled time is rounded once ------------------------------------------------------------------
+
+#[test]
+fn each_lattice_time_is_origin_plus_n_periods_rounded_once() {
+    use crate::devices::sources::exact::rounded_once;
+    for &(freq, duty, delay) in &[(100.0, 0.5, 0.01), (1000.0, 0.25, 1e-3), (440.0, 0.5, 2.5e-4), (3.0, 0.25, 0.1), (1e5, 0.5, 0.005)] {
+        for shape in [SHAPE_SQUARE, SHAPE_TRIANGLE, SHAPE_RAMP] {
+            let params = params_of(shape, &[(FREQUENCY, freq), (DUTY, duty), (DELAY, delay)]);
+            let sched = Schedule::new(&params, &[]);
+            let period = 1.0 / freq;
+            let per_cycle = if shape == SHAPE_RAMP { 1 } else { 2 };
+            for n in 0..3000i64 {
+                let base = sched.lattice_time(per_cycle * n);
+                assert!(rounded_once(&[(1, delay), (n, period)], base, 0.0), "shape {shape} freq {freq} delay {delay} cycle {n}: {base:e}");
+                if per_cycle == 2 {
+                    let inner = if shape == SHAPE_SQUARE { duty * period } else { period / 2.0 };
+                    let t = sched.lattice_time(2 * n + 1);
+                    assert!(rounded_once(&[(1, delay), (n, period), (1, inner)], t, inner + delay), "shape {shape} freq {freq} delay {delay} duty {duty} second half {n}: {t:e}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn each_noise_bucket_is_delay_plus_k_buckets_less_the_guard_rounded_once() {
+    use crate::devices::sources::exact::rounded_once;
+    for delay in [0.0, 0.01, 1e-3, 2.5e-4, 0.1] {
+        let params = params_of(SHAPE_NOISE, &[(DELAY, delay)]);
+        let sched = Schedule::new(&params, &[]);
+        for k in 0..5000u64 {
+            let t = sched.noise_event(k).unwrap().time;
+            let offset = delay - NOISE_GUARD;
+            assert!(rounded_once(&[(1, delay), (k as i64 + 1, NOISE_BUCKET), (-1, NOISE_GUARD)], t, offset), "delay {delay} bucket {}: {t:e}", k + 1);
+        }
+    }
+}

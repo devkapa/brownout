@@ -35,7 +35,7 @@ const JS_DECIMAL_LIMIT: f64 = 1e21;
 /// The largest level (volts) or PWL time (seconds) a record may carry: no circuit has a source of 1e100 V, and
 /// below it every sum, difference and `swing * elapsed / length` the schedule and its `RampSeg`s form stays finite.
 const LEVEL_LIMIT: f64 = 1e100;
-/// The delay rule: the schedule's times are `(origin + n P) + offset`, strictly ordered only while the spacing of
+/// The delay rule: the schedule's times are `n P + (origin + offset)` rounded once, strictly ordered only while the spacing of
 /// floats at the delay is a tiny fraction of the period; `P * 2^-20` leaves about a million float steps per period
 /// (a 1 kHz generator may start up to about 4e6 s in). Beyond it edge times collide and `first_event_after` can
 /// skip an edge, so the record is declined and the circuit stays on classic.
@@ -441,7 +441,7 @@ pub struct SgLevel {
 /// Per shape (`P = 1/frequency`, `origin = delay - phaseOffset`, the headless host's own, `waveform.ts:213`):
 /// - `dc`: no events.
 /// - `sine`: event 0 at `delay` (`Start`).
-/// - `square`: rises at `origin + n P`, falls at `min((origin + n P) + duty P, origin + (n + 1) P)`, those with
+/// - `square`: rises at `origin + n P`, falls at `min(origin + n P + duty P, origin + (n + 1) P)` (each rounded once), those with
 ///   time `> delay` (an edge at or before it is already the hold level). `n` may start at -1: a phase below -360
 ///   degrees puts the lattice ahead of the delay. Where an edge rounds onto the delay while classic's t' = 0
 ///   reading is still the pre-edge side, event 0 is a `Start` at `delay` carrying classic's reading after it
@@ -567,16 +567,17 @@ impl<'a> Schedule<'a> {
     /// its successor, the clock's own case).
     fn lattice_time(&self, j: i64) -> f64 {
         if !self.two_per_cycle() {
-            return self.origin + j as f64 * self.period;
+            return self.period.mul_add(j as f64, self.origin);
         }
         let n = j.div_euclid(2);
-        let base = self.origin + n as f64 * self.period;
+        // Each instant rounded once (fused), CLKROUND.
+        let base = self.period.mul_add(n as f64, self.origin);
         if j.rem_euclid(2) == 0 {
             return base;
         }
-        let next = self.origin + (n + 1) as f64 * self.period;
-        let inner = if self.shape == SHAPE_SQUARE { self.duty * self.period } else { self.period / 2.0 };
-        (base + inner).min(next)
+        let next = self.period.mul_add((n + 1) as f64, self.origin);
+        let second = if self.shape == SHAPE_SQUARE { self.duty.mul_add(self.period, self.origin) } else { self.origin + self.period / 2.0 };
+        self.period.mul_add(n as f64, second).min(next)
     }
 
     /// The level after lattice index `j`: a rise or trough sets the low level for a triangle and ramp and the
@@ -711,7 +712,7 @@ impl<'a> Schedule<'a> {
             return None;
         }
         let bucket = (k + 1) as f64;
-        let time = (self.delay + bucket * NOISE_BUCKET) - NOISE_GUARD;
+        let time = bucket.mul_add(NOISE_BUCKET, self.delay - NOISE_GUARD);
         let level = self.offset + self.amplitude * noise_unit(self.params[SEED], bucket);
         Some(SgEvent { time, kind: EventKind::Bucket, level, run: None })
     }
