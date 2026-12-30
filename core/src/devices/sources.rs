@@ -526,7 +526,13 @@ impl Pulse {
         if self.is_one_shot() && c > 0 {
             return None;
         }
-        let base = self.td + c as f64 * self.per;
+        // RL61: `td + c*per` rounded once (fused), not twice. Two roundings
+        // put cycle 6 of `td = per = 0.01` at 0.06999999999999999, one float
+        // step before the host's reading at `70 * 0.001 = 0.07`, so that
+        // reading sat 1.4e-17 s into a 1 ns ramp: 69 nV on the source, 17 nA
+        // through board 61's 4 ohm load, 2.9 A0. Rounded once, the edge is
+        // the double nearest its real time, where a reading of that instant is.
+        let base = self.per.mul_add(c as f64, self.td);
         let mut events = [None; 6];
         let mut n = 0;
         let mut push = |e: PulseEvent| {
@@ -1695,6 +1701,41 @@ mod tests {
             let k = p.first_event_after(t).unwrap();
             assert!(p.event(k).unwrap().time > t, "t {t}");
             assert!(k == 0 || p.event(k - 1).unwrap().time <= t, "t {t}");
+        }
+    }
+
+    /// `x = mant * 2^exp` exactly, for a finite positive double.
+    fn split(x: f64) -> (i128, i32) {
+        let bits = x.to_bits();
+        let e = ((bits >> 52) & 0x7ff) as i32;
+        let frac = (bits & ((1u64 << 52) - 1)) as i128;
+        if e == 0 { (frac, -1074) } else { (frac | (1i128 << 52), e - 1075) }
+    }
+
+    #[test]
+    fn each_cycle_starts_at_the_double_nearest_td_plus_c_per() {
+        // RL61: board 61's 4 ohm load read 2-3 A0 off at 0.07 s and 0.1 s,
+        // where 0.01 + c*0.01 rounded twice landed one float step before the
+        // host's reading (70 * 0.001), 1.4e-17 s into a 1 ns ramp. Reference:
+        // integer arithmetic, no float rounding: the exact real `td + c*per`
+        // against the event time, which must be within half its own ulp.
+        for &(td, per) in &[(0.01, 0.01), (1e-3, 2e-3), (0.005, 0.01), (2.5e-4, 1e-3), (0.1, 0.3)] {
+            let p = pulse(5.0, 0.0, td, 1e-9, 1e-9, 3e-3_f64.min(per / 4.0), per);
+            let m = p.events_per_cycle();
+            for c in 0..2000u64 {
+                let got = p.event(c * m).unwrap().time;
+                let ((mt, et), (mp, ep), (mg, eg)) = (split(td), split(per), split(got));
+                let lo = et.min(ep).min(eg);
+                let exact = (mt << (et - lo)) + (c as i128) * (mp << (ep - lo));
+                let err = (exact - (mg << (eg - lo))).abs();
+                assert!(2 * err <= 1i128 << (eg - lo), "td {td} per {per} cycle {c}: {got:e} is more than half an ulp off the real td + c*per");
+            }
+        }
+        // The host's readings at those instants are the same doubles.
+        let p = pulse(5.0, 0.0, 0.01, 1e-9, 1e-9, 3e-3, 0.01);
+        let m = p.events_per_cycle();
+        for c in 0..1000u64 {
+            assert_eq!(p.event(c * m).unwrap().time, ((c + 1) * 10) as f64 * 0.001, "cycle {c}");
         }
     }
 }
