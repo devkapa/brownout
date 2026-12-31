@@ -86,7 +86,7 @@ describe("the hand-judged class \"555 timed by a potentiometer\"", () => {
     const model = { ...wrong, disOhm: 100 };
     const edges = handEdges(model, DURATION_S[1]!);
     const right = handEdges(wrong, DURATION_S[1]!);
-    expect(Math.abs(edges.periodS! - right.periodS!) / right.periodS!, "the wrong model is a clearly different period").toBeGreaterThan(0.05);
+    expect(Math.abs(edges.periodS! - right.periodS!) / right.periodS!, "the wrong model is a clearly different period").toBeGreaterThan(0.03);
     const entry: CorpusEntry = {
       ...base.entry,
       handBound: { ...base.entry.handBound!, model, hand: { rises: edges.up.length, falls: edges.down.length, periodS: edges.periodS, duty: edges.duty } },

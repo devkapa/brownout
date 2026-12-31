@@ -25,7 +25,7 @@ const CURVE = [[1 / 3, 1400], [0.29, 1000], [0.25, 625], [0.2, 238], [0.15, 152]
 const SOONEST_S = 115e-9;
 
 /** Figure 8's delay for a trigger that goes to `level` of VCC and stays there. */
-function curveS(level: number): number {
+export function figure8S(level: number): number {
   if (level >= CURVE[0][0]) return CURVE[0][1] * 1e-9;
   const k = CURVE.findIndex(([l]) => l <= level);
   if (k < 0) return SOONEST_S;
@@ -34,11 +34,11 @@ function curveS(level: number): number {
 }
 
 /** When the chip reads a trigger it can tell ahead, seconds from its passing the reference; straight between, and on past the last. */
-const LOOKS_S = [2e-9, 20e-9, 60e-9, 115e-9, 200e-9, 400e-9, 800e-9];
+const LOOKS_S = [2, 8, 20, 40, 70, 115, 160, 220, 300, 400, 530, 700, 1000].map((ns) => ns * 1e-9);
 
 /**
  * The delay of a trigger that stands at `level(t)` of VCC, `t` seconds after it passed its reference, and only falls: each
- * instant does `dt / curveS` of the switching. Counted in even steps between the reads, where the core has a closed form.
+ * instant does `dt / figure8S` of the switching. Counted in even steps between the reads, where the core has a closed form.
  */
 export function fallingSetS(level: (t: number) => number): number {
   const reads = [0, ...LOOKS_S].map((t) => [t, level(t)] as const);
@@ -50,7 +50,7 @@ export function fallingSetS(level: (t: number) => number): number {
     const n = 4000;
     const h = (k < reads.length ? t1 - t0 : 4e-7) / n;
     for (let i = 0; i < n; i++) {
-      const share = h / curveS(l0 + pace * (from + (i + 0.5) * h - t0));
+      const share = h / figure8S(l0 + pace * (from + (i + 0.5) * h - t0));
       if (done + share >= 1) return from + (i + (1 - done) / share) * h;
       done += share;
     }

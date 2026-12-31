@@ -3373,7 +3373,7 @@ their own, and the source KCL does with W1a point 2's branch fold.
    partition's crossing watch (a 555 registers NE555 point 5's thresholds on
    pins 2, 4 and 6 instead, and on a stepped partition whatever its supply),
    so it is re-evaluated at the crossing instant
-   (accepted only at `t > now + 1e-15`), not at the next unrelated event. An
+   (accepted at `t > now + 1e-15`, W1a point 4), not at the next unrelated event. An
    output-capable pin is not watched: its level never changes the kind's
    result (the 74ls245 aside, rule 3), and it sits on its own driver. A
    stepped partition instead re-reads every IC reading a node that moved,
@@ -4268,15 +4268,30 @@ records").
    as a share of VCC under the reference in force, so CTL moves the curve
    along with the threshold.
 
-   TRIG is read at eight instants (`ne555::LOOKS_S`, 0 to 800 ns after the
-   latch turned) with a straight line between them. On a fixed node or in a
-   closed form they are told ahead at the instant of the set, with no event of
-   their own (`DriverRequest::Ahead`, `PartitionSolver::node_ahead`); a TRIG in
-   a stepped partition is read at each in turn until the delay would be over by
-   the next. What the circuit does to a TRIG told ahead after the latch turned
-   is not seen: the delay stays what it was. A TRIG that comes back up counts
-   for as far as it went. The curve is read once a set: with OUT already HIGH or
-   on its way there, nothing is waited for.
+   On a fixed node or in a closed form TRIG, CTL and pin 8 are told ahead at
+   the instant of the set (`DriverRequest::Ahead`,
+   `PartitionSolver::node_ahead`), at 14 instants 0 to 1000 ns on
+   (`ne555::LOOKS_S`), with a straight line between them and on past the last;
+   it makes no event of its own. What was told holds until something changes
+   it, so a chip read again before its output is due (a source's ramp ending, a
+   step on CTL or the supply, another chip's DIS on the capacitor) asks again
+   from there, keeps the share it has done, and moves its request if that is
+   more than 3 ns off (`RETOLD_S`). One that reads nothing new keeps its
+   request and its token.
+
+   With any of the three in a stepped partition the chip reads TRIG as it goes
+   (`Ahead::Read`): 2 ns after the set for its pace, then each time after about
+   twice as long as it has come and no more than 0.7 of what is left, until the
+   end is within 2 ns. Those reads are events the partition steps to. A read at
+   an event in between counts where TRIG is where it was going to within 1 % of
+   the supply, and where it is off both that and where it stood, something
+   stepped it: it had gone on as it was until then.
+
+   The two agree with the curve integrated over TRIG's exact path within 3 and
+   8 ns (`ne555-delay.test.ts`). A TRIG that comes back up counts for as far as
+   it went. The curve is read once a set: with OUT already HIGH or on its way
+   there, nothing is waited for. A supply lost on the way takes the set back to
+   its start.
 
    A latch that goes back before its request is due cancels it (W1d point
    2), so an output shows no HIGH pulse under 500 ns and no LOW one under
@@ -8742,6 +8757,12 @@ Recorded at the W1g integration. None changes a rule above until it lands.
    W1g, once the cycle quiesces the slow settle runs, and a latch due at
    once starts another cycle at the same instant (W1g point 14).
 4. **Crossings.** A threshold crossing is accepted only at `t > now + 1e-15`.
+   A closed form's root nearer than that is one of two things
+   (`closed_form::Partition::due`). The way back over the reference just
+   landed on is the landing's own echo and is dropped. Any other is a crossing
+   of its own, such as a second chip's reference a few nV past the first's,
+   and is moved to the first instant the kernel takes: dropped, it would not
+   come again, and the chip would wait for it for good.
 5. **Advance.** Process every event with `t <= t_end`, then set time to
    `t_end`. A superseded event at the head of the heap (a stale token or
    version) is dropped between instants, as its handler would drop it

@@ -194,8 +194,8 @@ pub mod ic {
     pub const EEPROM: f64 = 3.0;
     pub const NE555: f64 = 4.0;
     /// A 555's values: the latch, and a set still waiting to know its delay
-    /// (`ne555::SetWait`: since, seen, depths; NaN for none).
-    pub const NE555_LEN: usize = 3 + crate::digital::ne555::LOOKS_S.len() + 1;
+    /// (`ne555::SetWait::values`; NaN for none).
+    pub const NE555_LEN: usize = 1 + crate::digital::ne555::SetWait::LEN;
 
     /// A driver mode: `-1` none, `0` Hi-Z, `1` high, `2` low.
     pub fn mode(m: Option<Mode>) -> f64 {

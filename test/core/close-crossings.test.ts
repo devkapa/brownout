@@ -56,3 +56,29 @@ describe("two 555s on one fast timing capacitor, a bypass capacitor on one's CTL
     expect(many).toEqual(one);
   });
 });
+
+describe("Schmitt gates on supplies a few nV apart, one fast edge on their inputs", () => {
+  it.each([0, 2e-9, 1e-8, 1e-7, 1e-6])("%d V apart: every gate follows every edge", (apart) => {
+    const pins = ["1a", "1y", "2a", "2y", "3a", "3y", "gnd", "4y", "4a", "5y", "5a", "6y", "6a", "vcc"];
+    const [r, c, per] = [1e3, 1e-11, 4.4e-6];
+    const gates = [0, 1, 2];
+    const board = {
+      components: [
+        P("g", "pulse_gen", ["pos", "neg"], { v1: 0, v2: 5, td: per / 4, tr: 1e-9, tf: 1e-9, pw: per / 2, per }),
+        P("r", "resistor", ["a", "b"], { resistance: r }), P("c", "capacitor", ["a", "b"], { capacitance: c }),
+        ...gates.flatMap((i) => [P(`v${i}`, "voltage_source", ["pos", "neg"], { voltage: 5 + i * apart }), P(`u${i}`, "74hc14", pins)]),
+      ],
+      wires: [...W("g.pos", "r.a"), ...W("r.b", "c.a", ...gates.map((i) => `u${i}.1a`)), ...W("g.neg", "c.b", ...gates.flatMap((i) => [`v${i}.neg`, `u${i}.gnd`])), ...gates.flatMap((i) => W(`v${i}.pos`, `u${i}.vcc`))],
+    } as unknown as Circuit;
+    const e = new CoreEngine();
+    e.load(board);
+    for (let half = 1; half <= 12; half++) {
+      e.advance(per * (half / 2 + 0.2));
+      const v = e.getNetV();
+      const high = gates.map((i) => v[e.getNetIdForPin(`u${i}`, "1y")!]! > 2.5);
+      // The input is HIGH over the odd halves' ends, and a gate inverts it.
+      expect(high, `half ${half}`).toEqual(gates.map(() => half % 2 === 0));
+    }
+    e.dispose();
+  });
+});

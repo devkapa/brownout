@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import type { Circuit } from "../../src/circuit/types.js";
 import { CoreEngine } from "../../src/core/engine.js";
 import { initCore } from "../../src/core/wasm.js";
-import { NE555_DELAYS } from "./equivalence/ne555-delays.js";
+import { NE555_DELAYS, figure8S } from "./equivalence/ne555-delays.js";
 
 beforeAll(async () => {
   await initCore();
@@ -187,6 +187,132 @@ describe("the NE555's switching delay", () => {
     late.forEach((t, k) => expect(Math.abs(t - (11 + k + phase))).toBeLessThan(2e-4));
   });
 
+  /** When OUT follows a set, seconds after it: `level(t)` of VCC is where TRIG stands, on the datasheet's curve alone. */
+  const byTheCurve = (level: (t: number) => number) => {
+    const [h, deepest] = [1e-10, { is: 0 }];
+    let done = 0;
+    for (let t = 0; ; t += h) {
+      deepest.is = Math.max(deepest.is, 1 / 3 - level(t + h / 2));
+      done += h / figure8S(1 / 3 - deepest.is);
+      if (done >= 1) return t + h;
+    }
+  };
+  /** The flip-flop's set and OUT's rise after it. OUT comes LOW through RST, let go at 1 us; THR is at ground. */
+  const setAndRise = (parts: Part[], wires: ReturnType<typeof W>[], options?: { forceStepped: boolean }) => {
+    const c = circuit(
+      [chip("t"), P("rst", "pulse_gen", ["pos", "neg"], { v1: 0, v2: 4, td: 1e-6, tr: 1e-9, tf: 1e-9, pw: 1, per: 2 }), R("rl", 10_000), ...parts],
+      [W("rst.pos", "t.4"), W("t.3", "rl.a"), W("t.1", "t.6", "rst.neg", "rl.b"), ...wires],
+    );
+    const at = (to: number, read: (e: CoreEngine) => void) => {
+      const e = new CoreEngine();
+      e.load(c, undefined, options);
+      e.enableTrace(true);
+      e.advance(to);
+      expect(e.lastAdvanceFailure ?? null).toBeNull();
+      read(e);
+      e.dispose();
+    };
+    let set = 0;
+    at(2e-5, (e) => (set = e.readTrace().find((x) => x.key === "t" && x.value === 1 && x.t > 0)!.t));
+    let [low, high] = [set, set + 3e-6];
+    while (high - low > 1e-10) {
+      const mid = (low + high) / 2;
+      at(mid, (e) => (e.getNetV()[e.getNetIdForPin("t", "3")!]! > 2 ? (high = mid) : (low = mid)));
+    }
+    return { set, rise: high - set };
+  };
+
+  // TRIG falls through an RC behind a ramp that ends, at `v2`, while the output is still on its way.
+  it.each([
+    [1.2, 1e-11, false, 3e-9], [1.5, 1e-11, false, 3e-9], [1.6, 1e-10, false, 3e-9], [1.6, 1e-9, false, 3e-9],
+    [1.2, 1e-11, true, 8e-9], [1.5, 1e-11, true, 8e-9], [1.6, 1e-10, true, 8e-9],
+  ])("keeps the datasheet's time where TRIG falls to %d V behind %d F and stops (stepped: %s)", (v2, cap, forceStepped, within) => {
+    const [t0, dur, tau] = [5e-6, 1e-6, 1000 * cap];
+    const { set, rise } = setAndRise(
+      [P("v", "voltage_source", ["pos", "neg"], { voltage: 5 }), P("g", "pulse_gen", ["pos", "neg"], { v1: 5, v2, td: t0, tr: dur, tf: 1e-9, pw: 1, per: 2 }), R("rq", 1000), C("cq", cap)],
+      [W("v.pos", "t.8"), W("t.1", "v.neg", "g.neg", "cq.b"), W("g.pos", "rq.a"), W("rq.b", "t.2", "cq.a")],
+      { forceStepped },
+    );
+    const slope = (v2 - 5) / dur;
+    const ramped = (u: number) => 5 + slope * (u - tau * -Math.expm1(-u / tau));
+    const trig = (t: number) => (t < t0 + dur ? ramped(t - t0) : v2 + (ramped(dur) - v2) * Math.exp(-(t - t0 - dur) / tau));
+    expect(Math.abs(rise - byTheCurve((t) => trig(set + t) / 5))).toBeLessThan(within);
+  });
+
+  it("follows a supply that rises while the output is on its way", () => {
+    // TRIG stands at 1.6 V. VCC goes from 4.5 V, a third of which is under it, to 9 V in 1 us.
+    const { set, rise } = setAndRise(
+      [P("vs", "pulse_gen", ["pos", "neg"], { v1: 4.5, v2: 9, td: 1e-5, tr: 1e-6, tf: 1e-9, pw: 1, per: 2 }), P("vt", "voltage_source", ["pos", "neg"], { voltage: 1.6 })],
+      [W("vs.pos", "t.8"), W("t.1", "vs.neg", "vt.neg"), W("vt.pos", "t.2")],
+    );
+    expect(Math.abs(rise - byTheCurve((t) => 1.6 / (4.5 + 4.5 * Math.min(1, (set + t - 1e-5) / 1e-6))))).toBeLessThan(3e-9);
+  });
+
+  it("starts a set again when its supply comes back", () => {
+    // TRIG goes to ground at 10 us; the supply is away from 50 ns into the set for 1 us.
+    const back = 1e-5 + 5e-8 + 1e-6 + 2e-9;
+    const c = circuit(
+      [chip("t"), P("vs", "pulse_gen", ["pos", "neg"], { v1: 5, v2: 0, td: 1e-5 + 5e-8, tr: 1e-9, tf: 1e-9, pw: 1e-6, per: 2 }), P("g", "pulse_gen", ["pos", "neg"], { v1: 5, v2: 0, td: 1e-5, tr: 1e-9, tf: 1e-9, pw: 1, per: 2 }), P("rst", "pulse_gen", ["pos", "neg"], { v1: 0, v2: 5, td: 1e-6, tr: 1e-9, tf: 1e-9, pw: 1, per: 2 }), R("rl", 10_000)],
+      [W("vs.pos", "t.8"), W("t.1", "t.6", "vs.neg", "g.neg", "rst.neg", "rl.b"), W("g.pos", "t.2"), W("rst.pos", "t.4"), W("t.3", "rl.a")],
+    );
+    const out = [1e-7, 1.3e-7].map((after) => {
+      const e = new CoreEngine();
+      e.load(c);
+      e.advance(back + after);
+      const v = e.getNetV()[e.getNetIdForPin("t", "3")!]!;
+      e.dispose();
+      return v;
+    });
+    expect(out[0]).toBeLessThan(0.5);
+    expect(out[1]).toBeGreaterThan(4.5);
+  });
+
+  it.each([false, true])("goes on with a set across an edit made during it (stepped: %s)", (forceStepped) => {
+    const board = astable(1000, 1000, 1e-7);
+    const edited = circuit([...(board.components as unknown as Part[]), R("other", 1000)], [board.wires as unknown as ReturnType<typeof W>, W("v.pos", "other.a"), W("v.neg", "other.b")]);
+    const trace = (e: CoreEngine) => e.readTrace().filter((x) => x.key === "t" && x.t > 0).map((x) => x.t);
+    const run = (cut?: number) => {
+      const e = new CoreEngine();
+      e.load(board, undefined, { forceStepped });
+      e.enableTrace(true);
+      let before: number[] = [];
+      if (cut !== undefined) {
+        e.advance(cut);
+        before = trace(e);
+        e.load(edited, undefined, { forceStepped });
+        e.enableTrace(true);
+      }
+      e.advance(6e-4);
+      expect(e.lastAdvanceFailure ?? null).toBeNull();
+      const all = [...before, ...trace(e).filter((t) => cut === undefined || t > cut)];
+      e.dispose();
+      return all;
+    };
+    const whole = run();
+    // The first set: HIGH, LOW, then this one, about 1.2 us before OUT.
+    for (const into of [1e-9, 3e-7, 9e-7]) {
+      const parts = run(whole[1]! + into);
+      expect(parts.length).toBe(whole.length);
+      expect(Math.max(...parts.map((t, k) => Math.abs(t - whole[k]!)))).toBeLessThan(forceStepped ? 1e-8 : 1e-10);
+    }
+  });
+
+  it("switches a second chip on the same capacitor with the first, whatever is on one's CTL", () => {
+    // Its reference is the first's to a few nV. The capacitor used to be turned round before it got there.
+    for (const [parts, wires] of [[[R("rx", 1000)], [W("t.5", "rx.a")]], [[R("rx", 1000)], [W("x.5", "rx.a")]], [[C("cx", 1e-9)], [W("t.5", "cx.a"), W("v.neg", "cx.b")]]] as [Part[], ReturnType<typeof W>[]][]) {
+      const c = circuit([supply, chip("t"), chip("x"), R("ra", 1000), R("rb", 1000), C("ct", 1e-7), ...parts], [W("v.pos", "t.8", "t.4", "x.8", "x.4", "ra.a"), W("v.neg", "t.1", "x.1", "ct.b"), W("t.7", "ra.b", "rb.a"), W("rb.b", "ct.a", "t.2", "t.6", "x.2", "x.6"), ...wires]);
+      const e = new CoreEngine();
+      e.load(c);
+      e.enableTrace(true);
+      e.advance(5e-3);
+      const [t, x] = ["t", "x"].map((key) => e.readTrace().filter((y) => y.key === key && y.t > 2e-4).map((y) => y.t));
+      e.dispose();
+      expect(t!.length).toBeGreaterThan(40);
+      expect(x!.length).toBe(t!.length);
+      x!.forEach((at, k) => expect(Math.abs(at - t![k]!)).toBeLessThan(1e-9));
+    }
+  });
+
   it("moves OUT and DIS together, the delay after the comparator", () => {
     // 10 nF charged through 10 k: THR reaches 2/3 at RC ln 3.
     const c = circuit([supply, chip("t"), R("r", 10_000), C("c", 1e-8), R("p", 1000)], [...power, W("v.pos", "r.a", "p.a"), W("r.b", "t.6", "c.a"), W("t.2", "v.pos"), W("p.b", "t.7"), W("v.neg", "c.b")]);
@@ -218,5 +344,67 @@ describe("the NE555's switching delay", () => {
     const [first, second] = flips(c, 1e-2);
     expect(first! / (1330e-6 * Math.log(1.5))).toBeCloseTo(1, 7);
     expect(second! / (1330e-6 * Math.log(3))).toBeCloseTo(1, 7);
+  });
+});
+
+describe("random boards of two to four 555s on one timing capacitor", () => {
+  /** Mulberry32. */
+  const random = (seed: number) => () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+
+  it("all switch together, at the period the resistors, the capacitor and the delays give, and none is lost", () => {
+    const r = random(20261231);
+    const log = (a: number, b: number) => a * (b / a) ** r();
+    const pick = <X>(...of: X[]) => of[Math.floor(r() * of.length)]!;
+    for (let n = 0; n < 40; n++) {
+      // A third of them with a time constant near the delays themselves.
+      const [vs, ra, rb, ct] = [pick(5, 9, 12, 15), log(700, 5e4), log(200, n % 3 ? 5e4 : 2e3), log(1e-10, n % 3 ? 1e-7 : 1e-9)];
+      const ids = ["t", "x", "y", "z"].slice(0, pick(2, 3, 4));
+      const parts = [P("v", "voltage_source", ["pos", "neg"], { voltage: vs }), R("ra", ra), R("rb", rb), C("ct", ct)];
+      const wires = [W("v.neg", "ct.b"), W("v.pos", "ra.a"), W("t.7", "ra.b", "rb.a"), W("rb.b", "ct.a")];
+      let settled = 0;
+      const on: string[] = [];
+      for (const id of ids) {
+        parts.push(chip(id));
+        wires.push(W("v.pos", `${id}.8`, `${id}.4`), W("v.neg", `${id}.1`), W("ct.a", `${id}.2`, `${id}.6`));
+        const ctl = pick("open", "capacitor", "loose resistor");
+        on.push(ctl);
+        if (ctl === "capacitor") {
+          const c = log(1e-9, 1e-8);
+          settled = Math.max(settled, 25 * 3334 * c);
+          parts.push(C(`cc${id}`, c));
+          wires.push(W(`${id}.5`, `cc${id}.a`), W("v.neg", `cc${id}.b`));
+        } else if (ctl === "loose resistor") {
+          parts.push(R(`r${id}`, 1000));
+          wires.push(W(`${id}.5`, `r${id}.a`));
+        }
+      }
+      // Every reference is a third and two thirds of the supply once CTL's capacitor has charged.
+      const pin = timing(ra, rb, ct);
+      const [foot, tauH, tauL] = [10 / (10 + ra), pin.high[1], pin.low[1]];
+      const d = setS({ from: 1 / 3, to: foot, tauS: tauL, vs: 1 });
+      const bottom = foot + (1 / 3 - foot) * Math.exp(-d / tauL);
+      const top = 1 - (1 / 3) * Math.exp(-T_RESET / tauH);
+      const period = d + tauH * Math.log(3 * (1 - bottom)) + T_RESET + tauL * Math.log((top - foot) / (1 / 3 - foot));
+      const board = `board ${n}: ${vs} V, ${ra.toPrecision(4)}, ${rb.toPrecision(4)}, ${ct.toPrecision(3)} F, CTL ${on.join(", ")}`;
+
+      const e = new CoreEngine();
+      e.load(circuit(parts, wires));
+      e.enableTrace(true);
+      e.advance(settled + 12 * period);
+      expect(e.lastAdvanceFailure ?? null, board).toBeNull();
+      const [first, ...others] = ids.map((id) => e.readTrace().filter((y) => y.key === id && y.t > settled + period).map((y) => y.t));
+      e.dispose();
+      expect(first!.length, board).toBeGreaterThan(19);
+      expect(Math.abs((first![18]! - first![0]!) / (9 * period) - 1), board).toBeLessThan(1e-6);
+      for (const other of others) {
+        expect(other.length, board).toBe(first!.length);
+        expect(Math.max(...other.map((t, k) => Math.abs(t - first![k]!))), board).toBeLessThan(2e-8);
+      }
+    }
   });
 });
