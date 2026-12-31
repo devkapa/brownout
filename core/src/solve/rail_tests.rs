@@ -21584,6 +21584,56 @@ fn a_logic_input_on_a_static_hub_divider_is_a_rail_threshold_at_its_level() {
 }
 
 #[test]
+fn a_node_many_chips_read_alike_is_solved_against_its_levels_once() {
+    // Two LS00s read nodes 3 and 4, on one supply: one search for each node.
+    // Nothing that sets a level or a power window may differ within a group.
+    let mut logic = [0usize; 12];
+    logic[0] = 3;
+    logic[3] = 4;
+    let mut other = logic;
+    other[1] = 2;
+    let p = program(5, vec![
+        battery(0, 1, 0, 5.0, 1.0),
+        resistor(1, 1, 2, 1000.0),
+        resistor(2, 1, 3, 500.0),
+        resistor(3, 3, 0, 333.55),
+        resistor(4, 4, 0, 10000.0),
+        ls00(5, 1, 0, logic, 1e-9, 0),
+        ls00(6, 1, 0, other, 1e-9, 4),
+    ]);
+    let rig = Rig::load(&p).unwrap();
+    let ics: Vec<(usize, digital::IcRecord)> = rig.s().ics.iter().cloned().collect();
+    let groups = |ics: &[(usize, digital::IcRecord)]| -> Vec<(u32, Vec<usize>)> { super::hub::logic_groups(ics, &[0, 1], &[0, 1]).iter().map(|g| (g.ic, g.nodes.clone())).collect() };
+    let nodes = |i: usize| {
+        let mut nodes: Vec<usize> = ics[i].1.logic.iter().map(|pin| pin.node).collect();
+        nodes.sort_unstable();
+        nodes.dedup();
+        nodes
+    };
+    let mut both = [nodes(0), nodes(1)].concat();
+    both.sort_unstable();
+    both.dedup();
+    assert!(both.contains(&3) && both.contains(&4) && both.contains(&2));
+    assert_eq!(groups(&ics), vec![(0, both)]);
+    let changes: [fn(&mut digital::IcRecord); 9] = [
+        |ic| ic.vcc.node = 2,
+        |ic| ic.gnd.node = 4,
+        |ic| ic.vcc_min -= 1.0,
+        |ic| ic.vcc_max += 1.0,
+        |ic| ic.vih = Some(3.0),
+        |ic| ic.vil = Some(0.5),
+        |ic| ic.schmitt = Some((1.7, 0.9)),
+        |ic| ic.nominal += 1.0,
+        |ic| ic.cmos_ratio = !ic.cmos_ratio,
+    ];
+    for (i, change) in changes.into_iter().enumerate() {
+        let mut apart = ics.clone();
+        change(&mut apart[1].1);
+        assert_eq!(groups(&apart), vec![(0, nodes(0)), (1, nodes(1))], "change {i}");
+    }
+}
+
+#[test]
 fn a_cells_rail_solves_by_the_instant_its_crossings_were_searched_to_however_near() {
     // CAD-3: on a draining cell's coupled path every closed-form crossing is
     // searched only to `cell_until` (`schedule_driven_crossing`), the drift

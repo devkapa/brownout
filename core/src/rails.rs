@@ -1229,6 +1229,13 @@ impl ExpSum<'_> {
         if self.stays_clear(until) {
             return None;
         }
+        self.search_until(rising, until)
+    }
+
+    /// [`Self::first_crossing_until`] without asking first whether it can be
+    /// ruled out: for a caller that asked [`Self::reach`] once for several
+    /// sums of the same terms.
+    pub fn search_until(&self, rising: bool, until: f64) -> Option<f64> {
         begin_search();
         // The windowed search runs to the growth horizon alone (infinity
         // without a growing mode) and its root is filtered by `until`
@@ -1243,38 +1250,42 @@ impl ExpSum<'_> {
         found.filter(|_| !out)
     }
 
-    /// Whether the sum provably keeps its sign over `[0, until]`, from what
-    /// each term can move by at most there, with no exponential taken: `|e^(fτ)
-    /// - 1| <= min(1, |f|τ)`, `φ_k(τ) <= min(τ, 1/k)`, and `J` is `φ_k`
-    /// decayed at `f`, so at most `φ_k(τ) min(τ, 1/|f|)`. A growing mode, or
-    /// a value that is not finite, proves nothing. Most searches on a supply
-    /// that is solved again long before the crossing end here.
+    /// Whether the sum provably keeps its sign over `[0, until]`.
     fn stays_clear(&self, until: f64) -> bool {
-        let (mut at0, mut down, mut up, mut scale) = (self.c0, 0.0, 0.0, self.c0.abs());
+        self.reach(until).is_some_and(|r| r.clears(self.c0))
+    }
+
+    /// What the terms are at 0 and can move by at most over `[0, until]`,
+    /// from what each can there, with no exponential taken: `|e^(fτ) - 1| <=
+    /// min(1, |f|τ)`, `φ_k(τ) <= min(τ, 1/k)`, and `J` is `φ_k` decayed at
+    /// `f`, so at most `φ_k(τ) min(τ, 1/|f|)`. `None` for a growing mode or a
+    /// value that is not finite, which prove nothing. Most searches on a
+    /// supply that is solved again long before the crossing end at
+    /// [`Reach::clears`].
+    pub fn reach(&self, until: f64) -> Option<Reach> {
+        let mut r = Reach { at0: 0.0, down: 0.0, up: 0.0, scale: 0.0 };
         for &(a, b) in self.terms {
             let within = |rate: f64| until.min(1.0 / rate);
             let moved = match b {
                 Basis::Exp(f) if f < 0.0 => {
-                    at0 += a;
-                    scale += a.abs();
+                    r.at0 += a;
+                    r.scale += a.abs();
                     -a * (-f * until).min(1.0)
                 }
                 Basis::Phi(k) if k >= 0.0 => a * within(k),
                 Basis::J(f, k) if f < 0.0 && k >= 0.0 => a * within(k) * within(-f),
-                _ => return false,
+                _ => return None,
             };
             if moved < 0.0 {
-                down -= moved;
+                r.down -= moved;
             } else {
-                up += moved;
+                r.up += moved;
             }
             if moved.is_nan() {
-                return false;
+                return None;
             }
         }
-        // Clear by far more than the search's own rounding.
-        let clear = |room: f64| at0.abs() > room * (1.0 + 1e-8) + 1e-12 * scale;
-        if at0 < 0.0 { clear(up) } else { clear(down) }
+        Some(r)
     }
 
     /// The sum by rate: `c0 + sum d φ_λ(τ) + sum q ψ_λ(τ)`, `e^(fτ) = 1 + f
@@ -1433,7 +1444,11 @@ impl ExpSum<'_> {
     /// coupled path, whose falling line turns it back long after, CLK.)
     #[allow(clippy::too_many_arguments)]
     fn reach_pieces(&self, lim: f64, turns: &[f64], dir: f64, a: f64, ga: f64, slow: f64, fast: f64, until: f64) -> Option<f64> {
-        let (mut a, mut ga) = (a, ga);
+        // Where the sum is certainly short of 0 (`falls_short`) it is not
+        // evaluated: `ga` is then `None`, and taken only once the piece from
+        // `a` is found to hold the crossing.
+        let (mut a, mut ga) = (a, Some(ga));
+        let within = |a: f64, ga: Option<f64>, b: f64, gb: f64| self.newton(dir, a, b, ga.unwrap_or_else(|| dir * self.at(a)), gb);
         // A value that is not finite establishes no root, and nothing past
         // it can be evaluated either.
         for &c in turns {
@@ -1442,43 +1457,89 @@ impl ExpSum<'_> {
             }
             if c >= until {
                 let gu = dir * self.at(until);
-                return (gu >= 0.0 && gu.is_finite()).then(|| self.newton(dir, a, until, ga, gu));
+                return (gu >= 0.0 && gu.is_finite()).then(|| within(a, ga, until, gu));
+            }
+            if self.falls_short(dir, c) {
+                (a, ga) = (c, None);
+                continue;
             }
             let gc = dir * self.at(c);
             if !gc.is_finite() {
                 return None;
             }
             if gc >= 0.0 {
-                return Some(self.newton(dir, a, c, ga, gc));
+                return Some(within(a, ga, c, gc));
             }
-            a = c;
-            ga = gc;
+            (a, ga) = (c, Some(gc));
         }
         if !(lim > 0.0) {
             return None;
         }
         let horizon = if slow.is_finite() { a + 128.0 / slow } else { f64::INFINITY };
         let mut w = if fast > 0.0 { 1.0 / fast } else { 1e-9 }.max(a * 1e-3);
+        let clear = self.clear_until(dir);
         for _ in 0..2200 {
             let b = (a + w).min(until);
             if !(b > a && b.is_finite()) || (a > horizon && lim.is_finite()) {
                 return None;
             }
-            let gb = dir * self.at(b);
-            if !gb.is_finite() {
-                return None;
-            }
-            if gb >= 0.0 {
-                return Some(self.newton(dir, a, b, ga, gb));
-            }
+            let gb = if b < clear || self.falls_short(dir, b) {
+                None
+            } else {
+                let gb = dir * self.at(b);
+                if !gb.is_finite() {
+                    return None;
+                }
+                if gb >= 0.0 {
+                    return Some(within(a, ga, b, gb));
+                }
+                Some(gb)
+            };
             if b == until {
                 return None;
             }
-            a = b;
-            ga = gb;
+            (a, ga) = (b, gb);
             w *= 2.0;
         }
         None
+    }
+
+    /// How long `dir` times a sum of `φ_k` alone (a rail's path) is certainly
+    /// below 0: what it is short of it now, over every rate that takes it
+    /// there, none of which grows. 0 where that says nothing.
+    fn clear_until(&self, dir: f64) -> f64 {
+        let mut rate = 0.0;
+        for &(a, b) in self.terms {
+            match b {
+                Basis::Phi(k) if k >= 0.0 => rate += (dir * a).max(0.0),
+                _ => return 0.0,
+            }
+        }
+        -dir * self.c0 / rate * (1.0 - 1e-9)
+    }
+
+    /// Whether `dir` times the sum at `tau` is certainly below 0, by more than
+    /// it rounds there, from bounds that take no exponential: `x = kτ >= 0`
+    /// has `1 / (1 + x) <= φ_k(τ) / τ <= min(1 / (1 + x / 2), 1 / x)`, `e^(-x)`
+    /// lies between `max(1 - x, 0)` and `1 / (1 + x)`, and `J(f, k, τ)` between
+    /// 0 and `φ_k(τ) min(τ, 1 / |f|)`. A growing mode proves nothing.
+    fn falls_short(&self, dir: f64, tau: f64) -> bool {
+        let (mut most, mut scale) = (dir * self.c0, self.c0.abs());
+        for &(a, b) in self.terms {
+            let phi = |k: f64| (tau / (1.0 + 0.5 * k * tau)).min(1.0 / k);
+            let (lo, hi) = match b {
+                Basis::Phi(k) if k >= 0.0 => (tau / (1.0 + k * tau), phi(k)),
+                Basis::Exp(f) if f < 0.0 => ((1.0 + f * tau).max(0.0), 1.0 / (1.0 - f * tau)),
+                Basis::J(f, k) if f < 0.0 && k >= 0.0 => (0.0, phi(k) * tau.min(-1.0 / f)),
+                _ => return false,
+            };
+            let c = dir * a;
+            most += if c >= 0.0 { c * hi } else { c * lo };
+            scale += a.abs() * hi;
+        }
+        let short = most < -1e-12 * scale;
+        debug_assert!(!short || dir * self.terms.iter().fold(self.c0, |acc, &(a, b)| acc + a * b.at(tau)) < 0.0, "{} {:?} reaches 0 by {tau:e}", self.c0, self.terms);
+        short
     }
 
     /// The windowed search: windows doubling from a thousandth of the
@@ -1508,7 +1569,7 @@ impl ExpSum<'_> {
             let scale = self.c0.abs() + self.terms.iter().map(|&(a, b)| (a * b.at(0.0)).abs()).sum::<f64>();
             let eps = 64.0 * f64::EPSILON * scale;
             let shifted = ExpSum { c0: self.c0 + dir * eps, terms: self.terms };
-            let t = shifted.reach(-dir, 0.0, -(g0 + eps), h0, slow, until)?;
+            let t = shifted.reach_windows(-dir, 0.0, -(g0 + eps), h0, slow, until)?;
             if !(dir * self.at(t) < 0.0) {
                 let t1 = t.next_up();
                 if !(dir * self.at(t1) < 0.0) {
@@ -1520,7 +1581,7 @@ impl ExpSum<'_> {
             }
         };
         let gs = dir * self.at(start);
-        self.reach(dir, start, gs, h0, slow, until)
+        self.reach_windows(dir, start, gs, h0, slow, until)
     }
 
     /// The first `τ >= a` at which `dir` times the sum is at or past 0, given
@@ -1529,7 +1590,7 @@ impl ExpSum<'_> {
     /// never reach it, or up to `until`. A range that is not finite says
     /// nothing either way, and a value that is not finite ends the search:
     /// the sum can be followed no further.
-    fn reach(&self, dir: f64, a: f64, ga: f64, h0: f64, slow: f64, until: f64) -> Option<f64> {
+    fn reach_windows(&self, dir: f64, a: f64, ga: f64, h0: f64, slow: f64, until: f64) -> Option<f64> {
         let (mut a, mut ga, mut w) = (a, ga, h0.max(a * 1e-3));
         for _ in 0..4000 {
             if !ga.is_finite() || !(a < until) || search_out() {
@@ -1679,6 +1740,26 @@ impl ExpSum<'_> {
             }
         }
         hi
+    }
+}
+
+/// [`ExpSum::reach`]: the terms at 0, how far down and up they can move, and
+/// their scale.
+#[derive(Debug, Clone, Copy)]
+pub struct Reach {
+    at0: f64,
+    down: f64,
+    up: f64,
+    scale: f64,
+}
+
+impl Reach {
+    /// Whether `c0` and the terms together provably keep their sign, clear by
+    /// far more than the search's own rounding.
+    pub fn clears(&self, c0: f64) -> bool {
+        let at0 = c0 + self.at0;
+        let room = if at0 < 0.0 { self.up } else { self.down };
+        at0.abs() > room * (1.0 + 1e-8) + 1e-12 * (c0.abs() + self.scale)
     }
 }
 
@@ -2661,6 +2742,11 @@ pub fn soc_slopes(model: &BatteryModel, soc: f64) -> (f64, f64) {
 
 // ---- the CC rail capacitor as a known drive (Rails point 4) ---------------
 
+/// A term of a series this far under its sum, and every smaller one after it,
+/// leaves the sum as it stands: under half of the least step between doubles
+/// there, `2^-54` of them, so ending there changes no bit.
+const SERIES_END: f64 = 1e-17;
+
 /// `(e^z - 1) / z`, 1 at 0.
 fn phi1(z: f64) -> f64 {
     if z == 0.0 {
@@ -2673,12 +2759,10 @@ fn phi1(z: f64) -> f64 {
 /// `∫0^1 θ^n e^(zθ) dθ`, the n-th derivative of [`phi1`], for `z <= 0`.
 fn phi1_deriv(n: u32, z: f64) -> f64 {
     if z.abs() < 1.0 {
-        // `Σ z^j / (j! (n + j + 1))`: no cancellation below |z| = 1. A term
-        // that reached 0 adds nothing from there on (at `z = 0`, every call
-        // of `ramp_response` at `τ = 0`, all but the first).
+        // `Σ z^j / (j! (n + j + 1))`: no cancellation below |z| = 1.
         let (mut term, mut sum) = (1.0, 0.0);
         for j in 0..30u32 {
-            if term == 0.0 {
+            if f64::abs(term) < SERIES_END * sum {
                 break;
             }
             sum += term / f64::from(n + j + 1);
@@ -2716,6 +2800,9 @@ fn phi2(z: f64) -> f64 {
         // `Σ z^j / (j + 2)!`.
         let (mut term, mut sum) = (0.5, 0.0);
         for j in 0..30u32 {
+            if f64::abs(term) < SERIES_END * sum {
+                break;
+            }
             sum += term;
             term *= z / f64::from(j + 3);
         }
@@ -2791,6 +2878,9 @@ fn path_gap_raw(a: &CapSeg, b: &CapSeg, now: f64, until: f64) -> f64 {
 
 /// `∫0^t J(f, k, s) ds` (see [`ramp_response`]), for `f <= 0 <= k`.
 pub fn ramp_charge(f: f64, k: f64, t: f64) -> f64 {
+    if t == 0.0 {
+        return 0.0;
+    }
     t * t * t * phi2_divided(f * t, -k * t)
 }
 
@@ -2800,6 +2890,9 @@ pub fn ramp_charge(f: f64, k: f64, t: f64) -> f64 {
 /// of `exp_integral` in its rate, so `f = -k` (the capacitor and the rail at
 /// the same rate) needs no case of its own.
 pub fn ramp_response(f: f64, k: f64, t: f64) -> f64 {
+    if t == 0.0 {
+        return 0.0;
+    }
     t * t * phi1_divided(f * t, -k * t)
 }
 
@@ -3591,6 +3684,26 @@ mod tests {
     }
 
     #[test]
+    fn a_series_ended_early_has_the_bits_of_the_whole_one() {
+        let whole = |first: f64, next: &dyn Fn(u32) -> f64, share: &dyn Fn(u32) -> f64| {
+            let (mut term, mut sum) = (first, 0.0);
+            for j in 0..30u32 {
+                sum += term / share(j);
+                term *= next(j);
+            }
+            sum
+        };
+        let mut z = -1.0f64;
+        for i in 0..200_000u32 {
+            z = if i % 2 == 0 { -f64::from(i) / 200_000.0 } else { z * 1e-3 };
+            assert_eq!(phi2(z).to_bits(), whole(0.5, &|j| z / f64::from(j + 3), &|_| 1.0).to_bits(), "phi2({z:e})");
+            for n in [1, 2, 3, 4] {
+                assert_eq!(phi1_deriv(n, z).to_bits(), whole(1.0, &|j| z / f64::from(j + 1), &|j| f64::from(n + j + 1)).to_bits(), "phi1_deriv({n}, {z:e})");
+            }
+        }
+    }
+
+    #[test]
     fn the_ramp_charge_is_the_integral_of_the_ramp_response() {
         for (f, k, t) in [(-1e3, 2e3, 1e-3), (-1e3, 1e3, 1e-3), (-1e3, 1e3 * (1.0 + 1e-9), 1e-3), (-1e3, 1e-8, 1e-3), (-50.0, 0.0, 0.1), (-0.9, 2e3, 5e-7)] {
             let n = 20_000;
@@ -4152,6 +4265,47 @@ mod tests {
     }
 
     #[test]
+    fn a_sum_said_to_fall_short_does_and_most_that_do_are_said_to() {
+        // A rail's path to a level, and a pin on it to a threshold, at an
+        // instant from a nanosecond to a second on. As above, how often the
+        // bound decides is asserted too.
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut unit = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let (mut said, mut short, mut early) = (0, 0, 0);
+        for i in 0..20_000 {
+            let rates = [0; 4].map(|_| 10f64.powf(6.0 * unit()));
+            let mut a = |scale: f64| scale * (2.0 * unit() - 1.0) * 10f64.powf(-3.0 * unit());
+            let mut terms: Vec<(f64, Basis)> = rates.iter().map(|&k| (a(1.0) * k, Basis::Phi(k))).collect();
+            if i % 2 == 1 {
+                terms.extend([(a(5.0), Basis::Exp(-rates[0])), (a(1.0) * rates[1] * rates[0], Basis::J(-rates[0], rates[1]))]);
+            }
+            let s = ExpSum { c0: a(2.0), terms: &terms };
+            let tau = 10f64.powf(-9.0 * unit());
+            let dir = if unit() < 0.5 { 1.0 } else { -1.0 };
+            let below = dir * s.at(tau) < 0.0;
+            short += i32::from(below);
+            if s.falls_short(dir, tau) {
+                said += 1;
+                assert!(below, "{} {terms:?} at {tau:e}", s.c0);
+            }
+            let clear = s.clear_until(dir).min(1.0);
+            if clear > 0.0 {
+                early += 1;
+                assert!((0..200).all(|j| dir * s.at(clear * f64::from(j) / 200.0) < 0.0), "{} {terms:?} before {clear:e}", s.c0);
+            }
+        }
+        assert!(said * 10 > short * 8, "said of {said} of the {short} that fall short");
+        assert!(early > 4_000, "{early}");
+        let growing = ExpSum { c0: -1.0, terms: &[(1e-3, Basis::Phi(-5.0))] };
+        assert!(!growing.falls_short(1.0, 1e-6) && growing.clear_until(1.0) == 0.0, "a growing mode proves nothing");
+    }
+
+    #[test]
     fn any_sum_the_type_admits_is_searched_within_the_work_bound() {
         // FIXHANG (2), the property: random sums over the whole space the
         // type admits, decaying, line and growing modes, rates from 1e-9 to
@@ -4392,6 +4546,18 @@ impl crate::snapshot::HeapBytes for Basis {
             Basis::Phi(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
             Basis::J(f0, f1) => crate::snapshot::HeapBytes::heap_bytes(f0, w) + crate::snapshot::HeapBytes::heap_bytes(f1, w),
         }
+    }
+}
+
+impl crate::snapshot::HeapBytes for Reach {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.at0, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.down, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.up, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.scale, w); }
+        n
     }
 }
 

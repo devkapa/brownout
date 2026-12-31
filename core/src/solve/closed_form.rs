@@ -378,6 +378,8 @@ struct Partition {
     seg_f: f64,
     /// The asymptote `vc` heads towards under `seg_f`.
     seg_inf: f64,
+    /// [`vc_of`]'s last answer on a driven trajectory, `(version, t, vc)`.
+    vc_memo: std::cell::Cell<Option<(u64, f64, f64)>>,
     /// Bumped on every re-aim (events.rs's lazy-deletion contract): a
     /// `Crossing` scheduled under a stale version is silently dropped when
     /// popped.
@@ -758,6 +760,7 @@ impl ClosedFormSolver {
                 seg_vc0: 0.0,
                 seg_f: 0.0,
                 seg_inf: 0.0,
+                vc_memo: std::cell::Cell::new(None),
                 version: 0,
                 cross_local: 0,
                 cross_v: 0.0,
@@ -1166,7 +1169,7 @@ impl ClosedFormSolver {
     fn control_crossing(&self, slot: usize, now: f64, voltages: &[f64]) -> Option<(f64, usize, ControlRef, bool)> {
         let part = &self.parts[slot];
         let mut best: Option<(f64, usize, ControlRef, bool)> = None;
-        let mut terms: Vec<(f64, rails::Basis)> = Vec::new();
+        let mut terms: Vec<(f64, rails::Basis)> = Vec::with_capacity(32);
         for w in &part.controls {
             let Some(other) = self.slot(w.control.0).map(|s| &self.parts[s]).filter(|o| o.seg.is_some()) else { continue };
             debug_assert!(part.seg_t0.to_bits() == other.seg_t0.to_bits() || self.settled_control(w.control.0, &[part.global]), "partition {} and the CTL it is watched against were aimed at different instants", part.global);
@@ -1186,6 +1189,9 @@ impl ClosedFormSolver {
                 Some(d) if d.held => self.rail_until - part.seg_t0,
                 _ => f64::INFINITY,
             };
+            // The levels below differ in `c0` alone: how far the terms can
+            // move by then rules most of them out at once.
+            let reach = rails::ExpSum { c0: 0.0, terms: &terms }.reach(within);
             // A node standing on its reference (a power-on with both capacitors
             // empty), or held a hair past it there, has no root ahead on the
             // side its comparator answers to (THR above CTL, TRIG below half
@@ -1210,12 +1216,15 @@ impl ClosedFormSolver {
                     continue;
                 }
                 let c0 = if rising { c0 - level } else { c0 + level };
+                if reach.is_some_and(|r| r.clears(c0)) {
+                    continue;
+                }
                 let tau = match terms[..] {
                     [(a, rails::Basis::Exp(f))] => {
                         let ratio = -c0 / a;
                         (rising == (a < 0.0) && ratio > 0.0 && ratio < 1.0).then(|| ratio.ln() / f).filter(|&t| t <= within)
                     }
-                    _ => rails::ExpSum { c0, terms: &terms }.first_crossing_until(rising, within),
+                    _ => rails::ExpSum { c0, terms: &terms }.search_until(rising, within),
                 };
                 let Some(tau) = tau else { continue };
                 let held = drive.is_some_and(|d| d.held);
@@ -1226,8 +1235,11 @@ impl ClosedFormSolver {
                     best = Some((t, w.local, ControlRef { control: w.control, share: w.share, base, nudge }, up));
                 }
             }
-            let mut take = |c0: f64, terms: &[(f64, rails::Basis)], rising: bool, landed: bool| {
-                let Some(tau) = (rails::ExpSum { c0, terms }).first_crossing_until(rising, within) else { return };
+            let mut take = |c0: f64, terms: &[(f64, rails::Basis)], reach: Option<rails::Reach>, rising: bool, landed: bool| {
+                if reach.is_some_and(|r| r.clears(c0)) {
+                    return;
+                }
+                let Some(tau) = (rails::ExpSum { c0, terms }).search_until(rising, within) else { return };
                 let t = part.seg_t0 + tau;
                 if !accepts_crossing(t, now) || !best.is_none_or(|(bt, ..)| t < bt) {
                     return;
@@ -1239,19 +1251,22 @@ impl ClosedFormSolver {
             // A reset waits while CTL stands near pin 1 (`CTL_POWER_ON_V`): it
             // is due where THR stands that far above it.
             if side && ctl < ne555::CTL_POWER_ON_V {
-                take(c0 - ne555::CTL_POWER_ON_V - CROSS_NUDGE_V, &terms, true, true);
+                take(c0 - ne555::CTL_POWER_ON_V - CROSS_NUDGE_V, &terms, reach, true, true);
             }
             // And the 555 is read again where CTL leaves or comes there, or pin
             // 1 itself, wherever the node then stands.
+            let mut at = 0.0;
+            terms.clear();
+            Self::add_node_terms(other, w.control.1, 1.0, &mut at, &mut terms);
+            let reach = rails::ExpSum { c0: 0.0, terms: &terms }.reach(within);
             for level in [ne555::CTL_RESOLUTION_V, ne555::CTL_POWER_ON_V] {
                 if level == ne555::CTL_POWER_ON_V && !side {
                     continue;
                 }
                 let rising = ctl < level;
-                let mut c0 = -(voltages[w.gnd] + level) + if rising { -CROSS_NUDGE_V } else { CROSS_NUDGE_V };
-                terms.clear();
-                Self::add_node_terms(other, w.control.1, 1.0, &mut c0, &mut terms);
-                take(c0, &terms, rising, false);
+                let nudge = if rising { -CROSS_NUDGE_V } else { CROSS_NUDGE_V };
+                let c0 = -(voltages[w.gnd] + level) + nudge + at;
+                take(c0, &terms, reach, rising, false);
             }
         }
         best
@@ -2214,6 +2229,8 @@ impl ClosedFormSolver {
         part.seg_vc0 = s.seg_vc0;
         part.seg_f = s.seg_f;
         part.seg_inf = s.seg_inf;
+        // The version goes back, and the next aim takes one this memo has seen.
+        part.vc_memo.set(None);
         part.version = s.version;
         part.cross_local = s.cross_local;
         part.cross_v = s.cross_v;
@@ -3331,7 +3348,26 @@ fn gauss_legendre(a: f64, b: f64, rate: f64, g: impl Fn(f64) -> f64) -> f64 {
         .sum()
 }
 
+/// `part`'s capacitor's voltage at `t` on its trajectory. One rail event asks
+/// for it several times at its own instant (the coupling, the draws, the
+/// watches), and each driven mode takes three exponentials: the last answer
+/// is kept until the partition is aimed again.
 fn vc_of(part: &Partition, t: f64) -> f64 {
+    if part.drive.is_none() {
+        return vc_fresh(part, t);
+    }
+    if let Some((version, at, vc)) = part.vc_memo.get() {
+        if version == part.version && at.to_bits() == t.to_bits() {
+            debug_assert_eq!(vc.to_bits(), vc_fresh(part, t).to_bits(), "partition {} moved without a new version", part.global);
+            return vc;
+        }
+    }
+    let vc = vc_fresh(part, t);
+    part.vc_memo.set(Some((part.version, t, vc)));
+    vc
+}
+
+fn vc_fresh(part: &Partition, t: f64) -> f64 {
     let vc = vc_at(part.seg_f, part.seg_inf, part.seg_vc0, part.seg_t0, t);
     let vc = match &part.drive {
         Some(d) if d.follows() => {
@@ -4653,6 +4689,7 @@ impl crate::snapshot::HeapBytes for Partition {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.seg_vc0, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.seg_f, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.seg_inf, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.vc_memo, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.version, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.cross_local, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.cross_v, w); }

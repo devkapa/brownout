@@ -81,6 +81,8 @@ pub(super) struct Hub {
     pub ic_parts: Vec<Vec<usize>>,
     /// Every reader a rail scan queues (Rails point 3).
     pub scan_readers: Vec<DeviceId>,
+    /// What [`PartitionedSolver::each_logic_crossing`] solves, each once.
+    logic_groups: Rc<[LogicGroup]>,
     /// The direct devices (Rails point 2): resistor and switch contacts
     /// (`kcl_devices` position, contact index), junctions (index in
     /// `junctions`), rail capacitor leakages `(g, other node)`.
@@ -918,6 +920,7 @@ impl PartitionedSolver {
             reaim_cf,
             rail_ics,
             ic_parts,
+            logic_groups: logic_groups(&self.ics, &self.ic_position, &scan),
             scan_readers: scan.into_iter().map(|d| DeviceId(d as u32)).collect(),
             direct_contacts,
             direct_devices,
@@ -1038,8 +1041,13 @@ impl PartitionedSolver {
         let rail = self.hub.as_ref().unwrap().node;
         let mut out: Vec<(usize, f64, f64)> = Vec::new();
         for (_, ic) in &self.ics {
-            let control = [digital::NE555_CV, digital::NE555_TRIG, digital::NE555_THR];
-            for node in [ic.vcc.node, ic.gnd.node].into_iter().chain(control.into_iter().filter(|_| ic.ctl).map(|i| ic.logic[i].node)) {
+            let node_of = |i: usize| ic.logic[i].node;
+            let nodes = if ic.ctl {
+                &[ic.vcc.node, ic.gnd.node, node_of(digital::NE555_CV), node_of(digital::NE555_TRIG), node_of(digital::NE555_THR)][..]
+            } else {
+                &[ic.vcc.node, ic.gnd.node]
+            };
+            for &node in nodes {
                 if node == rail || self.fixed_node[node] || out.iter().any(|f| f.0 == node) {
                     continue;
                 }
@@ -1134,17 +1142,16 @@ impl PartitionedSolver {
     pub(super) fn each_logic_crossing(&self, u: f64, mut out: impl FnMut(f64)) {
         let Some(hub) = self.hub.as_ref() else { return };
         let du = 1e-3;
-        for &d in &hub.scan_readers {
-            let Some(&pos) = self.ic_position.get(d.0 as usize).filter(|&&p| p != u32::MAX) else { continue };
-            let ic = &self.ics[pos as usize].1;
+        for group in hub.logic_groups.iter() {
+            let ic = &self.ics[group.ic as usize].1;
             let (Some((av, sv)), Some((ag, sg))) = (self.supply_line(ic.vcc.node), self.supply_line(ic.gnd.node)) else { continue };
             let p0 = digital::power::ic_power(ic, av + sv * u, ag + sg * u);
             let p1 = digital::power::ic_power(ic, av + sv * (u + du), ag + sg * (u + du));
             if !p0.powered || !p1.powered {
                 continue;
             }
-            // The levels at `u` and `u + du`, pairwise (no list per IC: the
-            // battery SAP-1 asks this of its 60 scan readers at each of its
+            // The levels at `u` and `u + du`, pairwise (no list per group:
+            // the battery SAP-1 asks this of its scan readers at each of its
             // 21,000 rail events a simulated second).
             let mut th0 = [p0.vil, p0.vih, 0.0, 0.0];
             let mut th1 = [p1.vil, p1.vih, 0.0, 0.0];
@@ -1157,10 +1164,10 @@ impl PartitionedSolver {
             let (th0, th1) = (&th0[..levels], &th1[..levels]);
             // The most a level moves per volt of rail.
             let dt_max = th0.iter().zip(th1).map(|(t0, t1)| (t1 - t0).abs()).fold(0.0, f64::max) / du;
-            for pin in &ic.logic {
-                let (a, s) = match self.supply_line(pin.node) {
+            for &node in &group.nodes {
+                let (a, s) = match self.supply_line(node) {
                     Some(l) => l,
-                    None => (self.voltages[pin.node], 0.0),
+                    None => (self.voltages[node], 0.0),
                 };
                 // BATRT: a bound on `|slope|` below (the pin's and its
                 // ground's lines' difference, the levels' motion, and the
@@ -5790,6 +5797,42 @@ thread_local! {
     static SORTED: std::cell::RefCell<[(Vec<u64>, Vec<f64>); 3]> = const { std::cell::RefCell::new([(Vec::new(), Vec::new()), (Vec::new(), Vec::new()), (Vec::new(), Vec::new())]) };
 }
 
+/// Scan readers that read a node alike: on one supply, with the same power
+/// window and levels. A board's buses put one node on many of them, and it
+/// meets each level at one rail for all: `ic` is the first of them in `ics`,
+/// `nodes` every logic pin's among them, once.
+#[derive(Clone)]
+pub(super) struct LogicGroup {
+    pub(super) ic: u32,
+    pub(super) nodes: Vec<usize>,
+}
+
+pub(super) fn logic_groups(ics: &[(usize, digital::IcRecord)], position: &[u32], scan: &[usize]) -> Rc<[LogicGroup]> {
+    // All that `digital::power::ic_power` takes a verdict or a level from. A
+    // board has a rule of its own, and its window may be its host's.
+    let alike = |a: &digital::IcRecord, b: &digital::IcRecord| {
+        !digital::is_mcu_board(a.kind)
+            && !digital::is_mcu_board(b.kind)
+            && (a.vcc.node, a.gnd.node, a.plain, a.cmos_ratio) == (b.vcc.node, b.gnd.node, b.plain, b.cmos_ratio)
+            && (a.vcc_min, a.vcc_max, a.nominal) == (b.vcc_min, b.vcc_max, b.nominal)
+            && (a.vil, a.vih, a.schmitt) == (b.vil, b.vih, b.schmitt)
+    };
+    let mut groups: Vec<LogicGroup> = Vec::new();
+    for &d in scan {
+        let Some(&pos) = position.get(d).filter(|&&p| p != u32::MAX) else { continue };
+        let ic = &ics[pos as usize].1;
+        let at = groups.iter().position(|g| alike(&ics[g.ic as usize].1, ic)).unwrap_or_else(|| {
+            groups.push(LogicGroup { ic: pos, nodes: Vec::new() });
+            groups.len() - 1
+        });
+        let nodes = &mut groups[at].nodes;
+        nodes.extend(ic.logic.iter().map(|pin| pin.node));
+        nodes.sort_unstable();
+        nodes.dedup();
+    }
+    groups.into()
+}
+
 /// `v` sorted by `f64::total_cmp` and deduplicated. The rail's power edges
 /// and threshold kinks are listed again at every rail pass and rail event,
 /// and are nearly always the list the call before found (BAT-PERF: sorting
@@ -6019,6 +6062,7 @@ impl crate::snapshot::HeapBytes for Hub {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.rail_ics, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.ic_parts, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.scan_readers, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.logic_groups, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.direct_contacts, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.direct_devices, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.direct_nodes, w); }
@@ -6074,6 +6118,16 @@ impl crate::snapshot::HeapBytes for CcCrawl {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.events, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.moved_t, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.crawling, w); }
+        n
+    }
+}
+
+impl crate::snapshot::HeapBytes for LogicGroup {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.ic, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.nodes, w); }
         n
     }
 }
