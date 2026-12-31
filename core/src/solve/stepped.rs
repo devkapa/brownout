@@ -6132,7 +6132,7 @@ impl SteppedSolver {
         for &(k, nodes) in chips {
             let volts = nodes.map(|n| match self.node_owner.get(&n) {
                 Some(&(q, l)) if q == p => part.x[l],
-                Some(_) => voltages[n],
+                Some(_) => f64::NAN,
                 None => self.ramps.as_ref().and_then(|r| r.value(n, part.t, voltages)).unwrap_or(f64::NAN),
             });
             self.stretches[k].1.push(digital::ne555::Stretch { from: if afresh { part.t } else { part.prev_t }, to: part.t, volts });

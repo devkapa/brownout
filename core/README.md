@@ -4288,7 +4288,9 @@ records").
    come from there and no more than 0.7 of what is left, until the end is within
    2 ns. A corner is an event that sets the partition off afresh, a source that
    takes a new line, or a move of 1e-4 of the supply by what is outside it; the
-   partition is brought to it first.
+   partition is brought to it first. Where two of the nodes are in two stepped
+   partitions (pin 8 behind a resistor on its own capacitor), the set goes on
+   only from one instant both have come to to the next.
 
    What comes out is the curve integrated over TRIG's exact path within 2 ns in
    closed form, in any frames, and within 5 ns or so stepped plus what the

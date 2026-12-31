@@ -205,10 +205,10 @@ describe("the NE555's switching delay", () => {
       if (done >= 1) return t + h;
     }
   };
-  /** The flip-flop's set and OUT's rise after it. OUT comes LOW through RST, let go at 1 us; THR is at ground. */
+  /** The flip-flop's set and OUT's rise after it. OUT comes LOW through RST, let go at 4 us; THR is at ground. */
   const setAndRise = (parts: Part[], wires: ReturnType<typeof W>[], options?: { forceStepped: boolean }) => {
     const c = circuit(
-      [chip("t"), P("rst", "pulse_gen", ["pos", "neg"], { v1: 0, v2: 4, td: 1e-6, tr: 1e-9, tf: 1e-9, pw: 1, per: 2 }), R("rl", 10_000), ...parts],
+      [chip("t"), P("rst", "pulse_gen", ["pos", "neg"], { v1: 0, v2: 4, td: 4e-6, tr: 1e-9, tf: 1e-9, pw: 1, per: 2 }), R("rl", 10_000), ...parts],
       [W("rst.pos", "t.4"), W("t.3", "rl.a"), W("t.1", "t.6", "rst.neg", "rl.b"), ...wires],
     );
     const at = (to: number, read: (e: CoreEngine) => void) => {
@@ -221,7 +221,7 @@ describe("the NE555's switching delay", () => {
       e.dispose();
     };
     let set = 0;
-    at(2e-5, (e) => (set = e.readTrace().find((x) => x.key === "t" && x.value === 1 && x.t > 0)!.t));
+    at(2e-5, (e) => (set = e.readTrace().filter((x) => x.key === "t" && x.value === 1).at(-1)!.t));
     let [low, high] = [set, set + 3e-6];
     while (high - low > 1e-10) {
       const mid = (low + high) / 2;
@@ -343,6 +343,38 @@ describe("the NE555's switching delay", () => {
       [W("vs.pos", "t.8"), W("t.1", "vs.neg", "vt.neg"), W("vt.pos", "t.2")],
     );
     expect(Math.abs(rise - byTheCurve((t) => 1.6 / (4.5 + 4.5 * Math.min(1, (set + t - 1e-5) / 1e-6))))).toBeLessThan(3e-9);
+  });
+
+  it.each([[3e-8, 0.5], [1e-7, 0.5], [1e-7, 1.4], [3e-7, 1.4]])("is not hurried by a supply that is stepped on its own (TRIG by %d s to %d V)", (tau, v2) => {
+    // Pin 8 behind 10 ohm on its own capacitor, CTL on a source: TRIG's partition and the supply's each take their own steps.
+    const { set, rise } = setAndRise(
+      [P("v", "voltage_source", ["pos", "neg"], { voltage: 5 }), R("rs", 10), C("cs", 1e-7), P("k", "voltage_source", ["pos", "neg"], { voltage: 10 / 3 }), P("g", "pulse_gen", ["pos", "neg"], { v1: 5, v2, td: 1e-5, tr: 1e-9, tf: 1e-9, pw: 1, per: 2 }), R("rq", 1000), C("cq", tau / 1000)],
+      [W("v.pos", "rs.a"), W("rs.b", "t.8", "cs.a"), W("k.pos", "t.5"), W("t.1", "v.neg", "cs.b", "k.neg", "g.neg", "cq.b"), W("g.pos", "rq.a"), W("rq.b", "t.2", "cq.a")],
+    );
+    // What the chip draws through the 10 ohm leaves pin 8 some 50 mV down: 1 % of the depth's share.
+    const e = new CoreEngine();
+    e.load(circuit([supply, chip("t"), R("rs", 10), P("k", "voltage_source", ["pos", "neg"], { voltage: 10 / 3 }), R("rl", 10_000)], [W("v.pos", "rs.a", "t.2"), W("rs.b", "t.8", "t.6"), W("k.pos", "t.5"), W("v.neg", "t.1", "t.4", "k.neg", "rl.b"), W("t.3", "rl.a")]));
+    e.advance(1e-3);
+    const vcc = e.getNetV()[e.getNetIdForPin("t", "8")!]!;
+    e.dispose();
+    const from = 1e-5 + 5e-10;
+    const want = byTheCurve((t) => 1 / 3 - (5 / 3 - (v2 + (5 - v2) * Math.exp(-(set + t - from) / tau))) / vcc);
+    expect(Math.abs(rise - want), `${rise} s, not ${want}`).toBeLessThan(6e-9);
+  });
+
+  it("goes on with a stepped set across an edit made just before its end", () => {
+    const parts = [supply, chip("t"), P("g", "pulse_gen", ["pos", "neg"], { v1: 5, v2: 1.2, td: 1e-5, tr: 1e-9, tf: 1e-9, pw: 1, per: 2 }), R("rq", 1000), C("cq", 1e-10), P("rst", "pulse_gen", ["pos", "neg"], { v1: 0, v2: 4, td: 1e-6, tr: 1e-9, tf: 1e-9, pw: 1, per: 2 }), R("rl", 10_000)];
+    const wires = [W("v.pos", "t.8"), W("v.neg", "t.1", "t.6", "g.neg", "cq.b", "rst.neg", "rl.b"), W("g.pos", "rq.a"), W("rq.b", "cq.a", "t.2"), W("rst.pos", "t.4"), W("t.3", "rl.a")];
+    const { set, rise } = setAndRise(parts.filter((p) => !["t", "rst", "rl"].includes(p.id)), [W("v.pos", "t.8"), W("t.1", "v.neg", "g.neg", "cq.b"), W("g.pos", "rq.a"), W("rq.b", "cq.a", "t.2")], { forceStepped: true });
+    for (const before of [1.5e-9, 1e-9, 4e-10]) {
+      const e = new CoreEngine();
+      e.load(circuit(parts, wires), undefined, { forceStepped: true });
+      e.advance(set + rise - before);
+      e.load(circuit([...parts, R("other", 1000)], [...wires, W("v.pos", "other.a"), W("v.neg", "other.b")]), undefined, { forceStepped: true });
+      e.advance(set + rise + 3e-10);
+      expect(e.getNetV()[e.getNetIdForPin("t", "3")!]!).toBeGreaterThan(4.5);
+      e.dispose();
+    }
   });
 
   it("starts a set again when its supply comes back", () => {

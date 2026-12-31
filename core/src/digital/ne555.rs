@@ -193,14 +193,29 @@ pub fn trigger_depth(ic: &IcRecord, [trig, ctl, vcc, gnd]: [f64; 4]) -> f64 {
 
 /// One committed step of a partition that holds one of a 555's
 /// [`depth_nodes`]: their voltages at its end, before anything an event there
-/// does to them; NaN for one outside every such partition that no source is
-/// moving, which stood where it last was. `from == to` where an event started
-/// the partition afresh.
+/// does to them; NaN for one outside the partition that no source is moving.
+/// `from == to` where an event started the partition afresh.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Stretch {
     pub from: f64,
     pub to: f64,
     pub volts: [f64; 4],
+}
+
+/// [`depth_nodes`] at `t`, after they stood at `was` at `since`, over `steps`:
+/// each goes by the steps that tell of it, straight across one, and stands
+/// where none does.
+fn volts_at(t: f64, since: f64, was: [f64; 4], steps: &[Stretch]) -> [f64; 4] {
+    std::array::from_fn(|k| {
+        let mut v = was[k];
+        for s in steps.iter().filter(|s| s.to > since && s.from < s.to && !s.volts[k].is_nan()) {
+            if t < s.to {
+                return v + (s.volts[k] - v) * ((t - s.from.max(since)) / (s.to - s.from.max(since))).max(0.0);
+            }
+            v = s.volts[k];
+        }
+        v
+    })
 }
 
 /// The answer to [`crate::kernel::DriverRequest::Ahead`].
@@ -404,41 +419,35 @@ impl Ne555State {
                 w.ahead = Ahead::Read { look: f64::NAN, sampled: false, corner: now, pace: 0.0 };
             }
         }
+        let Ahead::Read { look, sampled, corner, pace } = &mut w.ahead else { unreachable!("made one above") };
         let was = w.volts;
-        let at_last = |v: [f64; 4]| trigger_depth(ic, std::array::from_fn(|k| if v[k].is_nan() { was[k] } else { v[k] }));
         // Something outside its partitions has moved, or begun to, and they
         // took no step to here for it.
-        let outside = std::array::from_fn(|k| if come[k].is_some() { f64::NAN } else { volts[k] });
-        let turned = turned || (at_last(outside) - trigger_depth(ic, was)).abs() > STEP_DEPTH;
-        if let (true, Ahead::Read { sampled, corner, pace, .. }) = (turned, &mut w.ahead) {
+        let outside = std::array::from_fn(|k| if come[k].is_some() { was[k] } else { volts[k] });
+        let turned = turned || (trigger_depth(ic, outside) - trigger_depth(ic, was)).abs() > STEP_DEPTH;
+        if turned {
             (*corner, *pace) = (now, 0.0);
-            if at < now && !*sampled {
-                *sampled = true;
-                return Told::Sample;
+        }
+        // Two partitions are followed where both have come to the same point.
+        if !*sampled && at < now && (turned || come.into_iter().flatten().any(|t| t > at)) {
+            *sampled = true;
+            return Told::Sample;
+        }
+        for s in steps.iter().filter(|s| s.from == s.to) {
+            if s.from > *corner {
+                (*corner, *pace) = (s.from, 0.0);
             }
         }
-        let Ahead::Read { look, sampled, corner, pace } = &mut w.ahead else { unreachable!("made one above") };
-        for &Stretch { from, to, volts } in steps {
-            let depth = at_last(volts);
-            if from == to {
-                (*corner, *pace) = (from.max(*corner), 0.0);
-            }
-            if to <= w.since {
-                continue;
-            }
-            // A stretch nothing was said of is one it stood still over.
-            let mut over = w.under.stay((from - w.since).max(0.0));
-            w.since = w.since.max(from);
+        let start = w.since;
+        while let Some(to) = steps.iter().flat_map(|s| [s.from, s.to]).filter(|&t| t > w.since).min_by(f64::total_cmp) {
             let (dt, before) = (to - w.since, w.under.depth);
-            if dt > 0.0 {
-                over = over.or(w.under.follow(&[(0.0, before), (dt, depth)], dt));
-                *pace = if *corner >= to { 0.0 } else { (depth - before).max(0.0) / dt };
-                w.since = to;
-            }
-            if over.is_some() {
+            let depth = trigger_depth(ic, volts_at(to, start, was, steps));
+            if w.under.follow(&[(0.0, before), (dt, depth)], dt).is_some() {
                 self.wait = None;
                 return Told::In(0.0);
             }
+            *pace = if *corner >= to { 0.0 } else { (depth - before).max(0.0) / dt };
+            w.since = to;
         }
         // At its time to be read, brought there or as far as it goes.
         let at = if *sampled { now } else { at };
@@ -459,9 +468,9 @@ impl Ne555State {
         // come from where that last did, so that a fall that levels off is
         // seen to.
         if left <= READ_STEP_S {
-            let rest = (w.since + left - now).max(0.0);
-            self.wait = None;
-            return Told::In(rest);
+            let due = (w.since + left).max(now);
+            w.ahead = Ahead::Told { depths: [w.under.depth; LOOKS_S.len()], due };
+            return Told::In(due - now);
         }
         let next = w.since + (0.7 * left).min(w.since - *corner).max(READ_STEP_S);
         if next <= now {
