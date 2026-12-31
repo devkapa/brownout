@@ -3163,7 +3163,9 @@ their own, and the source KCL does with W1a point 2's branch fold.
    - A chip whose gnd a partition holds has its power edges and its release
      level watched on a PSU's rail capacitor too, at the gnd it has now
      (`lead_power_edges`). It powered on at the next event or host stop, up
-     to 0.3 us late.
+     to 0.3 us late. Not where rail chips share the lead: each one's draw
+     moves the others' levels, and two 555s there freed and starved each
+     other in turn, to the 51 holds.
    - A retry on the segment brings the stepped hub partitions to now on the
      holds they had before it probes (`hub_steps_to`). Stepped by the probe,
      the chip drew from the capacitor all through the gap and read 30 mV
@@ -3171,13 +3173,19 @@ their own, and the source KCL does with W1a point 2's branch fold.
 
    Pins: `a_555_on_a_supply_limited_under_its_draw_slides_at_its_power_edge`,
    `a_slide_with_a_ground_lead_and_a_ctl_capacitor_does_not_crawl`,
-   `a_555_with_a_ground_lead_powers_on_at_one_instant_at_any_frame_length`.
-   Of 740 random boards of this kind (3.2 to 5.6 mA, 1 to 100 nF, half with
+   `a_555_with_a_ground_lead_powers_on_at_one_instant_at_any_frame_length`,
+   `two_555s_that_share_a_ground_lead_run_on_a_starved_supply`.
+   Of 740 random boards with one 555 and no other chip (3.2 to 5.6 mA, 1 to 100 nF, half with
    a ground lead, 40% with a CTL capacitor), 2 still stop with "held 51
    times" (1 ohm, a CTL capacitor, about 1 nF: freed and starved again every
    0.2 ps), and 5 give a different number of OUT edges by the host's frames,
    all with a CTL capacitor: a slide past the follow cap or the episode's 51
    holds, whose fallback holds the chip to the end of the host's step.
+   Not solved: two or three 555s sharing a ground lead of 1 ohm or more
+   still stop on most such supplies, and a 555 whose OUT a 74HC14 on the same
+   rail reads can (4 of 120 random boards; the gate's flips move the draw, the
+   duty follows them and moves OUT back over the gate's threshold, 100
+   solves in 5 us).
 
    **A hold retried as a slide** (ruling R113 (2), `hold::reenter_slides`).
    A chip held on a CC rail capacitor's segment is retried only once ruling

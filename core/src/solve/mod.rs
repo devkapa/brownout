@@ -7184,6 +7184,8 @@ impl PartitionedSolver {
         if result.is_err() {
             self.v_hint = f64::INFINITY;
             self.i_hint = f64::INFINITY;
+            // Asked of the solve that failed, not of the next one.
+            self.stepped.bring.clear();
         }
         result
     }

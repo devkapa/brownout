@@ -2545,8 +2545,11 @@ impl PartitionedSolver {
         for &(k, d, hold, _) in held {
             let checkpoint = Checkpoint { published: self.snapshot(), dynamic: self.dynamic_snapshot(), sums: self.hub.as_ref().map(|h| (h.state.a_run, h.state.g_run)) };
             let counts = self.hold_counts;
-            let mut seed: Vec<usize> = self.set_power_hold(d, probe(true)).into_iter().map(|p| p.0 as usize).collect();
+            let mut seed = self.hub_steps_to(now)?;
+            seed.extend(self.set_power_hold(d, probe(true)).into_iter().map(|p| p.0 as usize));
             seed.extend(&self.hub.as_ref().expect("a hub").ic_parts[k]);
+            seed.sort_unstable();
+            seed.dedup();
             let mut probe_readers = Vec::new();
             let carried = self.rail_settle(now, drivers, &mut probe_readers, seed, &err).is_ok() && !self.cv_past_limit(now);
             let ic = &self.ics[self.ic_position[d] as usize].1;

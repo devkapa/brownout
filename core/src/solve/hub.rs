@@ -3653,13 +3653,16 @@ impl PartitionedSolver {
     /// partition holds, at the gnd it has now, which moves by the chip's own
     /// draw alone until its power changes. With no watch on them a 555 with its
     /// pin 1 on a lead, on a supply in current limit, powered on at whatever
-    /// event came next: up to 0.3 us late, or at the host's next stop.
+    /// event came next: up to 0.3 us late, or at the host's next stop. Not on
+    /// a lead chips share: each one's draw moves the others' levels, and two
+    /// 555s there freed and starved each other in turn, to the 51 holds.
     fn lead_power_edges(&self, windows: &mut Vec<f64>) {
         let hub = self.hub.as_ref().unwrap();
         for &pos in &hub.rail_ics {
             let (d, ic) = &self.ics[pos as usize];
             let gnd = ic.gnd.node;
-            if ic.vcc.node != hub.node || gnd == hub.node || self.fixed_node[gnd] {
+            let shared = || hub.rail_ics.iter().any(|&q| q != pos && self.ics[q as usize].1.gnd.node == gnd);
+            if ic.vcc.node != hub.node || gnd == hub.node || self.fixed_node[gnd] || shared() {
                 continue;
             }
             let (vg, hold) = (self.voltages[gnd], self.power_hold(*d));
