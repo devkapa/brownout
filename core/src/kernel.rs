@@ -1857,6 +1857,16 @@ impl<S: PartitionSolver, E: DeviceEvaluator> Kernel<S, E> {
                 dirty.dedup();
                 self.solver.resolve_dirty_into(&dirty, self.time, &self.drivers, &mut affected).map_err(KernelError::SolveFailed)?;
             }
+            // A reader compares a node that has come to this instant, on a
+            // source or with a step, with one whose partition's steps are
+            // short of it: they are brought here too, nothing in them changed.
+            if !affected.is_empty() {
+                let behind = self.solver.behind(&affected, self.time);
+                if !behind.is_empty() {
+                    behind.iter().for_each(|&p| self.solver.bring(p));
+                    self.solver.resolve_dirty_into(&behind, self.time, &self.drivers, &mut affected).map_err(KernelError::SolveFailed)?;
+                }
+            }
             self.drain_scheduled();
             // W1c contract point 9: a hold can only end as a result of the
             // re-solve just above publishing a fresh supply voltage, so this

@@ -1149,6 +1149,23 @@ impl PartitionSolver for MultiHubSolver {
         self.parts[s].keep_step_on_sample(l)
     }
 
+    fn bring(&mut self, partition: PartitionId) {
+        let (s, l) = self.local(partition);
+        self.parts[s].bring(l)
+    }
+
+    /// Each reader is asked of its own section, which reads all it compares.
+    fn behind(&self, readers: &[DeviceId], now: f64) -> Vec<PartitionId> {
+        let mut out = Vec::new();
+        for (s, part) in self.parts.iter().enumerate() {
+            let own: Vec<DeviceId> = readers.iter().copied().filter(|d| self.device_owner(d.0 as usize) == s).collect();
+            if !own.is_empty() {
+                out.extend(self.lift(s, part.behind(&own, now)));
+            }
+        }
+        out
+    }
+
     fn board_sampled_node(&self, node: usize) -> bool {
         let s = self.node_section.get(node).copied().unwrap_or(u32::MAX);
         self.parts[if s == u32::MAX { 0 } else { s as usize }].board_sampled_node(node)

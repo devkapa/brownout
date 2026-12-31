@@ -997,6 +997,17 @@ pub trait PartitionSolver {
     /// restarting from the post-event step. Default: ignored.
     fn keep_step_on_sample(&mut self, _partition: PartitionId) {}
 
+    /// Partition `partition` is about to be re-solved at this instant only
+    /// because [`Self::behind`] named it: it steps there, and goes on as after
+    /// any step. Default: ignored.
+    fn bring(&mut self, _partition: PartitionId) {}
+
+    /// The stepped partitions short of `now` that hold a node one of `readers`
+    /// compares with one that has come there: another's, or a source's that moves.
+    fn behind(&self, _readers: &[DeviceId], _now: f64) -> Vec<PartitionId> {
+        Vec::new()
+    }
+
     /// W4AVR-25: latches `supply_overvoltage` on the MCU board `device`'s
     /// `5v` (its record's pin 0) at `now` when `value > limit`, unless that
     /// key is latched already (classic `_checkMcuSupplyOvervoltage`). A
@@ -1423,6 +1434,14 @@ impl PartitionSolver for Box<dyn PartitionSolver> {
 
     fn keep_step_on_sample(&mut self, partition: PartitionId) {
         (**self).keep_step_on_sample(partition)
+    }
+
+    fn bring(&mut self, partition: PartitionId) {
+        (**self).bring(partition)
+    }
+
+    fn behind(&self, readers: &[DeviceId], now: f64) -> Vec<PartitionId> {
+        (**self).behind(readers, now)
     }
 
     fn latch_supply_overvoltage(&mut self, device: DeviceId, now: f64, value: f64, limit: f64) {
@@ -4178,6 +4197,10 @@ pub struct PartitionedSolver {
     /// closed-form or stepped one, with those pins' partitions in pin order
     /// as `(is_closed_form, global index)`.
     watch_dependents: crate::shared::Shared<[(u32, Vec<(bool, usize)>)]>,
+    /// For each input a chip compares across stepped partitions, or between
+    /// one and a source's node, by device: the nodes of the comparison
+    /// ([`PartitionSolver::behind`]).
+    compared: crate::shared::Shared<[(u32, Vec<usize>)]>,
     /// See [`build_control_dependents`]; empty with no wired CTL.
     control_dependents: crate::shared::Shared<[(u32, u32)]>,
 
@@ -4851,6 +4874,7 @@ impl PartitionedSolver {
             ic_driver_ids: (vec![Vec::new(); ic_count]).into(),
             ic_driver_ids_len: usize::MAX,
             watch_dependents: watch_dependents.into(),
+            compared: Vec::new().into(),
             control_dependents: control_dependents.into(),
             window: false,
             v_log: Vec::new(),
@@ -5301,6 +5325,21 @@ impl PartitionedSolver {
     /// a 555's RESET let go at it was back under its threshold once pin 1, on
     /// 10 ohm and 1 nF, was read at the same instant (a livelock).
     fn register_supply_watches(&mut self, ramp_node: &[bool]) {
+        let mut compared = Vec::new();
+        for (device_index, ic) in self.ics.iter() {
+            for li in (0..ic.logic.len()).filter(|&li| partition::is_watched_read_pin(ic, li)) {
+                let mut nodes: Vec<usize> = if digital::is_ne555(ic.kind) { digital::ne555::threshold_nodes(ic, li).collect() } else { vec![ic.vcc.node, ic.gnd.node] };
+                nodes.push(ic.logic[li].node);
+                let mut parts: Vec<usize> = nodes.iter().filter_map(|&n| self.local_index[n]).map(|(p, _)| p).filter(|&p| self.partition_kinds[p] == PartitionKind::Stepped).collect();
+                parts.sort_unstable();
+                parts.dedup();
+                if parts.len() > 1 || !parts.is_empty() && nodes.iter().any(|&n| ramp_node[n]) {
+                    compared.push((*device_index as u32, nodes));
+                }
+            }
+        }
+        compared.sort_by_key(|c| c.0);
+        self.compared = compared.into();
         let mut dependents = self.control_dependents.to_vec();
         for i in 0..self.ics.len() {
             let (device_index, ic) = self.ics[i].clone();
@@ -8377,6 +8416,43 @@ impl PartitionSolver for PartitionedSolver {
         }
     }
 
+    fn bring(&mut self, partition: PartitionId) {
+        // One on the rail is part of the loop's solve there: it is re-solved.
+        let list = if self.stepped.on_hub(partition.0 as usize) { &mut self.stepped.sample_keep } else { &mut self.stepped.bring };
+        if !list.contains(&(partition.0 as usize)) {
+            list.push(partition.0 as usize);
+        }
+    }
+
+    fn behind(&self, readers: &[DeviceId], now: f64) -> Vec<PartitionId> {
+        let mut out: Vec<PartitionId> = Vec::new();
+        if self.compared.is_empty() {
+            return out;
+        }
+        for d in readers {
+            let first = self.compared.partition_point(|c| c.0 < d.0);
+            for (_, nodes) in self.compared[first..].iter().take_while(|c| c.0 == d.0) {
+                let come = |&n: &usize| self.stepped_at(n);
+                let ramps = nodes.iter().any(|n| self.wave.ramping[*n]);
+                if !ramps && !nodes.iter().any(|n| come(n).is_some_and(|t| t >= now - 1e-15)) {
+                    continue;
+                }
+                for n in nodes {
+                    let Some((p, _)) = self.local_index[*n] else { continue };
+                    // The hub's own partitions keep each other's time.
+                    if !ramps && self.stepped.on_hub(p) {
+                        continue;
+                    }
+                    let p = PartitionId(p as u32);
+                    if come(n).is_some_and(|t| t < now - 1e-15) && !out.contains(&p) {
+                        out.push(p);
+                    }
+                }
+            }
+        }
+        out
+    }
+
     fn board_sampled_node(&self, node: usize) -> bool {
         matches!(self.local_index.get(node).copied().flatten().and_then(|(p, _)| self.partition_kinds.get(p).copied()), Some(PartitionKind::Stepped | PartitionKind::ClosedForm))
     }
@@ -9748,6 +9824,7 @@ impl crate::snapshot::HeapBytes for PartitionedSolver {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.ic_driver_ids_len, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.watch_dependents, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.control_dependents, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.compared, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.window, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.v_log, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.i_log, w); }

@@ -246,3 +246,115 @@ fn a_set_under_a_fast_trig_takes_the_same_time_at_any_host_stop() {
         }
     }
 }
+
+/// TRIG stands behind a divider its own source ramped before: what moves then
+/// is pin 1, which the divider's node does not read, and it sets the 555.
+#[test]
+fn a_pin_1_ramp_sets_a_555_after_its_trigs_own_ramp_has_ended() {
+    let r = |ci: usize, a: usize, b: usize, ohms: f64| dev(kinds::RESISTOR, ci, &[a, b], vec![ohms], vec![]);
+    let p = board(vec![
+        dev(kinds::VOLTAGE_SOURCE, 3, &[1, 0], vec![7.5], vec![]),
+        ramp(4, 2, 0, 0.0, 0.4, 1.2e-5, 2e-6, 9),
+        ramp(5, 8, 0, 6.0, 5.2, 5e-6, 1e-6, 10),
+        r(6, 8, 3, 1e4),
+        r(7, 3, 0, 1e4),
+    ]);
+    sets_at("pin 1", &p, None, 1.2e-5 + (2.6 - 2.5) / (2.0 / 3.0) / 0.4 * 2e-6);
+}
+
+/// The supply, behind its filter, and TRIG are sines in step, TRIG always over
+/// its reference. A ramp on RESET, or on nothing the chip compares with TRIG,
+/// has the chip read them at its corners and its middle: both at that instant,
+/// not the supply where its last step left it.
+#[test]
+fn a_555_reads_a_filtered_supply_and_trig_at_one_instant() {
+    for k in 0..24 {
+        let mid = 1.15e-5 + f64::from(k) * 3.3e-7;
+        let c = dev(kinds::CAPACITOR, 5, &[1, 0], vec![1e-9, 0.0, 0.0], vec![]);
+        let mut p = board(vec![
+            sine(3, 8, 0, 7.5, 1.5, 1e5),
+            dev(kinds::RESISTOR, 4, &[8, 1], vec![10.0], vec![]),
+            c,
+            sine(6, 3, 0, 2.51, 0.5, 1e5),
+            dev(kinds::VOLTAGE_SOURCE, 7, &[2, 0], vec![0.0], vec![]),
+        ]);
+        p.devices[2] = ramp(2, 5, 0, 0.0, 4.0, mid - 1e-6, 2e-6, 8);
+        for frames in [1, 7] {
+            assert_eq!(first_set(&p, frames, None), None, "RESET's middle at {mid:e}, {frames} frames");
+        }
+    }
+}
+
+/// TRIG ramps down faster than its reference, and stops about 0.01 V under it:
+/// the 555 sets just before that corner, which a step over it hid.
+#[test]
+fn a_trig_that_passes_its_moving_third_just_before_its_corner_sets_the_555() {
+    let corner = 1.6e-5;
+    for (held, rate, over) in [(0.0, 0.08e6, 0.0), (0.0, 0.07e6, 0.015), (0.0, 0.06e6, 0.027), (1e-11, 0.08e6, 0.0), (1e-11, 0.07e6, 0.015)] {
+        // A third of the supply there, and what pin 1's 10 ohm adds.
+        let end = 3.0 - 0.05e6 * (corner - 1e-5) + over;
+        let mut rest = vec![
+            ramp(3, 1, 0, 9.0, 6.0, 1e-5, 2e-5, 9),
+            ramp(4, 8, 0, end + rate * (corner - 1e-5), end, 1e-5, corner - 1e-5, 10),
+            dev(kinds::RESISTOR, 5, &[8, 3], vec![100.0], vec![]),
+            dev(kinds::RESISTOR, 6, &[3, 0], vec![1e7], vec![]),
+            dev(kinds::RESISTOR, 7, &[2, 0], vec![10.0], vec![]),
+            dev(kinds::CAPACITOR, 8, &[2, 0], vec![1e-9, 0.0, 0.0], vec![]),
+        ];
+        if held > 0.0 {
+            rest.push(dev(kinds::CAPACITOR, 9, &[3, 0], vec![held, 0.0, 0.0], vec![]));
+        }
+        let p = board(rest);
+        let at = first_set(&p, 400, None).expect("it sets");
+        assert!(at < corner && at > corner - 2e-6, "set at {at:e}");
+        for frames in 1..=16 {
+            let got = first_set(&p, frames, None);
+            assert!(got.is_some_and(|t| (t - at).abs() < 1e-9), "{rate:e} V/s, {held:e} F, {frames} frames: set at {got:?}, not {at:e}");
+        }
+    }
+}
+
+/// THR and TRIG each behind a capacitor of their own. TRIG sets the 555 as
+/// its supply falls behind a filter, TRIG's reference with it. THR passes its own
+/// reference some ns after: the chip reads TRIG there too, falling faster, not
+/// where TRIG set it, and TRIG holds it set.
+#[test]
+fn a_555_stays_set_where_thr_passes_its_reference_just_after_trig_has() {
+    let r = |ci: usize, a: usize, b: usize, ohms: f64| dev(kinds::RESISTOR, ci, &[a, b], vec![ohms], vec![]);
+    let c = |ci: usize, a: usize, farads: f64| dev(kinds::CAPACITOR, ci, &[a, 0], vec![farads, 0.0, 0.0], vec![]);
+    let run = |td: f64| {
+        let mut p = board(vec![
+            ramp(3, 11, 0, 9.0, 6.0, 9e-6, 6e-6, 11),
+            r(4, 11, 1, 230.0),
+            c(5, 1, 1e-9),
+            dev(kinds::VOLTAGE_SOURCE, 12, &[2, 0], vec![0.0], vec![]),
+            ramp(6, 8, 0, 3.0, 1.0, 1e-5, 4e-6, 9),
+            r(7, 8, 3, 1.3e3),
+            c(8, 3, 3.5e-11),
+            ramp(9, 9, 0, 3.0, 6.0, td, 1e-6, 10),
+            r(10, 9, 6, 1e3),
+            c(11, 6, 4.3e-11),
+        ]);
+        // THR on node 6, CTL open.
+        let pins = &mut p.devices[0].pins;
+        (pins[5].node, pins[6].node) = (10, 6);
+        p.node_count = 12;
+        let mut e = Engine::load(&p).unwrap();
+        e.trace_enable(true);
+        e.advance(1.4e-5).unwrap();
+        let latch: Vec<(f64, f64)> = e.trace().chunks(3).filter(|c| c[1] == 0.0 && c[0] > 1e-5).map(|c| (c[0], c[2])).collect();
+        latch
+    };
+    // A third of the supply is TRIG there, which lags its source by 45.5 ns.
+    let set = run(1.0)[0].0;
+    let third = 3.0 - 0.5e6 * (set - 4.55e-8 - 1e-5);
+    let met = set - (2.0 * third - 3.0) / 3e6 - 4.3e-8;
+    let mut bad = Vec::new();
+    for k in -10..20 {
+        let latch = run(met + 1e-9 * f64::from(k));
+        if latch.len() != 1 || latch[0].1 != 1.0 || (latch[0].0 - set).abs() > 1e-9 {
+            bad.push((k, latch));
+        }
+    }
+    assert!(bad.is_empty(), "set at {set:e}: {bad:?}");
+}

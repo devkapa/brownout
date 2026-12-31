@@ -4297,6 +4297,13 @@ struct Partition {
     /// partition its parts reach, a capacitor's far plate included.
     control_signal: bool,
     control_boundary: Vec<usize>,
+    /// Nodes outside the stepped partitions whose sources end its steps while
+    /// it watches: those its watches read for their thresholds, and every
+    /// waveform source's node its parts read, one inside a floating source
+    /// (`devices::floating_source`) included.
+    watch_feeds: Vec<usize>,
+    /// The waveform sources that are a stamp of its own (`WaveSource::drive`).
+    watch_drives: Vec<usize>,
     /// Within a horizon clamp (`sync_partition`): a step of it left CC at
     /// its cut, and the clamp's later steps are solved in CV.
     cc_exited: bool,
@@ -4443,6 +4450,8 @@ impl Partition {
             ramp_window: Vec::new(),
             control_signal: false,
             control_boundary: Vec::new(),
+            watch_feeds: Vec::new(),
+            watch_drives: Vec::new(),
             cc_exited: false,
             cc_switch: false,
             pend_dense: PendDense::default(),
@@ -4729,6 +4738,9 @@ pub struct SteppedSolver {
     /// (`PartitionSolver::keep_step_on_sample`): it keeps the step size, as a
     /// re-aim does. Cleared by the re-solve.
     pub(crate) sample_keep: Vec<usize>,
+    /// The partitions the next [`Self::resolve_dirty`] steps to its instant and
+    /// does not re-seed: nothing in them changed (`PartitionedSolver::bring`).
+    pub(crate) bring: Vec<usize>,
     /// Set by the owner around the re-solve of a CC exit (Rails point 5),
     /// to the overshoot past the setpoint that counts as the cut's: each hub
     /// partition's capacitors of no esr that close a loop through the rail,
@@ -4962,6 +4974,7 @@ impl SteppedSolver {
             clamp: false,
             reaim: Vec::new(),
             sample_keep: Vec::new(),
+            bring: Vec::new(),
             exit_tie: None,
             replanning: false,
             plan_start: HashMap::new(),
@@ -6272,6 +6285,11 @@ impl SteppedSolver {
         self.ramps.as_deref().is_some_and(|r| part.ramp_window.iter().any(|&n| r.ramping[n] && r.node_ramp(n).is_none_or(|(_, end)| end >= now)))
     }
 
+    /// Whether partition `p` steps with the hub's rail.
+    pub(crate) fn on_hub(&self, p: usize) -> bool {
+        self.partitions.get(&p).is_some_and(|part| part.hub || part.on_rail)
+    }
+
     /// R178: whether partition `p` is stepped only for the ramps it reads
     /// and may stand on its static solution now: [`Self::flat_between_ramps`]
     /// between its windows, [`static_window`]'s solves inside them.
@@ -6967,7 +6985,17 @@ impl SteppedSolver {
     /// of every trial step's own solution, and a fixed or Static one moves
     /// only at events, which re-aim the watch (`add_watch_dependent_partitions`).
     pub fn add_supply_dependency(&mut self, node: usize, supply_node: usize) {
-        let (Some(&(watcher, _)), Some(&(supplier, _))) = (self.node_owner.get(&node), self.node_owner.get(&supply_node)) else {
+        let Some(&(watcher, _)) = self.node_owner.get(&node) else { return };
+        let Some(&(supplier, _)) = self.node_owner.get(&supply_node) else {
+            let part = self.partitions.get_mut(&watcher).expect("node_owner and partitions built together");
+            if !part.watch_feeds.contains(&supply_node) {
+                part.watch_feeds.push(supply_node);
+            }
+            // Its own solution stands between its ramps, not a threshold that
+            // a ramp on the chip's supply moves.
+            if !part.ramp_window.is_empty() && !part.ramp_window.contains(&supply_node) {
+                part.ramp_window.push(supply_node);
+            }
             return;
         };
         if watcher == supplier {
@@ -6976,6 +7004,16 @@ impl SteppedSolver {
         let part = self.partitions.get_mut(&watcher).expect("node_owner and partitions built together");
         if !part.supply_deps.contains(&supplier) {
             part.supply_deps.push(supplier);
+        }
+    }
+
+    /// Partition `p`'s parts read `node`, which waveform source `w` moves, or
+    /// hold that source themselves (`None`).
+    pub fn add_wave_feed(&mut self, p: usize, node: Option<usize>, w: usize) {
+        let Some(part) = self.partitions.get_mut(&p) else { return };
+        let (list, item) = node.map_or((&mut part.watch_drives, w), |n| (&mut part.watch_feeds, n));
+        if !list.contains(&item) {
+            list.push(item);
         }
     }
 
@@ -7123,6 +7161,7 @@ impl SteppedSolver {
     ) -> Result<Vec<DeviceId>, String> {
         let mut readers = Vec::new();
         let sample_keep = std::mem::take(&mut self.sample_keep);
+        let bring = std::mem::take(&mut self.bring);
         for p_idx in self.suppliers_first(dirty) {
             if !self.partitions.get(&p_idx).is_some_and(|part| !part.parked) {
                 continue;
@@ -7144,6 +7183,13 @@ impl SteppedSolver {
             synced?;
 
             let old_bits: Vec<u64> = self.partitions[&p_idx].shape.nodes.iter().map(|&n| voltages[n].to_bits()).collect();
+            if bring.contains(&p_idx) {
+                Self::publish(&self.partitions[&p_idx], self.rail, live_params, voltages, currents);
+                readers.extend(self.partitions[&p_idx].watches.values().flatten().map(|(id, _)| *id));
+                Self::report_changed_ic_readers(&self.partitions[&p_idx], &old_bits, voltages, &self.node_to_ic_readers, &mut readers);
+                self.plan_and_schedule(p_idx, now, catchup_drivers, drivers, live_params, voltages, currents, &mut readers)?;
+                continue;
+            }
             let hub = self.partitions[&p_idx].hub && self.rail.is_some();
             // On a CC rail the seed solves the rail with the partition, as
             // its steps do (`take_cc_step`; README, Rails point 4, R28): held
@@ -11489,10 +11535,18 @@ fn sine_extremum_reach(part: &Partition, boundary: &[usize], ramps: Option<&crat
     let t = part.t;
     let half = std::f64::consts::PI;
     let mut reach = f64::INFINITY;
-    for &node in if part.control_signal { &part.control_boundary[..] } else { boundary } {
+    for &w in &part.watch_drives {
+        if let Some(end) = r.sources[w].ramp.map(|ramp| ramp.t0 + ramp.len).filter(|&end| end > t + 1e-15) {
+            reach = reach.min(end - t);
+        }
+    }
+    let read = if part.control_signal { &part.control_boundary[..] } else { boundary };
+    for &node in read.iter().chain(&part.watch_feeds) {
         // A ramp's end can be a jump: the step stops there, so what the node
-        // met on the way up is searched for.
-        if let Some((_, _, end)) = r.node_ramp_span(node).filter(|s| part.control_signal && s.2 > t + H_MIN) {
+        // met on the way up is searched for. So it is where the ramp only
+        // bends: a node held at its corner by a step past it, or a threshold,
+        // hides a crossing just before.
+        if let Some((_, _, end)) = r.node_ramp_span(node).filter(|s| s.2 > t + 1e-15) {
             reach = reach.min(end - t);
         }
         let Some((_, omega, d, phi)) = r.sine_motion(node, t) else { continue };
@@ -13432,6 +13486,8 @@ impl crate::snapshot::HeapBytes for Partition {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.ramp_window, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.control_signal, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.control_boundary, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.watch_feeds, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.watch_drives, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.cc_exited, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.cc_switch, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.pend_dense, w); }
@@ -13557,6 +13613,7 @@ impl crate::snapshot::HeapBytes for SteppedSolver {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.clamp, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.reaim, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.sample_keep, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.bring, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.exit_tie, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.replanning, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.plan_start, w); }

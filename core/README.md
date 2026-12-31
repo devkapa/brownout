@@ -7150,6 +7150,20 @@ Constants, all from P3:35-38 unless marked new:
        crossing that pin 1, read again at that instant, put a few nV off
        (`a_reset_on_a_source_lets_a_555_go_while_its_pin_1_moves`,
        `a_555_behind_a_supply_filter_sets_where_its_third_meets_a_trig_on_a_source`).
+       A chip that reads while the nodes of one comparison stand at two
+       instants, because one of them is on a source that moves or in a
+       partition just stepped and another in a partition still short of now,
+       has the second stepped to now first and goes on as after any step
+       (`behind`, `bring`, in the delta cycle): a 555 whose filtered supply
+       and TRIG were sines in step set at the middle of RESET's ramp, 15 mV
+       off its reference
+       (`a_555_reads_a_filtered_supply_and_trig_at_one_instant`,
+       `a_555_stays_set_where_thr_passes_its_reference_just_after_trig_has`).
+       And a watching partition's step ends at the corner of every ramp its
+       parts or its thresholds read (`watch_feeds`, `watch_drives`): a step
+       past one did not see a crossing just before it
+       (`a_trig_that_passes_its_moving_third_just_before_its_corner_sets_the_555`,
+       `a_pin_1_ramp_sets_a_555_after_its_trigs_own_ramp_has_ended`).
        Left: a supply on the hub rail, where the rail's own events are what
        works the crossing out again, and a board (its pins are watched as
        its firmware asks);

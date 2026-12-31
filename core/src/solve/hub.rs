@@ -687,10 +687,14 @@ impl PartitionedSolver {
                 }
             }
             let mut parts: Vec<usize> = (0..node_count).filter(|&n| in_tree[n]).flat_map(|n| self.node_parts[n].iter().map(|&p| p as usize)).collect();
+            for n in (0..node_count).filter(|&n| in_tree[n]) {
+                self.node_parts[n].iter().for_each(|&p| self.stepped.add_wave_feed(p as usize, Some(n), w));
+            }
             // A Norton drive moves no node: it is a stamp of the partition
             // that holds its free pins.
             if src.drive {
                 parts.extend(program.devices[src.device].pins.iter().filter_map(|pin| self.local_index[pin.node].map(|(p, _)| p)));
+                parts.iter().for_each(|&p| self.stepped.add_wave_feed(p, None, w));
             }
             parts.sort_unstable();
             parts.dedup();
