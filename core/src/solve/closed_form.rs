@@ -4520,6 +4520,55 @@ impl crate::snapshot::HeapBytes for DueCrossing {
     }
 }
 
+impl crate::snapshot::HeapBytes for ControlWatch {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.local, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.control, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.gnd, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.share, w); }
+        n
+    }
+}
+
+impl crate::snapshot::HeapBytes for PairedPin {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.pin, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.ic, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.control, w); }
+        n
+    }
+}
+
+impl crate::snapshot::HeapBytes for Face {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.reader, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.ctl, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.pin, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.gnd, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.share, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.told, w); }
+        n
+    }
+}
+
+impl crate::snapshot::HeapBytes for ControlRef {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.control, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.share, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.base, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.nudge, w); }
+        n
+    }
+}
+
 impl crate::snapshot::HeapBytes for Drive {
     #[allow(unused_mut, unused_variables)]
     fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
@@ -4561,12 +4610,6 @@ impl crate::snapshot::HeapBytes for RampDrive {
     }
 }
 
-impl crate::snapshot::HeapBytes for ControlRef {
-    fn heap_bytes(&self, _w: &mut crate::snapshot::Walk) -> usize {
-        0
-    }
-}
-
 impl crate::snapshot::HeapBytes for Partition {
     #[allow(unused_mut, unused_variables)]
     fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
@@ -4584,8 +4627,8 @@ impl crate::snapshot::HeapBytes for Partition {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.cross_v, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.watches, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.watch_ids, w); }
-        { n += self.paired.capacity() * std::mem::size_of::<PairedPin>(); }
-        n += self.faces.len() * std::mem::size_of::<Face>();
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.paired, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.faces, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.segments_built, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.crossings_hit, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.touch_ics, w); }
@@ -4605,7 +4648,7 @@ impl crate::snapshot::HeapBytes for Partition {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.ramp, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.cross_dth, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.cross_control, w); }
-        { n += self.controls.capacity() * std::mem::size_of::<ControlWatch>(); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.controls, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.curved, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.aim_dx, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.aim_di, w); }
@@ -4652,6 +4695,7 @@ impl crate::snapshot::HeapBytes for PartitionSnapshot {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.folded, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.drift_q, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.drift_from, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.faces, w); }
         n
     }
 }

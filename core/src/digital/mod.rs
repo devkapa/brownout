@@ -525,6 +525,8 @@ impl crate::snapshot::HeapBytes for IcRecord {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.slot_base, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.delays, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.extra, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.ctl, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.sense, w); }
         n
     }
 }
