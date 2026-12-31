@@ -485,7 +485,7 @@ export const ne555Model: DeviceModel = {
     else if (vTrig < vLower) outHigh = true;
     else if (vThr  > vUpper) outHigh = false;
 
-    ctx.state.ne555s.set(comp.id, { outHigh });
+    ctx.state.ne555s.set(comp.id, { outHigh, solvedHigh: prev.outHigh });
     ctx.setDigitalState(comp.id, outHigh ? 1 : 0);
   },
   updateCurrent: (ctx, comp, x) => {
@@ -506,6 +506,16 @@ export const ne555Model: DeviceModel = {
       + highConductance * (ctx.vAt(x, outputNode) - ctx.vAt(x, highNode));
     // Positive means current delivered out of pin 3 to the external load.
     ctx.setElementCurrent(comp.id, -internalCurrentLeavingOutput);
+  },
+  // The output stage's branch to pin 8: its own cross-current and the load OUT
+  // delivers. CTL's divider is the core's alone (see the header of its stage).
+  supplyCurrent: (ctx, comp, x) => {
+    const power = ctx.icPowerInfo(comp, x);
+    if (!power.powered) return 0;
+    // In the step that switches, x still belongs to the level it left.
+    const latch = ctx.state.ne555s.get(comp.id);
+    const { fraction, rOhm } = ne555OutputStage(latch?.solvedHigh ?? latch?.outHigh ?? true, power.vSupply);
+    return fraction / rOhm * (ctx.vAt(x, ctx.pinNode(comp.id, "8")) - ctx.vAt(x, ctx.pinNode(comp.id, "3")));
   },
   acStamp: (ctx, comp, ac, _omega) => {
     // Derivative of the transient stamp at the committed OP. The

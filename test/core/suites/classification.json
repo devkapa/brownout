@@ -20039,6 +20039,17 @@
         },
         {
           "describe": "operatingPointToCsv",
+          "name": "gives a chip's supply current beside its output's, and leaves it empty for a part without one",
+          "status": "classic-only",
+          "kinds": [
+            "ne555",
+            "resistor"
+          ],
+          "reason": "builds the operating-point table from a telemetry snapshot; no engine. Nothing for gate 1 to run; the case stays in `pnpm test` as written.",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "operatingPointToCsv",
           "name": "produces a two-section CSV with net and component tables",
           "status": "classic-only",
           "kinds": [

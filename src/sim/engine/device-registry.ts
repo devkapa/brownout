@@ -1072,6 +1072,15 @@ export interface DeviceModel {
     x: Float64Array,
     h: number,
   ): void;
+  /**
+   * The current (A) the chip draws into its positive supply pin at the last
+   * accepted solution x: its own draw and what its outputs deliver, 0 while
+   * unpowered. Read only when a host asks (SimEngine.getSupplyCurrent), never
+   * during a step. Present only where the model stamps the chip's own draw: a
+   * logic IC draws no more than its outputs deliver, so its figure would read
+   * as a chip that needs almost no supply.
+   */
+  supplyCurrent?(ctx: DeviceContext, comp: DeviceComponent, x: Float64Array): number;
   /** Integrate damage/trip state and latch failures for the accepted step. */
   updateFailures?(
     ctx: DeviceContext,

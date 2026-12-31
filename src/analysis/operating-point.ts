@@ -85,6 +85,10 @@ export interface OperatingPointComponent {
   /** Direction, aggregation, and provenance for a structured current value.
    *  Absent on the legacy scalar fallback, whose sign is not qualified. */
   currentTelemetry?: PhysicsCurrentTelemetry;
+  /** What a chip draws from its supply, in amperes, positive while it draws.
+   *  Only for a chip whose own draw is modelled, whose `current` is its
+   *  output's; absent means unknown, not zero. */
+  supplyCurrent?: number;
   /** Per-channel currents for rgb_led / bicolor_led. */
   channelCurrents?: number[];
   /** Power readout in watts. Structured values are signed according to
@@ -135,6 +139,7 @@ const CURRENT_REFERENCE_LABELS: Record<PhysicsCurrentTelemetry["reference"], str
   supply: "Supply",
   output: "Output",
   "output-unit-1": "Output, unit 1 only",
+  cathode: "Cathode",
   "package-total": "Package total",
   "maximum-channel": "Maximum channel",
 };
@@ -315,6 +320,9 @@ export function buildOperatingPoint(input: OperatingPointInput): OperatingPoint 
       }
     }
 
+    const supplyCurrent = hasStructuredElectrical ? componentPhysics?.supplyCurrent?.valueA : undefined;
+    if (supplyCurrent !== undefined && Number.isFinite(supplyCurrent)) row.supplyCurrent = supplyCurrent;
+
     // Per-channel currents (rgb_led, bicolor_led).
     const chI = elementChannelI[comp.id];
     if (chI && chI.length > 0) row.channelCurrents = chI;
@@ -413,6 +421,7 @@ export function operatingPointToCsv(op: OperatingPoint): string {
     "power_provenance_source",
     "power_provenance_quality",
     "power_provenance_method",
+    "supply_current_A",
     "digital_state",
     "failed",
     "over_rated",
@@ -442,6 +451,7 @@ export function operatingPointToCsv(op: OperatingPoint): string {
       quoteCsvCell(powerTelemetry?.provenance.source ?? ""),
       quoteCsvCell(powerTelemetry?.provenance.quality ?? ""),
       quoteCsvCell(powerTelemetry?.provenance.method ?? (comp.power !== undefined ? "legacy-absolute-terminal-voltage-times-current" : "")),
+      comp.supplyCurrent !== undefined ? String(comp.supplyCurrent) : "",
       ds,
       failed,
       overRated,

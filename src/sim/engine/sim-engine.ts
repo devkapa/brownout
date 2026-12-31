@@ -272,7 +272,9 @@ type SimComponent = SimCircuit["components"][number];
 
 // Exported as the DeviceStateMaps.ne555s value type; the map itself (and the
 // crossing-split machinery that snapshots it around each step) stays here.
-export interface NE555EngineState { outHigh: boolean; }
+// solvedHigh is the level the accepted solve stamped, which outHigh has already
+// left in the step that switches; only getSupplyCurrent reads it.
+export interface NE555EngineState { outHigh: boolean; solvedHigh?: boolean; }
 
 /**
  * W6.1 — relay persistent state, carried across load() by component ID.
@@ -887,6 +889,8 @@ export interface StateSnapshot {
   digitalState: Record<string, number>;
   /** Full converged MNA vector used to derive multi-channel component currents. */
   lastSolution?: Float64Array | null;
+  /** The power lastSolution's chips were held at, for readouts made after a restore; no commit changes it. */
+  lastHeldPower?: ReadonlyMap<string, boolean> | null;
   /** Derived display output must roll back with the protocol state that produced it. */
   displayState?: Record<string, DisplayInfo>;
   /** Public solver diagnostics from the trusted state, not a rejected trial. */
@@ -2226,7 +2230,9 @@ export class SimEngine {
   // _solveHoldingUnholdableOff); null while no solve is watched.
   private _powerReadings: Map<string, PowerReadings> | null = null;
   // Power that _solveHoldingUnholdableOff holds parts at, in place of their readings.
-  private _heldPower: Map<string, boolean> | null = null;
+  private _heldPower: ReadonlyMap<string, boolean> | null = null;
+  // The _heldPower that _lastX was solved and committed with, for readouts made after it.
+  private _lastHeldPower: ReadonlyMap<string, boolean> | null = null;
   // Chips below their FORGET_LEVELS_V in the commit under way (see _losePower).
   private _lostPower: SimComponent[] = [];
   // The iterate the last Newton solve was stamped at.
@@ -3054,6 +3060,7 @@ export class SimEngine {
       elementI: { ...this.elementI },
       digitalState: { ...this.digitalState },
       lastSolution: this._lastX ? new Float64Array(this._lastX) : null,
+      lastHeldPower: this._lastHeldPower,
       displayState: cloneDisplayState(this._displayState),
       solverDiagnostics: {
         lastIters: this.lastIters,
@@ -3169,6 +3176,7 @@ export class SimEngine {
     this.elementI = { ...snap.elementI };
     this.digitalState = { ...snap.digitalState };
     this._lastX = snap.lastSolution ? new Float64Array(snap.lastSolution) : null;
+    this._lastHeldPower = snap.lastHeldPower ?? null;
     this._displayState = cloneDisplayState(snap.displayState ?? {});
     if (snap.solverDiagnostics) {
       this.lastIters = snap.solverDiagnostics.lastIters;
@@ -3371,6 +3379,7 @@ export class SimEngine {
     this._compileRuntimeMetadata(circuit);
     this._compileTieReferences();
     this._stampedX = null;
+    this._lastHeldPower = null;
     this._gatedSupplies = circuit.components.filter((component) => SUPPLY_GATED_KINDS.has(component.kind)).flatMap((comp) => {
       const { vccPin, gndPin } = supplyPinsForComponent(comp);
       return vccPin && gndPin ? [{ comp, vcc: this._pinNode(comp.id, vccPin), gnd: this._pinNode(comp.id, gndPin) }] : [];
@@ -3653,7 +3662,7 @@ export class SimEngine {
       if (c.kind === "ne555") {
         this.state.ne555s.set(
           c.id,
-          prevNe555s.get(c.id) ?? { outHigh: true },
+          { outHigh: prevNe555s.get(c.id)?.outHigh ?? true },
         );
       }
       // W6.1 — relay state carries across load() by component ID, mirroring ne555s.
@@ -6853,6 +6862,24 @@ export class SimEngine {
     return this.elementI;
   }
 
+  /**
+   * The current (A) a chip draws into its positive supply pin at the last
+   * accepted solve, positive while it draws; undefined for a part whose own
+   * draw is not modelled (DeviceModel.supplyCurrent) and before any solve.
+   */
+  getSupplyCurrent(compId: string): number | undefined {
+    const comp = this._componentById.get(compId);
+    const x = this._lastX;
+    if (!comp || !x || x.length !== this.mna?.size) return undefined;
+    const heldPower = this._heldPower;
+    this._heldPower = this._lastHeldPower;
+    try {
+      return getDeviceModel(comp.kind)?.supplyCurrent?.(this._deviceCtx, comp, x);
+    } finally {
+      this._heldPower = heldPower;
+    }
+  }
+
   /** Runtime chemistry/SoC state for battery telemetry and user readouts. */
   getBatteryState(compId: string): BatteryRuntimeReadout | undefined {
     const candidate = this._componentById.get(compId);
@@ -8695,6 +8722,7 @@ export class SimEngine {
     } finally {
       // A part held unpowered stays held through its own step's commit, so
       // its digital state, currents and heat agree with the stamps solved.
+      this._lastHeldPower = this._heldPower;
       this._heldPower = null;
     }
   }
@@ -8712,8 +8740,7 @@ export class SimEngine {
     for (const { comp, vcc, gnd } of this._gatedSupplies) {
       if (this._vAt(x, vcc) - this._vAt(x, gnd) <= this._vAt(stamped, vcc) - this._vAt(stamped, gnd)) continue;
       if (this._icPowerInfo(comp, stamped).powered || !this._icPowerInfo(comp, x).powered) continue;
-      this._heldPower ??= new Map();
-      this._heldPower.set(comp.id, false);
+      this._heldPower = new Map(this._heldPower ?? []).set(comp.id, false);
     }
   }
 

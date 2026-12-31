@@ -1679,6 +1679,21 @@ const SHAPES: &[KindShape] = &[
     KindShape { code: THERMAL, name: "thermal", pins: 0, pins_max: 0, params: thermal_param::COUNT, blob: BlobShape::Exact(0), check: thermal_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
 ];
 
+/// The terminal at which a chip's kernel takes its supply current: the kinds
+/// whose own (quiescent or conversion) draw is modelled. A logic IC, an lm393
+/// and a driver draw only what their outputs deliver, so they have none here
+/// rather than a supply current of about nothing. A 555's is its output
+/// stage's (`PartitionedSolver::ne555_supply_current`), not a kernel's.
+pub fn supply_terminal(kind: u32) -> Option<usize> {
+    match kind {
+        LM358 | MCP6002 => Some(crate::devices::opamp::dual::VCC),
+        LM386 => Some(crate::devices::opamp::single::VS),
+        LINEAR_REG | LM317 => Some(crate::devices::regulator::IN),
+        DCDC_CONVERTER => Some(crate::devices::dcdc::IP),
+        _ => None,
+    }
+}
+
 /// Whether `kind` is one of W1g's synthetic records (codes 90 and 91), which
 /// stamp and publish nothing.
 pub fn is_synthetic_slow(kind: u32) -> bool {

@@ -1137,6 +1137,17 @@ impl Engine {
         &self.state_buf
     }
 
+    /// `bo_engine_supply_current`: the current the chip `device` draws into
+    /// its positive supply pin at the last readout, amps; `NaN` for an index
+    /// out of range and for a kind whose own draw is not modelled. A pure
+    /// function of what is already published.
+    pub fn supply_current(&self, device: u32) -> f64 {
+        if device as usize >= self.device_count {
+            return f64::NAN;
+        }
+        self.kernel.solver().supply_current(device as usize, self.kernel.time(), self.kernel.drivers()).unwrap_or(f64::NAN)
+    }
+
     /// `bo_engine_reset_failures` (W1g point 13): classic's `resetFailures()`
     /// as one event at the current time (`Kernel::reset_failures_as_event`),
     /// rolled back whole on `-4`/`-7`. Digital writes and the readout are

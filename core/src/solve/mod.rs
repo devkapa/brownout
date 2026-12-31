@@ -801,6 +801,15 @@ pub trait PartitionSolver {
         None
     }
 
+    /// The current the chip `device` draws into its positive supply pin, on
+    /// the voltages as last read ([`Self::readout_voltages`]):
+    /// `bo_engine_supply_current` only, so no solve pays for it. `None` for a
+    /// kind whose own draw is not modelled. Default none.
+    fn supply_current(&self, device: usize, now: f64, drivers: &[Driver]) -> Option<f64> {
+        let _ = (device, now, drivers);
+        None
+    }
+
     /// Whether a resolve since the last call moved the rail by more than
     /// 1e-9 V or changed a regime (Sources point 4), clearing the note.
     fn take_settle_change(&mut self) -> bool {
@@ -1331,6 +1340,10 @@ impl PartitionSolver for Box<dyn PartitionSolver> {
 
     fn device_state(&self, device: usize, now: f64, out: &mut Vec<f64>) -> Option<usize> {
         (**self).device_state(device, now, out)
+    }
+
+    fn supply_current(&self, device: usize, now: f64, drivers: &[Driver]) -> Option<f64> {
+        (**self).supply_current(device, now, drivers)
     }
 
     fn take_settle_change(&mut self) -> bool {
@@ -6217,6 +6230,33 @@ impl PartitionedSolver {
         }
     }
 
+    /// The current into the 555 `device`'s pin 8 through its output stage on
+    /// voltages `v`: the stage's own draw and what OUT delivers, the same
+    /// branches [`Self::recompute_source_currents`] sums. CTL's divider is two
+    /// `resistor` records of its own, whose currents the host already has. 0
+    /// while unpowered.
+    fn ne555_supply_current(&self, device: usize, v: &[f64], drivers: &[Driver]) -> Option<f64> {
+        let pos = self.ics.iter().position(|(d, _)| *d == device)?;
+        let ic = &self.ics[pos].1;
+        let power = digital::power::ic_power_held(ic, v[ic.vcc.node], v[ic.gnd.node], self.power_hold(device));
+        let mut into = 0.0;
+        for &id in &self.ic_driver_ids[pos] {
+            let driver = &drivers[id as usize];
+            // Only the powered state draws beside a sliding chip, at its duty,
+            // which the branches carry (rulings R92, R103 (b)).
+            let v_out = match (power.weight < 1.0).then(|| self.two_state_node(v, driver.node)).flatten() {
+                Some((_, on, _)) => on,
+                None => v[driver.node],
+            };
+            for (target, g) in ic_driver_branches(&power, driver, ic).into_iter().flatten() {
+                if target == ic.vcc.node {
+                    into += g * (v[target] - v_out);
+                }
+            }
+        }
+        Some(into)
+    }
+
     /// W1h H4b (R56 8): an inductor's device state `[i, v]`, the winding
     /// current (its core-loss shunt's left out) and `v = V(a) - V(b)` at the
     /// published voltages, at `now`, committing nothing: a stepped one's from
@@ -8299,6 +8339,15 @@ impl PartitionSolver for PartitionedSolver {
 
     fn device_state(&self, device: usize, now: f64, out: &mut Vec<f64>) -> Option<usize> {
         self.slow_device_state(device, now, out).or_else(|| self.hub_device_state(device, now, out)).or_else(|| self.inductive_device_state(device, now, out)).or_else(|| self.regulator_device_state(device, now, out)).or_else(|| self.dcdc_device_state(device, out))
+    }
+
+    fn supply_current(&self, device: usize, now: f64, drivers: &[Driver]) -> Option<f64> {
+        let kind = *self.device_kinds.get(device)?;
+        if digital::is_ne555(kind) {
+            return self.ne555_supply_current(device, self.readout_voltages(), drivers);
+        }
+        let terminal = kinds::supply_terminal(kind)?;
+        self.with_kernel_charge(now, |charge| self.kernels.device_terminal_current(device, terminal, self.readout_voltages(), charge))
     }
 
     fn take_settle_change(&mut self) -> bool {

@@ -517,6 +517,16 @@ pub extern "C" fn bo_engine_device_state_ptr(h: u32) -> *const f64 {
     with_engine(h, std::ptr::null(), |e| e.device_state_buffer().as_ptr())
 }
 
+/// The current device `device` draws into its positive supply pin at the
+/// last readout, amps (core/README.md, `bo_engine_supply_current`). `NaN`
+/// for a kind whose own draw the core does not model, an index out of range
+/// and an unusable handle. Nothing is committed or computed ahead of the
+/// call, so a host that never asks pays nothing.
+#[no_mangle]
+pub extern "C" fn bo_engine_supply_current(h: u32, device: u32) -> f64 {
+    with_engine(h, f64::NAN, |e| e.supply_current(device))
+}
+
 /// The W1h `bo_engine_device_state` layouts (R56 8; core/README.md W1h
 /// contract). `bo_engine_device_state` returns the layout's length for the kind
 /// at `device` and the values below, projected to the read time and committed
@@ -1641,6 +1651,18 @@ mod tests {
             assert_eq!(bo_engine_device_state(h, device), -8, "device {device}");
             assert!(last_error().contains("out of range"), "device {device}: {}", last_error());
         }
+    }
+
+    #[test]
+    fn supply_current_is_nan_where_there_is_none() {
+        let _guard = lock();
+        let h = bo_engine_create();
+        assert!(bo_engine_supply_current(h, 0).is_nan(), "no program");
+        assert_eq!(load(h, &divider_program()), 0);
+        for device in [0, 1, 3, u32::MAX] {
+            assert!(bo_engine_supply_current(h, device).is_nan(), "device {device}");
+        }
+        assert!(bo_engine_supply_current(99, 0).is_nan(), "handle 99");
     }
 
     #[test]

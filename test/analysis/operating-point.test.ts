@@ -402,6 +402,31 @@ describe("buildOperatingPoint", () => {
 // ── operatingPointToCsv ───────────────────────────────────────────────────────
 
 describe("operatingPointToCsv", () => {
+  it("gives a chip's supply current beside its output's, and leaves it empty for a part without one", () => {
+    const provenance = { source: "engine", quality: "model-derived", method: "test" } as const;
+    const op = buildOperatingPoint(defaultInput({
+      components: [{ id: "u1", kind: "ne555" }, { id: "r1", kind: "resistor" }],
+      physicsTelemetry: {
+        schemaVersion: 1,
+        sampledAtSimTimeS: 0,
+        electricalSample: "last-committed-solution",
+        components: {
+          u1: {
+            componentKind: "ne555",
+            current: { valueA: 0, reference: "output", direction: "positive-delivered", aggregation: "single-path", provenance },
+            supplyCurrent: { valueA: 0.003, reference: "supply", direction: "positive-draw", aggregation: "single-path", provenance },
+          },
+          r1: { componentKind: "resistor" },
+        },
+      },
+    }));
+    expect(op.components.map((component) => component.supplyCurrent)).toEqual([0.003, undefined]);
+    const rows = operatingPointToCsv(op).split("\r\n");
+    const column = rows.find((line) => line.startsWith("component_id"))!.split(",").indexOf("supply_current_A");
+    expect(rows.find((line) => line.startsWith("u1,"))!.split(",")[column]).toBe("0.003");
+    expect(rows.find((line) => line.startsWith("r1,"))!.split(",")[column]).toBe("");
+  });
+
   it("produces a two-section CSV with net and component tables", () => {
     const op = buildOperatingPoint(defaultInput());
     const csv = operatingPointToCsv(op);
