@@ -129,6 +129,8 @@ mod live_v_tests;
 #[cfg(test)]
 mod cc_555_tests;
 #[cfg(test)]
+mod moving_reference_tests;
+#[cfg(test)]
 mod charge_tests;
 #[cfg(test)]
 pub(crate) mod observe_tests;
@@ -6949,6 +6951,9 @@ impl PartitionedSolver {
             return self.finish_publish_checked(now, self.back_drive_settling);
         }
         let lazy = self.publish_readout(now);
+        if self.wave.any_ramping() {
+            self.rewatch_held(now);
+        }
         self.drain_scheduled();
         self.maybe_schedule_bucket(now);
         if lazy {
@@ -6973,6 +6978,9 @@ impl PartitionedSolver {
         } else {
             self.publish_readout(now)
         };
+        if self.wave.any_ramping() {
+            self.rewatch_held(now);
+        }
         self.drain_scheduled();
         self.maybe_schedule_bucket(now);
         if lazy {

@@ -4251,7 +4251,7 @@ impl StaticPartitionSolver {
             match ic {
                 HubIc::Linear => (Some(rails::RAIL_RESOLVE_V), None),
                 HubIc::Rail(ic) => crate::solve::curvature::hub_band(&hub.shape, &self.switch_params, &bnd, &x, u, &sens, &ic, floors, wide),
-                HubIc::Supply(ic) => crate::solve::curvature::supply_band(&hub.shape, &self.switch_params, &bnd, &x, u, &sens, &ic, floors, wide),
+                HubIc::Supply(ic) => crate::solve::curvature::supply_band(&hub.shape, &self.switch_params, &bnd, &x, u, &sens, &ic, floors, crate::solve::curvature::CLOSE_TRIES_STATIC, wide),
             }
         };
         let (band, wide) = band;

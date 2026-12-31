@@ -67,8 +67,14 @@ pub(crate) const REL: f64 = 1e-3;
 pub(crate) const NARROWEST_BAND: f64 = rails::RAIL_MOVE_EPS;
 
 /// How often a free supply's bound assumes its forms' slopes again from the
-/// last assumption's image before it gives the band up (`SupplyBound::eval`).
-const CLOSE_TRIES: usize = 4;
+/// last assumption's image before it gives the band up (`SupplyBound::eval`),
+/// in a stepped partition.
+pub(crate) const CLOSE_TRIES: usize = 4;
+
+/// The same in a static partition: a chip sliding there is balanced by the
+/// solve itself, and the duty it publishes has no bound here, so where the
+/// first assumption does not close, the partition solves at every move.
+pub(crate) const CLOSE_TRIES_STATIC: usize = 1;
 
 /// A kernel partition's shape for the band (N4 item 1b): every kernel a
 /// junction-shaped kind (`DeviceKernel::junction_law`) moved after the
@@ -1658,6 +1664,8 @@ pub(crate) struct SupplyBound {
     /// The solve's rounding floor, added to every quantity's bound (the
     /// branches carry theirs).
     floor: Floors,
+    /// `CLOSE_TRIES`, or `CLOSE_TRIES_STATIC`.
+    tries: usize,
 }
 
 /// The bounds over one half-width: on each node's `|x''|`, each junction's
@@ -1801,7 +1809,7 @@ impl SupplyBound {
             // 1.25^2 where its assumption grew by 1.25, however narrow the
             // band. Assumed from that image it closes, the others standing.
             tries += 1;
-            if tries == CLOSE_TRIES {
+            if tries == self.tries {
                 return None;
             }
             y = y1;
@@ -1924,7 +1932,7 @@ impl SupplyBound {
 /// Jacobian, `ic` its IC stamps). Always `Some`: where the bound cannot be
 /// formed the band is the narrowest.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn supply_band(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, bnd: &Bnd, x: &[f64], u: f64, sens: &RailSens, ic: &IcSupply, floors: Floors, wide: bool) -> (Option<f64>, Option<f64>) {
+pub(crate) fn supply_band(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, bnd: &Bnd, x: &[f64], u: f64, sens: &RailSens, ic: &IcSupply, floors: Floors, tries: usize, wide: bool) -> (Option<f64>, Option<f64>) {
     let owned;
     let shape = match kernels_as_junctions(shape) {
         Ok(Some(s)) => {
@@ -1938,6 +1946,7 @@ pub(crate) fn supply_band(shape: &DynShape, live_params: &HashMap<usize, Vec<f64
     if let Some(sb) = bound.as_mut() {
         branch_floors(shape, &floors, sb.branches.iter_mut().map(|br| (br.device, &mut br.floor)));
         sb.floor = floors;
+        sb.tries = tries;
     }
     #[cfg(test)]
     hook::record_supply(&shape.nodes, u, bound.clone());
@@ -2045,7 +2054,7 @@ fn supply_bound(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, bnd: &
     let r_form: Vec<(usize, f64)> = sens.jac[n * size..n * size + n].iter().copied().enumerate().collect();
     let draw_t = read(&r_form, &elems);
     let d = vec![0.0; forms.len()];
-    let mut bound = SupplyBound { s: sens.s.clone(), x: x.to_vec(), elems, forms, junctions, branches, draw_t, draw: (sens.i, sens.g), d, floor: Floors::default() };
+    let mut bound = SupplyBound { s: sens.s.clone(), x: x.to_vec(), elems, forms, junctions, branches, draw_t, draw: (sens.i, sens.g), d, floor: Floors::default(), tries: CLOSE_TRIES };
     if !sens.res.is_empty() {
         let mut m_r = sens.res.clone();
         lu_j.solve(&mut m_r).ok()?;
@@ -2555,6 +2564,7 @@ impl crate::snapshot::HeapBytes for SupplyBound {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.draw, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.d, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.floor, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.tries, w); }
         n
     }
 }

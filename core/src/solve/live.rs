@@ -67,6 +67,10 @@ pub(crate) struct WaveSource {
     /// The end of the span a running sine's crossing watches are scheduled
     /// over; a watch there schedules the next span.
     pub watch_until: f64,
+    /// The nodes no source moves that its crossing watches took as standing
+    /// still, each at the voltage they were worked out for
+    /// (`PartitionedSolver::moving_reference_watches`).
+    pub watch_held: Vec<(usize, f64)>,
 }
 
 #[derive(Debug, Clone)]
@@ -424,6 +428,74 @@ impl RampEval {
     }
 }
 
+/// Every instant in `(a, b]` where `g` climbs through 0, each the first that
+/// f64 tells past it, for a `g` whose second derivative is at most `bend` in
+/// size (0 for a line).
+///
+/// Between two instants `h` apart `g` is within `bend h^2 / 8` of its chord,
+/// and its slope within `bend h / 2` of the chord's: both ends on one side by
+/// more than the first, there is no root between; the chord steeper than the
+/// second, `g` is monotone and has one. Otherwise the span is halved, down to
+/// 1 ps.
+pub(crate) fn crossings(g: &mut dyn FnMut(f64) -> f64, a: f64, b: f64, bend: f64, out: &mut Vec<f64>) {
+    if !(b > a) {
+        return;
+    }
+    let mut spans = vec![(a, g(a), b, g(b))];
+    while let Some((a, ga, b, gb)) = spans.pop() {
+        // An end with no such threshold: the chip's power changes between,
+        // and its window's edge is an instant of its own.
+        if !(ga.is_finite() && gb.is_finite()) {
+            continue;
+        }
+        let h = b - a;
+        let apart = bend * h * h * 0.125;
+        if (ga < -apart && gb < -apart) || (ga > apart && gb > apart) {
+            continue;
+        }
+        let mid = a + 0.5 * h;
+        if (gb - ga).abs() >= bend * h * h * 0.5 || h < 1e-12 || !(mid > a && mid < b) {
+            if ga < 0.0 && gb >= 0.0 {
+                out.push(land(g, a, b));
+            }
+            continue;
+        }
+        let gm = g(mid);
+        spans.push((a, ga, mid, gm));
+        spans.push((mid, gm, b, gb));
+    }
+}
+
+/// The first instant f64 tells at which `g`, below 0 at `lo` and not at `hi`,
+/// is not: by regula falsi (Illinois), the last ulps by halving.
+fn land(g: &mut dyn FnMut(f64) -> f64, mut lo: f64, mut hi: f64) -> f64 {
+    let (mut g_lo, mut g_hi) = (g(lo), g(hi));
+    let mut last = 0i8;
+    for k in 0..200 {
+        let half = lo + 0.5 * (hi - lo);
+        if !(half > lo && half < hi) {
+            break;
+        }
+        let secant = lo + (hi - lo) * (-g_lo / (g_hi - g_lo));
+        let t = if k < 40 && k % 4 != 3 && secant > lo && secant < hi { secant } else { half };
+        let v = g(t);
+        if v >= 0.0 {
+            (hi, g_hi) = (t, v);
+            if last == 1 {
+                g_lo *= 0.5;
+            }
+            last = 1;
+        } else {
+            (lo, g_lo) = (t, v);
+            if last == -1 {
+                g_hi *= 0.5;
+            }
+            last = -1;
+        }
+    }
+    hi
+}
+
 #[cfg(test)]
 mod rate_tests {
     use super::*;
@@ -439,7 +511,7 @@ mod rate_tests {
         let mut wave = RampEval::new(vec![ResolvedSource { device_index: 0, parent_node: 0, child_node: 1, parent_is_pos: false }], 2, 1);
         wave.wave_of[0] = 0;
         let ramp = RampSeg { t0: 1e-3, len: 4e-3, v_from: 0.0, v_to: 5.0 };
-        wave.sources.push(WaveSource { device: 0, schedule: Schedule::Pulse(pulse), slot: Some(0), value: 0.0, level_index: 0, drive: false, slot_value: 0.0, ramp: Some(ramp), ended: None, ended_at: f64::NEG_INFINITY, next: None, version: 0, watch_gen: 0, sine: false, watch_until: 0.0 });
+        wave.sources.push(WaveSource { device: 0, schedule: Schedule::Pulse(pulse), slot: Some(0), value: 0.0, level_index: 0, drive: false, slot_value: 0.0, ramp: Some(ramp), ended: None, ended_at: f64::NEG_INFINITY, next: None, version: 0, watch_gen: 0, sine: false, watch_until: 0.0, watch_held: Vec::new() });
         wave.refresh_ramping();
         assert_eq!(wave.node_ramp(1).map(|(s, _)| s), Some(1250.0), "the ramp runs");
         for (t, want) in [(3e-3, 1250.0), (5e-3, 1250.0), (5e-3 + 1e-13, 0.0), (6e-3, 0.0), (1e-3, 0.0)] {
@@ -467,7 +539,7 @@ mod rate_tests {
         let mut wave = RampEval::new(vec![ResolvedSource { device_index: 0, parent_node: 0, child_node: 1, parent_is_pos: false }], 2, 1);
         wave.wave_of[0] = 0;
         let ramp = RampSeg { t0: 1e-3, len: 4e-3, v_from: 0.0, v_to: 5.0 };
-        wave.sources.push(WaveSource { device: 0, schedule: Schedule::Pulse(pulse), slot: Some(0), value: 0.0, level_index: 0, drive: false, slot_value: 0.0, ramp: Some(ramp), ended: None, ended_at: f64::NEG_INFINITY, next: None, version: 0, watch_gen: 0, sine: false, watch_until: 0.0 });
+        wave.sources.push(WaveSource { device: 0, schedule: Schedule::Pulse(pulse), slot: Some(0), value: 0.0, level_index: 0, drive: false, slot_value: 0.0, ramp: Some(ramp), ended: None, ended_at: f64::NEG_INFINITY, next: None, version: 0, watch_gen: 0, sine: false, watch_until: 0.0, watch_held: Vec::new() });
         wave.sources[0].replace_ramp(None, 3e-3);
         wave.refresh_ramping();
         for (t, want) in [(3e-3, 1250.0), (2e-3, 1250.0), (3e-3 + 1e-13, 0.0), (4e-3, 0.0), (5e-3, 0.0)] {
@@ -495,7 +567,7 @@ mod rate_tests {
         let mut wave = RampEval::new(vec![ResolvedSource { device_index: 0, parent_node: 0, child_node: 1, parent_is_pos: false }], 2, 1);
         wave.wave_of[0] = 0;
         let ramp = RampSeg { t0: 1e-3, len: 4e-3, v_from: 0.0, v_to: 5.0 };
-        wave.sources.push(WaveSource { device: 0, schedule: Schedule::Pulse(pulse), slot: Some(0), value: 0.0, level_index: 0, drive: false, slot_value: 0.0, ramp: Some(ramp), ended: None, ended_at: f64::NEG_INFINITY, next: None, version: 0, watch_gen: 0, sine: false, watch_until: 0.0 });
+        wave.sources.push(WaveSource { device: 0, schedule: Schedule::Pulse(pulse), slot: Some(0), value: 0.0, level_index: 0, drive: false, slot_value: 0.0, ramp: Some(ramp), ended: None, ended_at: f64::NEG_INFINITY, next: None, version: 0, watch_gen: 0, sine: false, watch_until: 0.0, watch_held: Vec::new() });
         wave.sources[0].replace_ramp(None, 7e-3);
         wave.refresh_ramping();
         for (t, want) in [(3e-3, 1250.0), (5e-3, 1250.0), (5e-3 + 1e-13, 0.0), (6e-3, 0.0), (7e-3, 0.0)] {
@@ -525,6 +597,7 @@ impl crate::snapshot::HeapBytes for WaveSource {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.watch_gen, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.sine, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.watch_until, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.watch_held, w); }
         n
     }
 }

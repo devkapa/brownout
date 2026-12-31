@@ -5022,7 +5022,9 @@ Constants, all from P3:35-38 unless marked new:
        (a Collatz-Wielandt test that the radius is below 1). A form nearly
        still at the solve moves by a product of two of the slopes the test
        assumes, so inflated with the rest its image outgrows it at any band:
-       the test assumes again from that image (`CLOSE_TRIES`), before which a
+       a stepped partition's test assumes again from that image
+       (`CLOSE_TRIES`; a static one gives up, since a chip sliding in it
+       publishes a duty this bound does not cover), before which a
        555 with its pin 1 on a few ohms was solved again every few microvolts
        of a supply's climb (187,000 steps for 5 V, now 300). The iterated
        solve passes Newton's tolerance short of the solution (`R_out`
@@ -7089,6 +7091,20 @@ Constants, all from P3:35-38 unless marked new:
        the threshold crossing time is linear in `t` and exact (accepted only
        at `t > now + 1e-15`). The digital slot flips at the ramp midpoint,
        as on the step path;
+     - a ramp or sine on a chip's supply or pin 1 moves its thresholds, past
+       an input that stands still or moves too: the crossing watch is on the
+       difference of the two (`moving_reference_watches`), a line where both
+       ramp, and with a sine in it halved until its bend (`b w^2`) leaves one
+       root (`live::crossings`). It is worked out again at an edge of any
+       other source on those pins, and where an input it took as standing
+       still has moved (`rewatch_held`). An input in a stepped partition is
+       watched by its steps, which read the moving supply at each instant
+       (`ThresholdEnv`), and a closed-form partition holding one is promoted
+       to stepped. Before, the chip read such an input at the ramp's midpoint
+       and at the end of each `advance` only: a 555 with TRIG at 2 V on a
+       supply going 5 V to 9 V over 5 us set 1.25 us late, or 50 ns to 180
+       ns, by the host's frames
+       (`a_supply_ramp_sets_a_555_where_its_third_passes_a_still_trig`);
      - a capacitor or LED junction across the node and another fixed node
        (W1b rule 2a) follows the ramp (RAMP6, R178; it was `-3` before):
        a capacitor is re-aimed at each corner and follows the closed form

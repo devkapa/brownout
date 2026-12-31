@@ -6119,7 +6119,7 @@ impl SteppedSolver {
         let traces = self.supply_traces(p);
         let part = &self.partitions[&p];
         let x0: Vec<f64> = part.shape.nodes.iter().map(|&n| voltages[n]).collect();
-        let mut env = ThresholdEnv::new(&part.shape.nodes, &traces, voltages, &mut self.threshold_scratch, None);
+        let mut env = ThresholdEnv::new(&part.shape.nodes, &traces, voltages, &mut self.threshold_scratch, None, self.ramps.as_deref());
         Some(find_crossing(&part.watches, &x0, part.t, &part.pend_x, part.pend_t, &mut env).map(|c| (c.local, c.watcher, c.index)))
     }
 
@@ -6547,7 +6547,7 @@ impl SteppedSolver {
         let band = match (ic, supply) {
             _ if !part.curved() => Some(rails::RAIL_RESOLVE_V),
             (Some((ic, _)), _) => crate::solve::curvature::hub_band(shape, live_params, &bnd, x, u_p, &sens, &ic, floors, false).0,
-            (None, Some((ic, _))) => crate::solve::curvature::supply_band(shape, live_params, &bnd, x, u_p, &sens, &ic, floors, false).0,
+            (None, Some((ic, _))) => crate::solve::curvature::supply_band(shape, live_params, &bnd, x, u_p, &sens, &ic, floors, crate::solve::curvature::CLOSE_TRIES, false).0,
             (None, None) => None,
         };
         Ok(StepSens { s: sens.s, i: sens.i, g: sens.g, u_p, band })
@@ -8683,7 +8683,7 @@ impl SteppedSolver {
         // exact step (`census::DECLINE_WATCH`).
         let linexp_h = if linexp_step.is_some() && !part.watches.is_empty() {
             let t0 = part.t;
-            let mut env = ThresholdEnv::new(&part.shape.nodes, &traces, voltages, &mut *scratch, ic_ctx.cc).with_lin(lin);
+            let mut env = ThresholdEnv::new(&part.shape.nodes, &traces, voltages, &mut *scratch, ic_ctx.cc, ic_ctx.ramps).with_lin(lin);
             let quiet = |local: usize, w: usize| {
                 let reader = part.watches[&local][w].0.0 as usize;
                 let node = part.shape.nodes[local];
@@ -8975,7 +8975,7 @@ impl SteppedSolver {
         // BATRAIL: a cell's row is capped as a held rail is.
         if let (true, false, Some(m), false, None) = (cap_on, part.watches.is_empty(), half.as_ref(), coarse_x.is_empty(), ic_ctx.cc.filter(|c| !c.cell())) {
             let order = if method == Method::Trap || trb { 2 } else { 1 };
-            let mut env = ThresholdEnv::new(&part.shape.nodes, &traces, voltages, &mut *scratch, ic_ctx.cc).with_lin(lin);
+            let mut env = ThresholdEnv::new(&part.shape.nodes, &traces, voltages, &mut *scratch, ic_ctx.cc, ic_ctx.ramps).with_lin(lin);
             let rt = crossing_time_ratio(&part.watches, &mut env, &x0, part.t, &m.x, &accepted.x, h, &coarse_x, order);
             let capped = edge_cap(part.h, h, rt, order);
             #[cfg(test)]
@@ -9135,7 +9135,7 @@ impl SteppedSolver {
         // step's crossing was found and landed on its closed form (EXACT-R3).
         if !part.watches.is_empty() && path != census::PATH_EXACT {
             let t0 = part.t;
-            let mut env = ThresholdEnv::new(&part.shape.nodes, &traces, voltages, scratch, ic_ctx.cc).with_lin(lin);
+            let mut env = ThresholdEnv::new(&part.shape.nodes, &traces, voltages, scratch, ic_ctx.cc, ic_ctx.ramps).with_lin(lin);
             if let Some(m) = half.as_ref().filter(|_| part.control_signal && find_crossing(&part.watches, &x0, t0, &accepted.x, t0 + h, &mut env).is_none()) {
                 if let Some(u) = interior_crossing(&part.watches, (&x0, &m.x, &accepted.x), None, t0, h, &mut env) {
                     let cut = take_fine(&part.shape, live_params, u * h, &vc0, &x0, &i_prev, method, &mut part.newton_iterations, &ic_ctx, t0).map_err(StepError::into_message)?;
@@ -11205,13 +11205,17 @@ struct ThresholdEnv<'a> {
     rail: Option<(usize, f64)>,
     /// EDGE4: the rail as a line in time (`Bnd::with_lin`), off a CC rail.
     lin: Option<(usize, f64, f64, f64)>,
+    /// The nodes a running ramp or sine moves, read at each instant off the
+    /// sources: a chip supplied from one has its thresholds move with it.
+    ramps: Option<(&'a RampEval, Vec<usize>)>,
 }
 
 impl<'a> ThresholdEnv<'a> {
-    fn new(nodes: &'a [usize], traces: &'a [SupplyTrace], published: &[f64], scratch: &'a mut Vec<f64>, cc: Option<CcStep>) -> Self {
+    fn new(nodes: &'a [usize], traces: &'a [SupplyTrace], published: &[f64], scratch: &'a mut Vec<f64>, cc: Option<CcStep>, ramps: Option<&'a RampEval>) -> Self {
         scratch.clear();
         scratch.extend_from_slice(published);
-        ThresholdEnv { nodes, traces, scratch, rail: cc.map(|cc| (cc.rail, cc.u0)), lin: None }
+        let ramps = ramps.filter(|r| r.any_ramping()).map(|r| (r, (0..r.ramping.len()).filter(|&n| r.ramping[n]).collect()));
+        ThresholdEnv { nodes, traces, scratch, rail: cc.map(|cc| (cc.rail, cc.u0)), lin: None, ramps }
     }
 
     /// Reads the rail on `lin` at each instant (EDGE4: the line the step
@@ -11228,6 +11232,13 @@ impl<'a> ThresholdEnv<'a> {
         for (l, &node) in self.nodes.iter().enumerate() {
             if let Some(slot) = self.scratch.get_mut(node) {
                 *slot = x[l];
+            }
+        }
+        if let Some((ramps, moving)) = &self.ramps {
+            for &node in moving {
+                if let Some(v) = ramps.value(node, t, self.scratch) {
+                    self.scratch[node] = v;
+                }
             }
         }
         for trace in self.traces {
@@ -12102,7 +12113,7 @@ mod tests {
         let mut watches: HashMap<usize, Vec<(DeviceId, SharedThresholdFn)>> = HashMap::new();
         watches.insert(0, vec![(DeviceId(0), f)]);
         let (nodes, traces, mut scratch) = (vec![0usize], Vec::new(), Vec::new());
-        let mut env = ThresholdEnv::new(&nodes, &traces, &[0.0], &mut scratch, None);
+        let mut env = ThresholdEnv::new(&nodes, &traces, &[0.0], &mut scratch, None, None);
         crossing_time_ratio(&watches, &mut env, &[x0], 0.0, &[mid], &[x1], 1e-5, &[coarse], 1)
     }
 
