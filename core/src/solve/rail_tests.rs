@@ -20495,6 +20495,113 @@ fn a_bench_supply_the_circuit_cannot_drive_to_sink_runs_as_before() {
     }
 }
 
+/// `p` run to `t_end` at 1 ms host stops: how many of its checks between
+/// two stops summed the supply's whole KCL, and whether it was declined.
+fn full_back_drive_checks(p: &Program, t_end: f64) -> (u64, bool) {
+    let mut e = Engine::load(p).unwrap();
+    crate::solve::supply_terms::FULL_CHECKS.with(|c| c.set(0));
+    let mut declined = false;
+    for k in 1..=(t_end / 1e-3).round() as usize {
+        if let Err(er) = e.advance(k as f64 * 1e-3) {
+            decline_instant(&er);
+            declined = true;
+            break;
+        }
+    }
+    (crate::solve::supply_terms::FULL_CHECKS.with(|c| c.get()), declined)
+}
+
+/// A 10 kHz clock into a 74LS00 on a 5 V supply (node 1), two of its gates
+/// driving LEDs and one an RC to ground, `extra` beside them.
+fn clocked_supply_board(v: f64, nodes: usize, extra: Vec<Device>) -> Program {
+    let mut devices = vec![
+        psu(0, 1, 0, v, 1.0),
+        clock(1, 2, 0, 1e4, 0.5, 0),
+        ls00(2, 1, 0, [2, 1, 3, 2, 2, 4, 2, 1, 5, 2, 1, 6], 1e-8, 1),
+        resistor(3, 3, 7, 330.0),
+        led(4, 7, 0),
+        resistor(5, 4, 8, 330.0),
+        led(6, 8, 0),
+        resistor(7, 5, 9, 1e3),
+        capacitor(8, 9, 0, 1e-7, 0.0),
+        resistor(9, 1, 10, 330.0),
+        led(10, 10, 6),
+    ];
+    devices.extend(extra);
+    program(11 + nodes, devices)
+}
+
+#[test]
+fn a_supply_nothing_stands_above_sources_without_its_kcl() {
+    // Every node of these boards stands between ground and the setpoint, so
+    // no branch on the supply can carry current into it (README, W1f point
+    // on R116): none of the checks between two host stops sums the KCL. A
+    // rail capacitor drawing its leak alone, and one still charging, leave
+    // the supply the same way.
+    for (what, extra) in [
+        ("no capacitor", vec![]),
+        ("a rail capacitor", vec![capacitor(11, 1, 0, 4.7e-4, 0.05)]),
+        ("a stepped branch on the rail", vec![resistor(11, 1, 11, 1e3), capacitor(12, 11, 0, 1e-6, 0.1), resistor(13, 11, 12, 1e3), capacitor(14, 12, 0, 1e-6, 0.1)]),
+    ] {
+        let p = clocked_supply_board(5.0, 2, extra);
+        let mut e = Engine::load(&p).unwrap();
+        e.advance(5e-3).unwrap_or_else(|er| panic!("{what}: {}", er.message));
+        assert!(e.currents()[0] < -5e-3, "{what}: the supply delivers {}", -e.currents()[0]);
+        assert_eq!(full_back_drive_checks(&p, 0.01), (0, false), "{what}");
+    }
+}
+
+#[test]
+fn a_supply_something_stands_above_is_judged_by_its_kcl() {
+    // A second supply 1 V above feeds the rail through 10 kohm: 100 uA in,
+    // well under what the board draws, so it runs; only the KCL can say so.
+    let above = |v: f64| clocked_supply_board(5.0, 1, vec![source(11, 11, 0, v), resistor(12, 11, 1, 1e4)]);
+    let (full, declined) = full_back_drive_checks(&above(6.0), 0.01);
+    assert!(full > 100 && !declined, "{full} full checks, declined {declined}");
+    assert_eq!(full_back_drive_checks(&above(4.0), 0.01), (0, false), "the same source below the rail");
+    // An injection into the rail is read as one, against the same source
+    // drawing from it.
+    let inject = |i: f64| clocked_supply_board(5.0, 0, vec![Device { kind: kinds::CURRENT_SOURCE, component_index: 11, pins: vec![pin(1), pin(0)], params: vec![i, 0.0], blob: vec![] }]);
+    let (full, declined) = full_back_drive_checks(&inject(1e-3), 0.01);
+    assert!(full > 100 && !declined, "{full} full checks, declined {declined}");
+    assert_eq!(full_back_drive_checks(&inject(-1e-3), 0.01), (0, false), "a current source drawing from the rail");
+}
+
+#[test]
+fn a_capacitor_that_steps_only_in_the_limit_is_read_off_its_segment_after_it() {
+    // The RC from the rail to ground is stepped while the supply is in its
+    // limit and a closed form while it holds its setpoint (`cc_switch`). The
+    // second supply is judged throughout, so what stands on both is found
+    // while it steps; back at the setpoint its current moves between two
+    // events, where its published value does not say what it carries.
+    let mut p = clocked_supply_board(5.0, 4, vec![switch(11, 1, 11, true), resistor(12, 11, 0, 20.0), capacitor(13, 1, 12, 1e-6, 0.0), resistor(14, 12, 0, 1e3), psu(15, 13, 0, 3.0, 0.0), resistor(16, 13, 0, 1e3)]);
+    p.devices[0].params[1] = 0.1;
+    let mut e = Engine::load(&p).unwrap();
+    let full = || crate::solve::supply_terms::FULL_CHECKS.with(|c| c.replace(0));
+    e.advance(1e-3).unwrap();
+    assert!(e.voltages()[1] < 4.0, "in its limit: {}", e.voltages()[1]);
+    e.set_params(&[(11, 0, 0.0)]).unwrap();
+    e.advance(3e-3).unwrap();
+    assert_eq!(e.voltages()[1], 5.0, "at its setpoint");
+    full();
+    e.advance(8e-3).unwrap();
+    assert!(full() > 50, "the capacitor's current is judged by the KCL");
+}
+
+#[test]
+fn a_zener_on_a_supply_can_push_into_it_from_its_own_level() {
+    // The breakdown law carries `-Iz e^(-Vz / Vt)` at 0 V, 15 uA of a 5 mA
+    // knee at 0.15 V: its cathode at the supply's level, not beyond it,
+    // drives that into its anode. The supply is declined at the step to 5 V,
+    // not at the host's next stop.
+    let zener = Device { kind: kinds::ZENER_DIODE, component_index: 1, pins: vec![pin(1), pin(2)], params: vec![0.7, 1.0, 0.1, 0.15, 0.005, 0.0, 0.0], blob: vec![] };
+    let p = program(3, vec![psu(0, 1, 0, 5.0, 0.0), zener, pulse(2, 2, 0, [4.9, 5.0, 2e-3, 1e-6, 1e-6, 1.0, 2.0], 0)]);
+    let mut e = Engine::load(&p).unwrap();
+    let err = e.advance(1e-2).expect_err("the supply would sink");
+    let at = decline_instant(&err);
+    assert!((2e-3..2.1e-3).contains(&at), "declined at {at}");
+}
+
 /// The ramp board: a 0 -> 10 V pulse (1 ms delay, 10 ms rise, 5 ms high, 10
 /// ms fall, 100 ms period) through 100 ohm onto a 5 V supply's rail (node
 /// 2), 1 kohm across the rail, and an RC (100 ohm to node 3, 1 uF to

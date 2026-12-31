@@ -861,7 +861,9 @@ fn n21_an_owed_rail_slope_beside_a_bench_supply_reads_what_its_rail_loop_left() 
     // supply with a current limit is a hub candidate and a cell is too, so
     // only an unlimited one (an ideal source, `is_hub_candidate`) can sit
     // beside the cell's rail: the one case where `back_drive` is not empty
-    // and the slope is owed (it is owed only on a cell's rail).
+    // and the slope is owed (it is owed only on a cell's rail). A 6 V source
+    // pushes 0.1 uA into the bench supply, so that only its KCL can judge it
+    // (`supply_terms`) and the copy is made.
     let base = |reset_on_rc: bool, forced: bool| {
         let mut d = vec![
             // BATRAIL22 (ruling 2): on a cell of r = 0, the one cell whose rail nothing models between its solves since R124 (a capped cell of r > 0 rides the rail segment and owes no slope; the slope is then the drain's dE/dt).
@@ -882,9 +884,11 @@ fn n21_an_owed_rail_slope_beside_a_bench_supply_reads_what_its_rail_loop_left() 
             gate(15, 14, 15, 0, true, (0.0, 0.0), None, 2.0),
             r(16, 15, 16, 1e4),
             inductor(17, 16, 0, 1e-3),
+            dev(kinds::VOLTAGE_SOURCE, 18, &[17, 0], vec![6.0], vec![]),
+            r(19, 17, 13, 1e7),
         ];
         d.sort_by_key(|d| d.component_index);
-        let mut p = prog(17, d);
+        let mut p = prog(18, d);
         p.options.force_stepped = forced;
         p
     };

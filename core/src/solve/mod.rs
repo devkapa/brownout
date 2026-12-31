@@ -27,6 +27,7 @@ pub(crate) mod multi_hub;
 pub(crate) mod regime;
 pub(crate) mod live;
 mod settle;
+mod supply_terms;
 pub mod modal;
 pub mod newton;
 pub mod static_part;
@@ -4430,6 +4431,9 @@ pub struct PartitionedSolver {
     /// go, rather than read a sinking supply. Empty on a board with none,
     /// where nothing of it runs.
     back_drive: Vec<(usize, f64)>,
+    /// What stands on each of them, for `supplies_proved_sourcing`: found at
+    /// the first check, `None` until then.
+    supply_rows: Option<Rc<supply_terms::SupplyRows>>,
     /// From the build until the first host step: the load's settle, where
     /// every published value is the start instant's (`finish_publish_checked`).
     back_drive_settling: bool,
@@ -4941,6 +4945,7 @@ impl PartitionedSolver {
             slide_flat: false,
             at_clamp: false,
             back_drive: program.devices.iter().enumerate().filter(|(_, d)| d.kind == kinds::BENCH_PSU).map(|(i, d)| (i, crate::devices::sources::direction(d.params[0]))).collect(),
+            supply_rows: None,
             back_drive_settling: true,
             rail_jump: false,
             host_edit: false,
@@ -7099,11 +7104,36 @@ impl PartitionedSolver {
     /// 5.4 mF) carries a loop current of 70 mA past the rail and back, and
     /// at 160 ns steps the residual read 0.41 mA of sink where the KCL of
     /// the same commits read the supply delivering 0.5595 mA throughout.
+    ///
+    /// Between host stops the KCL is not summed where the voltages alone prove
+    /// that it could not read a sink past the threshold (`supply_terms`).
     fn check_back_drive(&mut self, now: f64, synced: bool) -> Result<(), String> {
         let (hub_d, exact_d, hub_cv) = (self.hub.as_ref().map(|h| h.device), self.exact.as_ref().map(|e| e.device), self.hub_psu_cv());
         let judged = move |d: usize| exact_d != Some(d) && (hub_d != Some(d) || hub_cv == Some(d));
         if !self.back_drive.iter().any(|&(d, _)| judged(d) || synced) {
             return Ok(());
+        }
+        if !synced && self.supplies_proved_sourcing(now, judged) {
+            // What the skipped pass leaves behind: the rail slope and the
+            // kernels' regimes it settles, and a CC exit's watch, which a
+            // supply that does not sink ends.
+            self.seal_rail_slope();
+            self.sync_kernel_regimes();
+            if hub_cv.is_some_and(judged) {
+                self.exit_relaxing(now, 0.0, synced);
+            }
+            #[cfg(debug_assertions)]
+            {
+                let fresh = self.fresh_supply_currents(now);
+                for &(d, dir) in self.back_drive.iter().filter(|&&(d, _)| judged(d)) {
+                    debug_assert!(dir * fresh[d] <= BACK_DRIVE_SINK_A, "bench_psu (device {d}) proved sourcing at {now} s sinks {:e} A", dir * fresh[d]);
+                }
+            }
+            return Ok(());
+        }
+        #[cfg(test)]
+        if !synced {
+            supply_terms::FULL_CHECKS.with(|c| c.set(c.get() + 1));
         }
         let fresh = if synced { None } else { Some(self.fresh_supply_currents(now)) };
         for k in 0..self.back_drive.len() {
@@ -9876,6 +9906,7 @@ impl crate::snapshot::HeapBytes for PartitionedSolver {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.slide_flat, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.at_clamp, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.back_drive, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.supply_rows, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.back_drive_settling, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.rail_jump, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.host_edit, w); }

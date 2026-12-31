@@ -929,7 +929,17 @@ also call, bit-identical.
   step's rail-row residual, good to a rounding of the loop currents past
   the rail, and a closed switch across an esr-0 rail capacitor carries
   tens of mA round it (cold 376 tpl 5 read 0.41 mA of sink there while the
-  supply delivered 0.56 mA). Then:
+  supply delivered 0.56 mA). Between host stops the KCL is not summed where
+  the voltages prove what it would say (`solve/supply_terms.rs`): every
+  branch on the supply's node but a capacitor's and an injection's is
+  passive, so with no far node beyond the supply's own none of them carries
+  current in, and what the rest carry in is at most `BACK_DRIVE_SINK_A`. No
+  margin is chosen: rounded addition is monotone, so the KCL's rounded sum
+  cannot read a sink past the sum of the incoming terms alone. A row with a
+  term the proof does not cover (a device kernel, a zener or TVS, whose
+  reverse knee carries current at 0 V, a coupled or a fixed-pair
+  inductor, a closed form's capacitor, a source hanging off the supply, a
+  sliding chip anywhere) is always summed. Then:
   - a limited supply (a hub rail) only in CV (in CC it delivers its limit),
     its crossing an event of its own: a rail watch at `-BACK_DRIVE_SINK_A`
     beside the CC entry's (Rails point 4), from the rail's terms with the

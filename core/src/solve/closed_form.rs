@@ -1993,6 +1993,18 @@ impl ClosedFormSolver {
         Some((self.slot(p)?, l))
     }
 
+    /// The partition and local index of `node`, whatever its partition runs
+    /// as now; `None` for a node of no closed-form partition.
+    pub(crate) fn owner_of(&self, node: usize) -> Option<(usize, usize)> {
+        self.node_owner.get(&node).copied()
+    }
+
+    /// Local node `l` of partition `p` as [`Self::publish_at`] would publish
+    /// it at `t`; `None` where that publishes nothing.
+    pub(crate) fn published_at(&self, p: usize, l: usize, t: f64) -> Option<f64> {
+        self.sample_located((self.slot(p)?, l), t)
+    }
+
     /// W2b: a node's value at `t` on its partition's present segment, at
     /// where [`Self::locate`] found it, as [`Self::publish_at`] would publish
     /// it there (its sums in its order; [`Self::node_at`] sums as
