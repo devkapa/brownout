@@ -193,6 +193,9 @@ pub mod ic {
     pub const RAM_189: f64 = 2.0;
     pub const EEPROM: f64 = 3.0;
     pub const NE555: f64 = 4.0;
+    /// A 555's values: the latch, and a set still waiting to know its delay
+    /// (`ne555::SetWait`: since, seen, depths; NaN for none).
+    pub const NE555_LEN: usize = 3 + crate::digital::ne555::LOOKS_S.len() + 1;
 
     /// A driver mode: `-1` none, `0` Hi-Z, `1` high, `2` low.
     pub fn mode(m: Option<Mode>) -> f64 {
@@ -294,6 +297,7 @@ pub mod ic {
             SEQUENTIAL => crate::digital::sequential::SeqState::carry_len(kind),
             RAM_189 => 17,
             EEPROM => 12,
+            NE555 => NE555_LEN,
             _ => 1,
         };
         let family = values.get(2..2 + family_len).ok_or_else(short)?;

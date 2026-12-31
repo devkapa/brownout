@@ -114,11 +114,15 @@ Included:
   contents or all ones. Real parts power up at random. EEPROMs keep their
   contents. The SSD1306 and BMP280 are set up again after any time spent below
   their working range.
-- The NE555 on the Rust/WASM core takes a fixed time to switch. Its output and
+- The NE555 on the Rust/WASM core takes time to switch. Its output and
   discharge pins go LOW 500 ns after THR asks for it (the data sheet's typical
   figure; 2 us at most) and after RESET does (assumed, no data sheet gives it),
-  and HIGH 200 ns after TRIG does (provisional). On a real chip those times vary
-  with the overdrive, the temperature and the part. The output's own rise and
+  and HIGH 115 ns to 1.4 us after TRIG does, by how far TRIG goes below its
+  threshold (TI's typical curve at 25 C, read by eye and carried on from
+  1000 ns to the threshold itself). A trigger that is still falling is taken to
+  switch the chip at the curve's pace for where it stands at each moment, which
+  no data sheet states. On a real chip the times also vary with the temperature
+  and the part, and THR's with how far it goes over. The output's own rise and
   fall take no time.
 - The NE555's CTL pin on the Rust/WASM core sits on the chip's own divider,
   5 kohm to VCC and 10 kohm to GND, and sets both thresholds: THR resets above

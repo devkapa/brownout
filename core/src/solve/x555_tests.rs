@@ -70,12 +70,14 @@ fn hand(prog: &[f64]) -> Hand {
 }
 
 /// From the timing capacitor passing its threshold to OUT and DIS switching,
-/// s: 500 ns to LOW and 200 ns to HIGH (NE555 point 4). The capacitor goes on
+/// s: 500 ns to LOW and about 1.4 us to HIGH (NE555 point 4). The capacitor goes on
 /// along the phase it is in meanwhile, and the next phase starts from past the
 /// threshold. The edges here are the 555's slot's, which turns with its latch,
 /// at the crossing.
-fn delay(to_high: bool) -> f64 {
-    if to_high { 200e-9 } else { 500e-9 }
+/// `later` is the state 115 ns on, `[rail, capacitor]`: how far TRIG has
+/// fallen under a third of the rail by then sets the pace the set is timed on.
+fn delay(to_high: bool, later: [f64; 2]) -> f64 {
+    if to_high { crate::digital::ne555::set_delay(&[(0.0, 0.0), (115e-9, 1.0 / 3.0 - later[1] / later[0])]) } else { 500e-9 }
 }
 
 /// The current the rail delivers at rail `vr`, timing capacitor `vc`, OUT
@@ -194,7 +196,7 @@ fn truth_from(b: &Board, h: &Hand, t_end: f64, warm: bool) -> Vec<(f64, f64)> {
             t += hi;
             if powered {
                 edges.push((t, if high { 0.0 } else { 1.0 }));
-                due = Some(t + delay(!high));
+                due = Some(t + delay(!high, rk4(y, high, powered, 115e-9)));
             } else {
                 powered = true;
                 edges.push((t, 1.0));
@@ -718,7 +720,7 @@ fn truth_alg(b: &Board, h: &Hand, other: [f64; 2], t_end: f64) -> Vec<(f64, f64)
             vc = rk4(vc, high, hi);
             t += hi;
             edges.push((t, if high { 0.0 } else { 1.0 }));
-            due = Some(t + delay(!high));
+            due = Some(t + delay(!high, { let later = rk4(vc, high, 115e-9); [rail(later, high), later] }));
             continue;
         }
         t += hs;
@@ -782,7 +784,7 @@ fn truth_psu_cold(b: &Board, h: &Hand, i_lim: f64, t_end: f64) -> Vec<(f64, f64)
                 }
                 _ => {
                     edges.push((t, if high { 0.0 } else { 1.0 }));
-                    due = Some(t + delay(!high));
+                    due = Some(t + delay(!high, rk4(y, powered, high, cv, 115e-9)));
                 }
             }
             continue;
@@ -1501,7 +1503,7 @@ fn hand_samples(b: &Board, h: &Hand, ts: &[f64]) -> Vec<([f64; 2], bool)> {
             }
             y = rk4(y, high, powered, hi);
             t += hi;
-            if powered { due = Some(t + delay(!high)) } else { powered = true }
+            if powered { due = Some(t + delay(!high, rk4(y, high, powered, 115e-9))) } else { powered = true }
             continue;
         }
         t += step;

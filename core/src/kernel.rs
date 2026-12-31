@@ -26,6 +26,7 @@
 use crate::drivers::{DelaySet, Driver};
 use crate::events::{DeviceId, DriverId, Event, EventHeap, EventKind, Mode, PartitionId, Seq, Token, Version};
 use crate::digital::power::PowerHold;
+use crate::digital::ne555::LOOKS_S;
 use crate::solve::PartitionSolver;
 
 /// The per-instant delta-pass cap (contract point 3: "More than 1000 deltas
@@ -301,6 +302,13 @@ pub enum DriverRequest {
     /// is evaluated in the very delta its `Timer` pops — the EEPROM's
     /// pending-write completion is the one producer today.
     Timer { device: DeviceId, at: f64, tag: u64 },
+    /// The NE555 `device` has turned its latch and wants its TRIG's and CTL's
+    /// voltages over the moments to come (`ne555::LOOKS_S`), as they stand to
+    /// be if nothing changes before (`PartitionSolver::node_ahead`), to know
+    /// how long its output takes: they go straight to
+    /// [`DeviceEvaluator::fall_ahead`]. Where one cannot be told ahead this is
+    /// a `Timer` at `at`.
+    Ahead { device: DeviceId, trig: u32, ctl: u32, at: f64 },
     /// W4-AVR P3b: the MCU board `device` wants crossing watches on exactly
     /// the board pins in `pins` (`PartitionSolver::set_board_watches`): its
     /// inputs an enabled external or pin-change interrupt can see. Sent only
@@ -346,6 +354,12 @@ pub enum DriverRequest {
 /// read a pin.
 pub trait DeviceEvaluator {
     fn evaluate(&mut self, reader: DeviceId, now: f64, acting_on_edges: bool, voltages: &[f64]) -> Vec<DriverRequest>;
+
+    /// The answer to a [`DriverRequest::Ahead`]: OUT's and DIS's requests, now
+    /// that TRIG's and CTL's voltages at each of `LOOKS_S` are known.
+    fn fall_ahead(&mut self, _device: DeviceId, _voltages: &[f64], _ahead: &[(f64, f64); LOOKS_S.len()]) -> [Option<DriverRequest>; 2] {
+        [None, None]
+    }
 
     /// [`Self::evaluate`], appending its requests to `out` instead of
     /// returning a fresh `Vec`: the kernel calls this once per affected
@@ -641,6 +655,10 @@ impl DeviceEvaluator for Box<dyn DeviceEvaluator> {
         (**self).evaluate_into(reader, now, acting_on_edges, voltages, holds, drivers, out)
     }
 
+    fn fall_ahead(&mut self, device: DeviceId, voltages: &[f64], ahead: &[(f64, f64); LOOKS_S.len()]) -> [Option<DriverRequest>; 2] {
+        (**self).fall_ahead(device, voltages, ahead)
+    }
+
     fn evaluate_held(&mut self, reader: DeviceId, now: f64, acting_on_edges: bool, voltages: &[f64], holds: &[PowerHold]) -> Vec<DriverRequest> {
         (**self).evaluate_held(reader, now, acting_on_edges, voltages, holds)
     }
@@ -756,7 +774,7 @@ fn one_request_per_level_driver(requests: &[DriverRequest]) -> bool {
     let named = |r: &DriverRequest| match *r {
         DriverRequest::Level { driver, .. } => Some((driver, true)),
         DriverRequest::Reset { driver } => Some((driver, false)),
-        DriverRequest::Timer { .. } | DriverRequest::BoardWatches { .. } | DriverRequest::BoardQuiet { .. } | DriverRequest::BoardSample { .. } | DriverRequest::SupplyOvervoltage { .. } => None,
+        DriverRequest::Timer { .. } | DriverRequest::Ahead { .. } | DriverRequest::BoardWatches { .. } | DriverRequest::BoardQuiet { .. } | DriverRequest::BoardSample { .. } | DriverRequest::SupplyOvervoltage { .. } => None,
     };
     requests.iter().enumerate().all(|(i, r)| match named(r) {
         None => true,
@@ -1402,6 +1420,19 @@ impl<S: PartitionSolver, E: DeviceEvaluator> Kernel<S, E> {
                 self.solver.keep_step_on_sample(p);
                 dirty.push(p);
             }
+        } else if let DriverRequest::Ahead { device, trig, ctl, .. } = req {
+            let mut ahead = [(0.0, 0.0); LOOKS_S.len()];
+            let told = ahead.iter_mut().zip(LOOKS_S).all(|(v, look)| {
+                let at = |node: u32| self.solver.node_ahead(node as usize, now + look);
+                at(trig).zip(at(ctl)).map(|both| *v = both).is_some()
+            });
+            if told {
+                for level in self.evaluator.fall_ahead(device, self.solver.voltages(), &ahead).into_iter().flatten() {
+                    dirty.extend(self.apply_request(level, now, zero_delays));
+                }
+            } else {
+                self.apply_request(req, now, zero_delays);
+            }
         } else if let Some(p) = self.apply_request(req, now, zero_delays) {
             dirty.push(p);
         }
@@ -1461,6 +1492,10 @@ impl<S: PartitionSolver, E: DeviceEvaluator> Kernel<S, E> {
                 None
             }
             DriverRequest::BoardSample { node } => self.solver.partition_of_node(node as usize),
+            DriverRequest::Ahead { device, at, .. } => {
+                self.heap.push(at, EventKind::Timer { device, tag: 0 });
+                None
+            }
             DriverRequest::SupplyOvervoltage { device, value, limit } => {
                 let now = self.time();
                 self.solver.latch_supply_overvoltage(device, now, value, limit);
@@ -4809,6 +4844,7 @@ impl crate::snapshot::HeapBytes for DriverRequest {
             DriverRequest::Level { driver, level, delays } => crate::snapshot::HeapBytes::heap_bytes(driver, w) + crate::snapshot::HeapBytes::heap_bytes(level, w) + crate::snapshot::HeapBytes::heap_bytes(delays, w),
             DriverRequest::Reset { driver } => crate::snapshot::HeapBytes::heap_bytes(driver, w),
             DriverRequest::Timer { device, at, tag } => crate::snapshot::HeapBytes::heap_bytes(device, w) + crate::snapshot::HeapBytes::heap_bytes(at, w) + crate::snapshot::HeapBytes::heap_bytes(tag, w),
+            DriverRequest::Ahead { device, trig, ctl, at } => crate::snapshot::HeapBytes::heap_bytes(device, w) + crate::snapshot::HeapBytes::heap_bytes(trig, w) + crate::snapshot::HeapBytes::heap_bytes(ctl, w) + crate::snapshot::HeapBytes::heap_bytes(at, w),
             DriverRequest::BoardWatches { device, pins } => crate::snapshot::HeapBytes::heap_bytes(device, w) + crate::snapshot::HeapBytes::heap_bytes(pins, w),
             DriverRequest::BoardQuiet { device, from, to, pins } => crate::snapshot::HeapBytes::heap_bytes(device, w) + crate::snapshot::HeapBytes::heap_bytes(from, w) + crate::snapshot::HeapBytes::heap_bytes(to, w) + crate::snapshot::HeapBytes::heap_bytes(pins, w),
             DriverRequest::BoardSample { node } => crate::snapshot::HeapBytes::heap_bytes(node, w),

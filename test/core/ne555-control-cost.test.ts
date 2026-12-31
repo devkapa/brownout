@@ -85,7 +85,7 @@ const BEFORE: [string, Work][] = [
   ["battery_pack", { events: 78_510, passes: 42_806, "closed-form solves": 3748, crossings: 1877, "chip reads": 105_109, "rail moves": 19_640, "rail sensitivities": 15_790 }],
 ];
 
-// OUT and DIS follow a comparator 200 or 500 ns late, so each of the two clocks' edges is two instants and the battery's
+// OUT and DIS follow a comparator 0.5 or about 1.4 us late, so each of the two clocks' edges is two instants and the battery's
 // rail is brought to both: some 1900 more of its cheapest step.
 const DELAYED: Partial<Work> = { "rail moves": 21_520 };
 

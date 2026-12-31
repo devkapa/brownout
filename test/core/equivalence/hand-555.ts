@@ -132,7 +132,7 @@ export function handEdges(model: HandModel, endS: number): HandEdges {
     // The power-on pulse is timed from load (offset); the pressed one from the press.
     // DIS has emptied the capacitor by then, and holds it for the delay.
     const width = LN3 * model.rOhm * model.cF;
-    const pressed = NE555_DELAYS.setS + width;
+    const pressed = NE555_DELAYS.setS() + width;
     const on = powerOnRiseS(model);
     return { up: [...(on !== undefined ? [on] : []), model.pressS], down: [offset + width, model.pressS + pressed], pulsesS: [offset + width, pressed], finalCount: 2 };
   }
@@ -140,7 +140,8 @@ export function handEdges(model: HandModel, endS: number): HandEdges {
   const k = dis / (dis + ra);
   const [tauH, tauL] = [(ra + rb) * c, (rb + (dis * ra) / (dis + ra)) * c];
   // Of the rail: how far past each third the capacitor goes in the delay.
-  const { setS, resetS } = NE555_DELAYS;
+  const { resetS } = NE555_DELAYS;
+  const setS = NE555_DELAYS.setS({ from: 1 / 3, to: k, tauS: tauL, vs: 1 });
   const bottom = k + (1 / 3 - k) * Math.exp(-setS / tauL);
   const top = 1 - (1 / 3) * Math.exp(-resetS / tauH);
   const tH = setS + tauH * Math.log(3 * (1 - bottom));

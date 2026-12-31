@@ -878,7 +878,7 @@ describe("W1b capacitor fixtures (11-15) vs. their analytic reference — core s
 // relative and are asserted here to 1e-9.
 
 /** The sidecar of a chip that switches at once: the values recorded below are for its exponentials alone. */
-const undelayed: typeof extractNe555Sidecar = (circuit, spec, horizonS, options) => extractNe555Sidecar(circuit, spec, horizonS, { ...options, delays: { setS: 0, resetS: 0 } });
+const undelayed: typeof extractNe555Sidecar = (circuit, spec, horizonS, options) => extractNe555Sidecar(circuit, spec, horizonS, { ...options, delays: { setS: () => 0, resetS: 0 } });
 
 /** The astable of a resistor chain `VCC - RA - D - RB (- RPOT) - X` with C from X to GND, as a `ne555Phases` model built straight from `theveninAt`. */
 function astableModel(params: { ra: number; rb: number; rpot?: number; c: number; vs: number }): Ne555TimingModel {
@@ -1007,7 +1007,9 @@ describe("W1e sidecar: the shunt-inclusive Thevenin and the NE555 phases (NE555 
   it("with the switching delays, every later phase starts on the exponential before it and lasts until the comparator's crossing", () => {
     const circuit = loadFixtureCircuit("31-ne555-astable-led");
     const { phases, at } = extractNe555Sidecar(circuit, { component: "u1", mode: "astable", capacitor: "ct" }, 0.02);
-    const { setS, resetS } = NE555_DELAYS;
+    const { resetS } = NE555_DELAYS;
+    const setS = NE555_DELAYS.setS({ from: 5 / 3, to: 5 / 101, tauS: 1009.902e-6, vs: 5 });
+    expect(setS, "near the top of TI's curve: the capacitor barely passes a third").toBeGreaterThan(1.3e-6);
     expect(phases[0]!.t1, "the load's output needs no delay").toBeCloseTo(2.19722569e-3, 10);
     const { chargeTimeS, dischargeTimeS } = ne555AstablePeriod({ r1Ohms: 1000, r2Ohms: 1000.001, capacitanceF: 1e-6, supplyVoltsAtGnd: 5, delays: NE555_DELAYS });
     expect(phases[1]!.t1 - phases[1]!.t0).toBeCloseTo(dischargeTimeS, 10);

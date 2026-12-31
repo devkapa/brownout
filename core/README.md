@@ -4253,16 +4253,41 @@ records").
    |---|---|---|
    | LOW, by THR | 500 ns | Philips NE/SA/SE555, 31 August 1994, page 349, tOFF (typical; 2 us largest), from THR (note 5) |
    | LOW, by RST | 500 ns | assumed: no figure in Philips or TI SLFS022J |
-   | HIGH | 200 ns | PROVISIONAL: a curve only, TI SLFS022J figure 5-8, still to be read |
+   | HIGH | 115 ns to 1.4 us, by how far TRIG goes under its reference | TI NE555, SLFS022I (rev. September 2014), page 8, figure 8, the 25 C curve, typical, read by eye to about 10 ns (`ne555::SET_DELAY_CURVE`) |
+
+   Figure 8 is drawn for a pulse that goes to a level and stays there: 1000 ns
+   at 0.29 VCC, 625 at 0.25, 238 at 0.2, 152 at 0.15, 122 at 0.1 and 115 at
+   0.05 and under. It ends at 1000 ns; its last line carried on to the
+   reference itself gives 1.4 us (the LM555's, SNAS548D figure 7, page 7,
+   ends there at 1.0 to 1.1 us). A trigger still falling, as an astable's
+   capacitor is, does `dt / curve(depth)` of the switching in each instant,
+   and the delay is over when those shares add up to 1 (`ne555::set_delay`).
+   No datasheet says what such a trigger gets: this is the reading that gives
+   the figure at the reference to one that hardly moves, the figure at its
+   foot to an edge, and one in between to anything between. Depth is counted
+   as a share of VCC under the reference in force, so CTL moves the curve
+   along with the threshold.
+
+   TRIG is read at eight instants (`ne555::LOOKS_S`, 0 to 800 ns after the
+   latch turned) with a straight line between them. On a fixed node or in a
+   closed form they are told ahead at the instant of the set, with no event of
+   their own (`DriverRequest::Ahead`, `PartitionSolver::node_ahead`); a TRIG in
+   a stepped partition is read at each in turn until the delay would be over by
+   the next. What the circuit does to a TRIG told ahead after the latch turned
+   is not seen: the delay stays what it was. A TRIG that comes back up counts
+   for as far as it went. The curve is read once a set: with OUT already HIGH or
+   on its way there, nothing is waited for.
 
    A latch that goes back before its request is due cancels it (W1d point
    2), so an output shows no HIGH pulse under 500 ns and no LOW one under
-   200 ns. This replaces decision 7's undelayed output (Q-O19). A timing
-   capacitor therefore overshoots its threshold by one delay each way: an
-   astable's period grows by `200 ns (1 + (RA + RB) / 2 RB) + 500 ns (1 +
-   RB / 2 (RA + RB))`, about 1 us where RA is no larger than RB (0.1 % at
-   1 kHz and some 10 % at 100 kHz), 1.8 us at RA = 10 RB and 10.8 us at RA =
-   100 RB, whose capacitor falls that much faster than it rises.
+   115 ns. This replaces decision 7's undelayed output (Q-O19). A timing
+   capacitor therefore overshoots its threshold by one delay each way: with
+   `d` the set's delay, an astable's period grows by `d (1 + (RA + RB) / 2 RB)
+   + 500 ns (1 + RB / 2 (RA + RB))`. At 1 kHz `d` is close to the curve's slow
+   end, and that is 3.4 us at RA = RB (0.34 %), 2.9 us at RA = RB / 10 and
+   9.4 us at RA = 10 RB, whose capacitor falls that much faster than it rises.
+   A faster clock's capacitor goes further under in the time, so its `d` is
+   shorter: at RA = RB 3.3 us at 10 kHz (3.3 %) and 2.6 us at 100 kHz (26 %).
    Where TRIG comes back over its reference with THR still over its own,
    the two answers alternate at the delays, about a million switches a
    second, until DIS has taken THR down or, with THR held up from outside,
@@ -4534,11 +4559,12 @@ records").
        each crossing, and OUT and DIS follow after point 4's delay `d`: until
        then the capacitor goes on along the phase it is in, so the next
        phase starts from `V∞ + (v - V∞) exp(-d / RC)` of that phase in place
-       of the threshold `v`, and `d` later. With `vL'` from the LOW phase
-       over the 200 ns and `vU'` from the HIGH one over the 500 ns:
-       `t_high = 200 ns + Rc C ln((V∞c - vL') / (V∞c - vU))` and
-       `t_low = 500 ns + Rd C ln((vU' - V∞d) / (vL - V∞d))`; a triggered
-       pulse is the 200 ns longer, and one from power-on is not
+       of the threshold `v`, and `d` later. With `d` the set's delay for the
+       LOW phase's own fall, `vL'` from that phase over `d` and `vU'` from the
+       HIGH one over the 500 ns:
+       `t_high = d + Rc C ln((V∞c - vL') / (V∞c - vU))` and
+       `t_low = 500 ns + Rd C ln((vU' - V∞d) / (vL - V∞d))`; a pulse
+       triggered to ground is the 115 ns longer, and one from power-on is not
        (`ne555AstablePeriod`, `ne555Phases` in `analytic.ts`).
 
        For the textbook astable (RA from pin 8 to DIS, RB from DIS to the
@@ -4670,11 +4696,13 @@ test/core/sine-read-by-chips.test.ts holds the core to the table.
       datum (riding on a divider) is a branch of its partition instead, which
       the ordinary stepper takes with no such search: in long frames an edge
       there can come late or be missed.
-    - **Open.** With THR over CTL, the 1 uV that TRIG lands past its
-      reference holds the answer only for the chip whose watch it is, and
-      only while TRIG moves slowly. A second 555 on the same TRIG and CTL
-      signal, or a TRIG faster than about 1 V/us, can still have the two
-      answers switch each other until the solve gives up (`-7`).
+    - **Two answers at one crossing.** With THR over CTL, the 1 uV that TRIG
+      lands past its reference holds the answer only for the chip whose watch
+      it is, and only while TRIG moves slowly. A second 555 on the same TRIG
+      and CTL signal, or a TRIG faster than about 1 V/us, used to have the two
+      answers switch each other until the solve gave up (`-7`). OUT and DIS
+      now follow a delay later (point 4), so nothing moves the pins back at
+      the same instant.
     - **One partition.** CTL and a TRIG or THR that would each be stepped in a
       partition of its own (one on the rail and one not, a diode in the timing
       path) are joined into one (`build_joined`) and searched like the ones

@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import type { Circuit } from "../../src/circuit/types.js";
 import { CoreEngine } from "../../src/core/engine.js";
 import { initCore } from "../../src/core/wasm.js";
-import { NE555_DELAYS } from "./equivalence/ne555-delays.js";
+import { fallingSetS, NE555_DELAYS } from "./equivalence/ne555-delays.js";
 
 beforeAll(async () => {
   await initCore();
@@ -77,7 +77,7 @@ function closedForm(v: Values, count: number, upper = (2 / 3) * VS, lower = (1 /
     dt = reach(trig, 0.1, tauTrig, lower);
     [t, thr, trig] = [t + lag + dt, move(thr, discharge.v, discharge.tau, dt), lower];
     out.push(t);
-    lag = NE555_DELAYS.setS;
+    lag = NE555_DELAYS.setS({ from: lower, to: 0.1, tauS: tauTrig, vs: VS });
   }
   return out;
 }
@@ -154,9 +154,10 @@ describe("a 555 with TRIG fed from OUT through its own RC, THR on another capaci
       [W("v.pos", "t.8", "n.8", "n.4", "ra.a"), W("v.neg", "t.1", "n.1", "g.neg", "cr.b", "ct.b"), W("t.3", "n.2", "n.6"), W("n.3", "rr.a"), W("rr.b", "cr.a", "t.4"), W("g.pos", "t.2"), W("ra.b", "t.7", "t.6", "ct.a")],
     );
     // Each fall of TRIG sets it, a third of the way down its 1 ns edge from
-    // the bottom. Its OUT rises a delay later, the inverter's falls another
-    // after that; RST then goes from 4.9 V to 0.5 V, OUT behind 20 ohm.
-    const width = NE555_DELAYS.setS + NE555_DELAYS.resetS + 320 * 1e-9 * Math.log((4.9 - 0.1) / (0.5 - 0.1));
+    // the bottom, at 5 V/ns until the chip's first look at it, 2 ns on. Its OUT
+    // rises a delay later, the inverter's falls another after that; RST then
+    // goes from 4.9 V to 0.5 V, OUT behind 20 ohm.
+    const width = fallingSetS((t) => Math.max(0, 1 / 3 - t / 1e-9)) + NE555_DELAYS.resetS + 320 * 1e-9 * Math.log((4.9 - 0.1) / (0.5 - 0.1));
     for (const n of [1, 41, 2050]) {
       const got = edges(c, 2.05e-3, 2.05e-3 / n);
       expect(got.length, `${n} frames`).toBe(40);

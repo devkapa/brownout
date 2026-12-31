@@ -949,7 +949,7 @@ describe("NE555 entries in runCorpusEntry", () => {
     expect(changes.map((c) => c.high)).toEqual([true, false, true, false]);
     expect(changes[2]!.t).toBeCloseTo(0.5, 9);
     // the retriggered pulse runs from v0 = V_inf,d, 0.109851238 s, once DIS has let go
-    expect(changes[3]!.t - changes[2]!.t).toBeCloseTo(NE555_DELAYS.setS + 0.109851238, 8);
+    expect(changes[3]!.t - changes[2]!.t).toBeCloseTo(NE555_DELAYS.setS() + 0.109851238, 8);
   });
 
   it("ne555LagSurface reaches OUT and DIS through passives and stops at fixed nodes: fixture 32's timing parts are in, the supply is added, nothing past an IC is", () => {

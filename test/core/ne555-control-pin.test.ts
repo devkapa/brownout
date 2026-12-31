@@ -10,7 +10,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import type { SimCircuit } from "../../src/sim/engine/sim-engine.js";
 import { CoreEngine } from "../../src/core/engine.js";
 import { coreCall, initCore } from "../../src/core/wasm.js";
-import { NE555_DELAYS } from "./equivalence/ne555-delays.js";
+import { fallingSetS, NE555_DELAYS } from "./equivalence/ne555-delays.js";
 
 type Component = SimCircuit["components"][number];
 const part = (id: string, kind: string, pins: string[], params: Record<string, number | string> = {}): Component => ({ id, kind, pins: pins.map((p) => ({ id: p })), params });
@@ -60,8 +60,9 @@ const rel = (got: number, want: number) => Math.abs((got - want) / want);
 /** The astable's two half periods with THRES at `up` and TRIG at `up / 2`, from the drawn circuit and the switching delays alone:
  * each starts with the delay DIS takes, in which the capacitor goes on the way it was going. */
 const halves = (vs: number, up: number, ct: number) => {
-  const { setS, resetS } = NE555_DELAYS;
+  const { resetS } = NE555_DELAYS;
   const [tauH, tauL] = [(RA + RB) * ct, R_LOW * ct];
+  const setS = NE555_DELAYS.setS({ from: up / 2, to: K * vs, tauS: tauL, vs });
   const bottom = K * vs + (up / 2 - K * vs) * Math.exp(-setS / tauL);
   const top = vs + (up - vs) * Math.exp(-resetS / tauH);
   return {
@@ -228,8 +229,8 @@ describe("NE555 CTL against a signal", () => {
     const out: number[] = [];
     let t0 = 0, v0 = 0, high = true;
     // OUT and DIS follow the flip-flop (`high`) a delay after `t0`.
-    const lag = () => (out.length === 0 ? 0 : high ? NE555_DELAYS.setS : NE555_DELAYS.resetS);
-    const output = (t: number) => (t - t0 < lag() ? !high : high);
+    let lag = 0;
+    const output = (t: number) => (t - t0 < lag ? !high : high);
     const pinAt = (t: number): number => {
       if ("pin" in on) return on.pin(t, output(t));
       const rb = on.rb ?? RB, low = rb + (RA * DIS) / (RA + DIS);
@@ -237,7 +238,7 @@ describe("NE555 CTL against a signal", () => {
         const [to, tau] = up ? [5, (RA + rb) * on.ct] : [K * 5, low * on.ct];
         return to + (from - to) * Math.exp(-dt / tau);
       };
-      return output(t) === high ? move(move(v0, !high, lag()), high, t - t0 - lag()) : move(v0, !high, t - t0);
+      return output(t) === high ? move(move(v0, !high, lag), high, t - t0 - lag) : move(v0, !high, t - t0);
     };
     const past = (t: number) => (high ? pinAt(t) > ctl(t, output(t)) : pinAt(t) < ctl(t, output(t)) / 2);
     for (let a = 0; ;) {
@@ -253,6 +254,12 @@ describe("NE555 CTL against a signal", () => {
       a = t0 = b;
       high = !high;
       out.push(b);
+      lag = NE555_DELAYS.resetS;
+      if (high) {
+        // TRIG against half of CTL from here on, OUT still LOW.
+        lag = Infinity;
+        lag = fallingSetS((dt) => 1 / 3 - (ctl(b + dt, false) / 2 - pinAt(b + dt)) / 5);
+      }
     }
   }
   const sine = (offset: number, amplitude: number, f: number): Wave => (t) => offset + amplitude * Math.sin(2 * Math.PI * f * t);
@@ -578,7 +585,7 @@ describe("NE555 CTL, TRIG and THR each on a capacitor of its own", () => {
       components: [source(supply), part("t", "ne555", P8), R("ra", ra), R("rb", rb), C("ct", ct), C("cc", 2e-9), R("rt", rt), C("ctr", ctr)],
       wires: [...to("v.pos", "t.8", "t.4", "ra.a"), ...to("v.neg", "t.1", "ct.b", "cc.b", "ctr.b"), ...to("t.7", "ra.b", "rb.a"), ...to("t.6", "rb.b", "ct.a"), ...to("t.5", "cc.a"), ...to("t.3", "rt.a"), ...to("rt.b", "t.2", "ctr.a")],
     };
-    const T = 1.3e-3;
+    const T = 1.4e-3;
     const want = run(c, T, { forceStepped: true });
     expect(want.falls.length).toBeGreaterThan(15);
     for (const frame of [T, T / 97]) {

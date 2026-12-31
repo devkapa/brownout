@@ -11334,7 +11334,8 @@ fn a_555_with_no_consistent_latch_on_a_cc_rail_switches_at_its_delays_in_both_mo
     // 13.5 V and TRIG is under a third of that, which sets it. While the 555
     // answered at once both modes declined `-7` here (NE555 point 11). A real
     // one oscillates at its delays (point 4), and so does the model, on the
-    // band's edge. OUT and DIS are LOW for the 200 ns a set takes, while the
+    // band's edge. OUT and DIS are LOW for as long as a set takes with TRIG
+    // at 0.25 of the supply (0.6 us, `ne555::set_delay`), while the
     // capacitor falls through RB; it then climbs back through RA + RB to 2/3
     // of the dragged rail, 1.5 times its own voltage, for longer than the 500
     // ns a reset takes. The slot turns with the latch, a delay ahead of OUT.
@@ -11355,10 +11356,14 @@ fn a_555_with_no_consistent_latch_on_a_cc_rail_switches_at_its_delays_in_both_mo
         assert!((0.003535..0.003540).contains(&edges[first].0), "exact {exact}: the first reset at {}", edges[first].0);
         let (ra, rb, vc) = (5161.817727538946, 15471.35201144846, 3.40);
         let (falling, rising) = ((vc - 13.52366996898624 * 10.0 / (ra + 10.0)) / (rb + 10.0), 0.5 * vc / (ra + rb));
+        let depth = 1.0 / 3.0 - vc / 13.52366996898624;
+        let set = crate::digital::ne555::set_delay(&[(0.0, depth), (115e-9, depth + falling * 115e-9 / 13.52366996898624)]);
         for w in edges[first..first + 200].windows(2) {
-            let want = if w[1].1 == 1.0 { 500e-9 } else { 200e-9 + 200e-9 * falling / rising - 500e-9 };
-            // Stepped here: 1 ns is half a microvolt on the capacitor's 530 V/s.
-            assert!((w[1].0 - w[0].0 - want).abs() < 1e-9, "exact {exact}: {w:?}, not {want} s apart");
+            let want = if w[1].1 == 1.0 { 500e-9 } else { set + set * falling / rising - 500e-9 };
+            // Stepped here: 1 ns is half a microvolt on the capacitor's 530 V/s,
+            // and the 3.40 V, good to 5 mV, sets the time of a set to 4 ns.
+            let by = if w[1].1 == 1.0 { 1e-9 } else { 5e-9 };
+            assert!((w[1].0 - w[0].0 - want).abs() < by, "exact {exact}: {w:?}, not {want} s apart");
         }
     }
 }

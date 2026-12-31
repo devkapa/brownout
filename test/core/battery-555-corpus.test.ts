@@ -297,9 +297,9 @@ describe.each([
 describe("79-battery-555-monostable-button forceStepped: the stepped 555 reads the cell's R124 rail segment", () => {
   it("holds the timing capacitor at 252 ms within 2e-6 V of the converged reference", () => {
     // Converged for a chip that switches at once. DIS lets go a delay after the press at 200 ms, so the 0.1 s
-    // charge is that much younger: 6.0 uV at its 29.8 V/s (5 V through 100 kohm into 1 uF).
+    // charge is that much younger: 3.4 uV at its 29.8 V/s (5 V through 100 kohm into 1 uF).
     const undelayed = 2.0157923915951694;
-    const ref252 = undelayed - NE555_DELAYS.setS * ((5 - undelayed) / (100_000 * 1e-6));
+    const ref252 = undelayed - NE555_DELAYS.setS() * ((5 - undelayed) / (100_000 * 1e-6));
     const at252 = (extra: readonly number[]): number => {
       const engine = new CoreEngine();
       try {

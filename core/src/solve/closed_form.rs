@@ -1152,8 +1152,12 @@ impl ClosedFormSolver {
             let unreferenced = ctl < ne555::CTL_RESOLUTION_V;
             let over = if side { apart } else { -apart };
             // One already past it by less than the resolution may have been
-            // held there (`ne555::undecided`), and is decided at that.
-            let held = over >= 0.5 * CROSS_NUDGE_V && over < ne555::CTL_RESOLUTION_V - 0.5 * CROSS_NUDGE_V;
+            // held there (`ne555::undecided`), and is decided at that. Not
+            // where TRIG and THR are one node and CTL is up: only a chip that
+            // changes its mind within an instant is held, which takes that
+            // node past both references at once. There it is on its way
+            // further, for as long as OUT and DIS take to turn it round.
+            let held = !(w.one_way && ctl > ne555::CTL_POWER_ON_V) && over >= 0.5 * CROSS_NUDGE_V && over < ne555::CTL_RESOLUTION_V - 0.5 * CROSS_NUDGE_V;
             let level = ne555::overdrive_reach(over, unreferenced || held);
             // The reference itself is looked for as well, both ways: a node that
             // left on the other side comes back to cross it.
@@ -4534,6 +4538,7 @@ impl crate::snapshot::HeapBytes for ControlWatch {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.control, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.gnd, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.share, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.one_way, w); }
         n
     }
 }

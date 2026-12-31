@@ -8,7 +8,7 @@ beforeAll(async () => {
   await initCore();
 });
 
-const { setS: T_SET, resetS: T_RESET } = NE555_DELAYS;
+const { setS, resetS: T_RESET } = NE555_DELAYS;
 const VS = 5;
 
 type Part = { id: string; kind: string; pins: { id: string }[]; params: Record<string, unknown> };
@@ -40,7 +40,7 @@ type Pin = { high: [volts: number, tau: number]; low: [volts: number, tau: numbe
 
 /** The first `count` flips of a 555 from the exponentials and the delays
  * alone, with no engine: the flip-flop answers its comparators at once (set
- * before reset), and OUT and DIS follow T_SET or T_RESET later unless it has
+ * before reset), and OUT and DIS follow a set's delay or T_RESET later unless it has
  * gone back by then. Both capacitors start empty, the output HIGH. */
 function model(thr: Pin, trig: Pin, count: number): number[] {
   const [upper, lower] = [(2 / 3) * VS, (1 / 3) * VS];
@@ -72,7 +72,7 @@ function model(thr: Pin, trig: Pin, count: number): number[] {
     if (want === latch) continue;
     latch = want;
     out.push(t);
-    pending = latch === output ? null : { at: t + (latch ? T_SET : T_RESET), to: latch };
+    pending = latch === output ? null : { at: t + (latch ? setS({ from: lower, to: g[0], tauS: g[1], vs: VS }) : T_RESET), to: latch };
   }
   return out;
 }
@@ -142,9 +142,49 @@ describe("the NE555's switching delay", () => {
       [supply, chip("t"), R("r", 1000), P("g", "pulse_gen", ["pos", "neg"], { v1: 0, v2: 5, td: 1e-6, tr: 1e-9, tf: 1e-9, pw: 1, per: 2 })],
       [W("v.pos", "t.8"), W("v.neg", "t.1", "g.neg"), W("g.pos", "t.4"), W("t.3", "r.a"), W("r.b", "t.2", "t.6")],
     );
-    const got = flips(c, 1e-6 + 10.05 * (T_SET + T_RESET));
+    // OUT LOW leaves the pins at 0.1 V, 0.02 of the supply: the curve's flat end.
+    const got = flips(c, 1e-6 + 10.05 * (setS() + T_RESET));
     expect(got.length).toBe(21);
-    for (let i = 2; i < got.length; i++) expect(got[i]! - got[i - 2]!).toBeCloseTo(T_SET + T_RESET, 14);
+    for (let i = 2; i < got.length; i++) expect(got[i]! - got[i - 2]!).toBeCloseTo(setS() + T_RESET, 14);
+  });
+
+  // THR over CTL as CTL carries half of itself past a still TRIG: a set and a
+  // reset answer at once, and took each other in turn until the solve gave up.
+  it.each([
+    ["two chips share TRIG and the signal on CTL", 2, 5e3],
+    ["TRIG crosses at megahertz", 1, 3e6],
+  ])("sets once a period while %s", (_, chips, f) => {
+    const [stretch, TRIG] = [5000 / f, 1.2];
+    const both = (...pins: string[]) => (chips === 2 ? pins : []);
+    const c = circuit(
+      [
+        P("v", "voltage_source", ["pos", "neg"], { voltage: VS }),
+        P("vq", "voltage_source", ["pos", "neg"], { voltage: TRIG }),
+        P("g", "signal_gen", ["pos", "neg"], { waveform: "sine", phaseDeg: 0, offset: 2.5, amplitude: 1.5, frequency: f, rSource: 0 }),
+        chip("t"), ...(chips === 2 ? [chip("u")] : []),
+        R("ra", 1000), R("rb", 22_000), C("ct", 3.3e-9 * stretch), R("rq", 27_000), C("cq", 6.8e-9 * stretch),
+      ],
+      [
+        W("v.pos", "t.8", "t.4", "ra.a", ...both("u.8", "u.4")),
+        W("v.neg", "t.1", "g.neg", "ct.b", "vq.neg", "cq.b", ...both("u.1", "u.6")),
+        W("t.7", "ra.b", "rb.a"), W("t.6", "rb.b", "ct.a"), W("vq.pos", "rq.a"),
+        W("t.2", "rq.b", "cq.a", ...both("u.2")), W("t.5", "g.pos", ...both("u.5")),
+      ],
+    );
+    // Half of CTL passes TRIG on its way up once a period, and nothing else sets the chip.
+    const PERIODS = 20;
+    const phase = Math.asin((2 * TRIG - 2.5) / 1.5) / (2 * Math.PI);
+    const e = new CoreEngine();
+    e.load(c);
+    e.enableTrace(true);
+    for (let k = 1; k <= 7; k++) e.advance((k * PERIODS) / f / 7);
+    expect(e.lastAdvanceFailure ?? null).toBeNull();
+    const sets = e.readTrace().filter((x) => x.key === "t" && x.value === 1).map((x) => x.t * f);
+    e.dispose();
+    // From the tenth period on TRIG's own capacitor has settled.
+    const late = sets.filter((t) => t > 10.5);
+    expect(late.length).toBe(PERIODS - 10);
+    late.forEach((t, k) => expect(Math.abs(t - (11 + k + phase))).toBeLessThan(2e-4));
   });
 
   it("moves OUT and DIS together, the delay after the comparator", () => {

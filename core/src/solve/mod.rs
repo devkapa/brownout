@@ -952,6 +952,13 @@ pub trait PartitionSolver {
         false
     }
 
+    /// What `node` will read at `t`, a moment from now, if nothing changes
+    /// before: off its closed form's curve, or as published where only events
+    /// move it. `None` where that takes a step of the solver to know.
+    fn node_ahead(&self, _node: usize, _t: f64) -> Option<f64> {
+        None
+    }
+
     /// POLL4: partition `partition` is about to be re-solved at this instant
     /// only so an MCU board's ADC sample reads it there
     /// (`DriverRequest::BoardSample`): nothing in it changed, so its next
@@ -1361,6 +1368,10 @@ impl PartitionSolver for Box<dyn PartitionSolver> {
 
     fn board_sampled_node(&self, node: usize) -> bool {
         (**self).board_sampled_node(node)
+    }
+
+    fn node_ahead(&self, node: usize, t: f64) -> Option<f64> {
+        (**self).node_ahead(node, t)
     }
 
     fn keep_step_on_sample(&mut self, partition: PartitionId) {
@@ -8240,6 +8251,14 @@ impl PartitionSolver for PartitionedSolver {
 
     fn board_sampled_node(&self, node: usize) -> bool {
         matches!(self.local_index.get(node).copied().flatten().and_then(|(p, _)| self.partition_kinds.get(p).copied()), Some(PartitionKind::Stepped | PartitionKind::ClosedForm))
+    }
+
+    fn node_ahead(&self, node: usize, t: f64) -> Option<f64> {
+        let stepped = self.local_index[node].is_some_and(|(p, _)| self.partition_kinds[p] == PartitionKind::Stepped);
+        if stepped {
+            return None;
+        }
+        self.sample_target(&self.sample_target_of(node, self.rail_moving()), t).map(|(v, ..)| v)
     }
 
     fn latch_supply_overvoltage(&mut self, device: DeviceId, now: f64, value: f64, limit: f64) {

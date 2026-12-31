@@ -1309,12 +1309,13 @@ mod tests {
     fn a_still_cycling_regime_takes_the_present_state_at_t() {
         let p = crate::solve::observe_tests::astable();
         // And with a switch under way: 100 ns after the reset at `reset` and
-        // after the set that follows it, OUT and DIS have yet to answer.
+        // after the set that follows it (before and after the chip has looked at
+        // TRIG's pace), OUT and DIS have yet to answer.
         let (up, down) = (11_000.0 * 10e-9, (10_000.0 + 10_000.0 / 1010.0) * 10e-9);
         let (reset, to) = (up * 3f64.ln(), 5.0 * 10.0 / 1010.0);
         let from = 5.0 - 5.0 / 3.0 * (-500e-9 / up).exp();
         let set = reset + 500e-9 + down * ((from - to) / (5.0 / 3.0 - to)).ln();
-        for at in [0.0, 3.3e-5, reset + 100e-9, set + 100e-9] {
+        for at in [0.0, 3.3e-5, reset + 100e-9, set + 100e-9, set + 300e-9] {
             let mut live = Engine::load(&p).expect("load");
             if at > 0.0 {
                 live.advance(at).expect("advance");

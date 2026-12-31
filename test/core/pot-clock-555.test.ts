@@ -38,8 +38,9 @@ function hand(position: number): { period: number; tauW0: number } {
   const rth = r2 + (1000 * 10) / 1010;
   // Each phase goes on past its threshold until OUT and DIS answer, and the next starts from there.
   const top = 5 - (5 / 3) * Math.exp(-NE555_DELAYS.resetS / ((1000 + r2) * c));
-  const bottom = vd + (5 / 3 - vd) * Math.exp(-NE555_DELAYS.setS / (rth * c));
-  const high = NE555_DELAYS.setS + (1000 + r2) * c * Math.log((5 - bottom) / (5 / 3));
+  const setS = NE555_DELAYS.setS({ from: 5 / 3, to: vd, tauS: rth * c, vs: 5 });
+  const bottom = vd + (5 / 3 - vd) * Math.exp(-setS / (rth * c));
+  const high = setS + (1000 + r2) * c * Math.log((5 - bottom) / (5 / 3));
   const low = NE555_DELAYS.resetS + rth * c * Math.log((top - vd) / (5 / 3 - vd));
   const w0 = (v: number): number => 1e-4 + 1e-3 * v;
   const tauW0 = w0(10 / 3) / ((5 / 3) / ((1000 + r2) * c)) + w0(5 / 3) / ((5 / 3 - vd) / (rth * c));

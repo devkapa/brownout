@@ -255,7 +255,8 @@ export function ne555AstablePeriod(params: Ne555AstableParams): Ne555AstableAnal
   const dischargeThevRes = (params.r1Ohms * dis) / (params.r1Ohms + dis);
   const dischargeThevVolts = vs * (dis / (params.r1Ohms + dis));
   const tauDischarge = (params.r2Ohms + dischargeThevRes) * params.capacitanceF;
-  const { setS, resetS } = params.delays ?? { setS: 0, resetS: 0 };
+  const resetS = params.delays?.resetS ?? 0;
+  const setS = params.delays?.setS({ from: vLow, to: dischargeThevVolts, tauS: tauDischarge, vs }) ?? 0;
   // Each phase runs from one comparator's crossing to the other's, and starts
   // with the delay in which the capacitor goes on the way it was going.
   const chargeTimeS = setS + rcCrossingTime(rcVoltageAt(vLow, dischargeThevVolts, tauDischarge, setS), vHigh, vs, tauCharge);
@@ -697,14 +698,16 @@ export function ne555Phases(model: Ne555TimingModel, horizonS: number, triggers:
     r === 0 ? terminal : (terminal * (side.rOhms + r) - r * side.vInf) / side.rOhms;
   const terminalAt = (side: Ne555Thevenin, vc: number): number => (r === 0 ? vc : vc + (r * (side.vInf - vc)) / (side.rOhms + r));
   const phases: Ne555Phase[] = [];
-  const delays = model.delays ?? { setS: 0, resetS: 0 };
+  const resetS = model.delays?.resetS ?? 0;
+  // A monostable is set by a press, to ground; an astable by its own capacitor.
+  const setS = model.delays?.setS(model.mode === "monostable" ? undefined : { from: vL, to: model.discharge.vInf, tauS: tauD, vs: model.vS }) ?? 0;
   const sides = { high: { tauS: tauC, vInf: model.charge.vInf }, low: { tauS: tauD, vInf: model.discharge.vInf } };
   let t = 0;
   let v = model.startVolts ?? 0;
   /** The phase that starts now, and where its capacitor is once DIS has followed. */
   const start = (high: boolean): { readonly phase: Omit<Ne555Phase, "t1">; readonly from: number; readonly at: number } => {
     const [side, before] = high ? [sides.high, sides.low] : [sides.low, sides.high];
-    const lagS = phases.length === 0 ? 0 : high ? delays.setS : delays.resetS;
+    const lagS = phases.length === 0 ? 0 : high ? setS : resetS;
     const phase = { high, t0: t, v0: v, ...side, lagS, lagTauS: before.tauS, lagVInf: before.vInf };
     return { phase, from: t + lagS, at: lagS === 0 ? v : rcVoltageAt(v, before.vInf, before.tauS, lagS) };
   };

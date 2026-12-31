@@ -36,28 +36,214 @@ const STAMP_EPS: f64 = 1e-12;
 ///
 /// ASSUMED for RST too: neither Philips nor TI SLFS022J gives a figure for it.
 const RESET_DELAY_S: f64 = 500e-9;
-/// From TRIG passing its reference to OUT going HIGH, seconds. PROVISIONAL:
-/// TI SLFS022J, figure 5-8, and Philips, page 350, give it only as a curve
-/// against the lowest level of the trigger pulse, which has still to be read.
-const SET_DELAY_S: f64 = 200e-9;
+/// From TRIG passing its reference to OUT going HIGH, seconds, against how far
+/// under the reference TRIG goes, as a share of the supply: TI NE555, SLFS022I
+/// (rev. September 2014), page 8, figure 8, "Propagation Delay Time vs Lowest
+/// Voltage Level of Trigger Pulse", the 25 C curve, typical. Read by eye, to
+/// about 10 ns, at its corners: levels of 0.29, 0.25, 0.2, 0.15, 0.1 and 0.05
+/// VCC, taken from the third of VCC the reference is there. The chart ends at
+/// 1000 ns; the first point carries its last line on to the reference itself,
+/// where TI's LM555 (SNAS548D, figure 7) still has a finite delay, 1.0 to 1.1
+/// us. Figure 8 plots a pulse that goes to its level and stays;
+/// [`set_delay`] is what a trigger still falling gets.
+const SET_DELAY_CURVE: [(f64, f64); 7] = [
+    (0.0, 1400e-9),
+    (1.0 / 3.0 - 0.29, 1000e-9),
+    (1.0 / 3.0 - 0.25, 625e-9),
+    (1.0 / 3.0 - 0.20, 238e-9),
+    (1.0 / 3.0 - 0.15, 152e-9),
+    (1.0 / 3.0 - 0.10, 122e-9),
+    (1.0 / 3.0 - 0.05, SET_DELAY_MIN_S),
+];
+/// The curve's flat end, and the shortest a set can take: a trigger pulled to
+/// ground.
+const SET_DELAY_MIN_S: f64 = 115e-9;
 
-/// The delays of OUT and DIS (NE555 point 4). One flip-flop drives both, and
-/// no datasheet gives DIS a figure of its own, so they switch together.
-pub fn delays() -> crate::drivers::DelaySet {
-    let (lh, hl) = (SET_DELAY_S, RESET_DELAY_S);
+/// OUT's and DIS's delay to LOW, and `lh` to HIGH (NE555 point 4). One
+/// flip-flop drives both, and no datasheet gives DIS a figure of its own, so
+/// they switch together.
+pub fn delays(lh: f64) -> crate::drivers::DelaySet {
+    let hl = RESET_DELAY_S;
     crate::drivers::DelaySet { lh, hl, zh: lh, zl: hl, hz: lh, lz: lh }
 }
 
-/// The latch, the 555's only state (NE555 point 3).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// When a set's TRIG is read, in seconds from its passing the reference, where
+/// it can be told ahead ([`crate::kernel::DriverRequest::Ahead`]).
+pub const LOOKS_S: [f64; 7] = [2e-9, 20e-9, 60e-9, SET_DELAY_MIN_S, 200e-9, 400e-9, 800e-9];
+
+/// How long a set takes whose trigger stands `path` under its reference: pairs
+/// of seconds from passing it and [`trigger_depth`], the first at 0.
+///
+/// Figure 8 is drawn for a pulse that goes to a level and stays there. A
+/// trigger still falling, as an astable's capacitor is, is taken to do
+/// `dt / curve(depth)` of the switching in each instant, and the delay is over
+/// when those shares add up to 1: a slow one gets the curve's figure at the
+/// reference, an edge the figure at its foot, and one in between a delay in
+/// between. The depth goes straight from pair to pair and on at the last pace;
+/// a trigger that comes back up counts for as far as it went, since the latch
+/// has turned. What the circuit does to TRIG after it was read is not seen.
+pub fn set_delay(path: &[(f64, f64)]) -> f64 {
+    let (mut t, mut depth, mut done) = (0.0, path[0].1, 0.0);
+    let mut pace = 0.0;
+    for (k, &(at, to)) in path.iter().enumerate().skip(1) {
+        pace = (to - depth).max(0.0) / (at - t);
+        let last = k + 1 == path.len();
+        if let Some(over) = switching(t, depth, pace, if last { f64::INFINITY } else { at }, &mut done) {
+            return over;
+        }
+        (t, depth) = (at, depth.max(to));
+    }
+    switching(t, depth, pace, f64::INFINITY, &mut done).unwrap_or(t)
+}
+
+/// Adds to `done` the share of a set done from `t` to `end` by a trigger at
+/// `depth`, going deeper by `pace` a second; the instant it comes to 1, if it
+/// does.
+fn switching(mut t: f64, mut depth: f64, pace: f64, end: f64, done: &mut f64) -> Option<f64> {
+    for ends in SET_DELAY_CURVE.windows(2) {
+        let ((d0, s0), (d1, s1)) = (ends[0], ends[1]);
+        if depth >= d1 {
+            continue;
+        }
+        let slope = (s1 - s0) / (d1 - d0);
+        let here = s0 + slope * (depth - d0);
+        // The share done by `x` seconds on, along one line of the curve, and
+        // its inverse. Slow enough, it is the figure here.
+        let bend = slope * pace;
+        let slow = bend.abs() < 1e-12;
+        let share = |x: f64| if slow { x / here } else { (bend * x / here).ln_1p() / bend };
+        let left = 1.0 - *done;
+        let need = if slow { left * here } else { here * (left * bend).exp_m1() / bend };
+        let leg = (end - t).min((d1 - depth) / pace);
+        if need <= leg {
+            return Some(t + need);
+        }
+        *done += share(leg);
+        t += leg;
+        if t >= end {
+            return None;
+        }
+        depth = d1;
+    }
+    let need = (1.0 - *done) * SET_DELAY_MIN_S;
+    if t + need <= end {
+        return Some(t + need);
+    }
+    *done += (end - t) / SET_DELAY_MIN_S;
+    None
+}
+
+/// How far TRIG at `trig` stands under its reference with CTL at `ctl`, as a
+/// share of the supply; 0 when it does not.
+pub fn trigger_depth(ic: &IcRecord, voltages: &[f64], trig: f64, ctl: f64) -> f64 {
+    let vs = voltages[ic.vcc.node] - voltages[ic.gnd.node];
+    let v_ref = voltages[ic.reference()];
+    let lower = if ic.ctl { 0.5 * (ctl - v_ref) } else { references(ic, voltages, vs).0 };
+    let depth = lower - (trig - v_ref);
+    if vs > 0.0 {
+        (depth / vs).max(0.0)
+    } else {
+        0.0
+    }
+}
+
+/// A set whose delay is not known yet: the latch has turned, OUT and DIS have
+/// not been told. Where TRIG can be told ahead, at each of [`LOOKS_S`], the
+/// wait is over in the same pass. A partition in small steps has to get there:
+/// TRIG is read at each of them in turn, until the set would be over by the
+/// next.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SetWait {
+    /// When the latch turned.
+    pub since: f64,
+    /// [`trigger_depth`] then and at the first `seen` of [`LOOKS_S`].
+    pub depths: [f64; LOOKS_S.len() + 1],
+    pub seen: usize,
+    /// Whether TRIG's partition has been asked for its voltage at the next.
+    pub sampled: bool,
+}
+
+impl SetWait {
+    /// The next instant TRIG is to be read at.
+    pub fn look(&self) -> f64 {
+        self.since + LOOKS_S[self.seen]
+    }
+
+    fn delay(&self) -> f64 {
+        let mut path = [(0.0, self.depths[0]); LOOKS_S.len() + 1];
+        for (k, &at) in LOOKS_S[..self.seen].iter().enumerate() {
+            path[k + 1] = (at, self.depths[k + 1]);
+        }
+        set_delay(&path[..=self.seen])
+    }
+}
+
+/// What a 555 that wants OUT HIGH does about it now ([`Ne555State::set`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Set {
+    /// Ask for HIGH this many seconds on.
+    In(f64),
+    /// Leave OUT and DIS as they are until TRIG has been told ahead
+    /// ([`Ne555State::fallen`]) or, where it cannot be, this instant has come.
+    Ahead(f64),
+    /// Leave them, and read the chip again at this instant.
+    ReadAt(f64),
+    /// Leave them, and read the chip again now with TRIG solved first.
+    Sample,
+    /// Leave them as they are; the chip is to be read again already.
+    Wait,
+}
+
+/// The latch (NE555 point 3), and the set under way before its delay is known.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Ne555State {
     pub out_high: bool,
+    pub wait: Option<SetWait>,
 }
 
 impl Ne555State {
     /// Classic's `{outHigh: true}` (DI:233).
     pub fn power_on() -> Self {
-        Ne555State { out_high: true }
+        Ne555State { out_high: true, wait: None }
+    }
+
+    /// TRIG stands to be `depths` under its reference at [`LOOKS_S`]: the set's
+    /// delay from the instant the latch turned.
+    pub fn fallen(&mut self, depths: &[f64; LOOKS_S.len()]) -> Option<f64> {
+        let mut w = self.wait.take()?;
+        w.depths[1..].copy_from_slice(depths);
+        w.seen = LOOKS_S.len();
+        Some(w.delay())
+    }
+
+    /// The latch is HIGH at `now` and OUT may not be: `low` says it is
+    /// committed LOW with nothing on its way, so that this set is a new one.
+    pub fn set(&mut self, now: f64, low: bool, depth: f64) -> Set {
+        let Some(w) = &mut self.wait else {
+            if !low || depth >= SET_DELAY_CURVE[SET_DELAY_CURVE.len() - 1].0 {
+                return Set::In(set_delay(&[(0.0, depth)]));
+            }
+            let w = SetWait { since: now, depths: [depth; LOOKS_S.len() + 1], seen: 0, sampled: false };
+            self.wait = Some(w);
+            return Set::Ahead(w.look());
+        };
+        if now < w.look() {
+            return Set::Wait;
+        }
+        if !w.sampled {
+            w.sampled = true;
+            return Set::Sample;
+        }
+        w.seen += 1;
+        w.depths[w.seen] = depth;
+        let (delay, last) = (w.delay(), w.seen == LOOKS_S.len());
+        if last || w.since + delay <= w.look() {
+            let left = w.since + delay - now;
+            self.wait = None;
+            return Set::In(left.max(0.0));
+        }
+        w.sampled = false;
+        Set::ReadAt(w.look())
     }
 }
 
@@ -504,14 +690,14 @@ mod tests {
         // absolute node voltage: shifting pin 1 (and every other node with
         // it) by a constant must not change the comparator result.
         let ic = test_ic();
-        let mut state_a = Ne555State { out_high: false };
+        let mut state_a = Ne555State { out_high: false, wait: None };
         // vS = 5, vLower = 1.667 (relative to pin 1 = 0V here). TRIG at 1.5V
         // is below vLower: SET.
         let voltages_a = [0.0, 5.0, 1.5, 0.0, 5.0, 0.0, 0.0, 0.0];
         let out_a = evaluate(&ic, &mut state_a, &voltages_a, true, PowerHold::FREE).unwrap();
         assert!(out_a, "TRIG 1.5V < vLower 1.667V (pin1=0V): SET");
 
-        let mut state_b = Ne555State { out_high: false };
+        let mut state_b = Ne555State { out_high: false, wait: None };
         // Pin 1 (gnd) shifted to +1V, and every node with it: every voltage
         // RELATIVE to pin 1 is identical, so the verdict must be identical.
         let voltages_b = [1.0, 6.0, 2.5, 0.0, 6.0, 0.0, 1.0, 0.0];
@@ -522,8 +708,8 @@ mod tests {
     #[test]
     fn evaluate_ignores_the_cv_node_of_a_bare_ctl() {
         let ic = test_ic();
-        let mut state_a = Ne555State { out_high: true };
-        let mut state_b = Ne555State { out_high: true };
+        let mut state_a = Ne555State { out_high: true, wait: None };
+        let mut state_b = Ne555State { out_high: true, wait: None };
         let mut va = [0.0, 5.0, 5.0, 0.0, 5.0, 0.0, 5.0, 0.0];
         let mut vb = va;
         va[CV] = 0.0;
@@ -536,7 +722,7 @@ mod tests {
     #[test]
     fn evaluate_none_while_unpowered_and_holds_the_latch_untouched() {
         let ic = test_ic();
-        let mut state = Ne555State { out_high: true };
+        let mut state = Ne555State { out_high: true, wait: None };
         // vS well under the 2.0*0.9 = 1.8V floor: unpowered.
         let voltages = [0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0];
         assert_eq!(evaluate(&ic, &mut state, &voltages, true, PowerHold::FREE), None);
@@ -550,7 +736,7 @@ mod tests {
         // verdict (what a frozen settling pass requests OUT/DIS from) -- only
         // the STORED latch must stay untouched.
         let ic = test_ic();
-        let mut state = Ne555State { out_high: false };
+        let mut state = Ne555State { out_high: false, wait: None };
         let voltages = [0.0, 5.0, 0.0, 5.0, 5.0, 0.0, 0.0, 0.0];
         let result = evaluate(&ic, &mut state, &voltages, false, PowerHold::FREE).unwrap();
         assert!(result, "the frozen pass's own requested result reflects the live comparators");
@@ -731,7 +917,7 @@ mod tests {
     fn a_wired_ctl_moves_where_the_latch_sets_and_resets() {
         let ic = wired_ic();
         let at = |stored: bool, trig: f64, thr: f64| {
-            let mut s = Ne555State { out_high: stored };
+            let mut s = Ne555State { out_high: stored, wait: None };
             evaluate(&ic, &mut s, &volts(0.0, 5.0, trig, 5.0, 2.0, thr), true, PowerHold::FREE).unwrap()
         };
         assert!(!at(true, 1.5, 2.1), "THR above CTL's 2 V resets, under the bare 3.33 V");
@@ -846,9 +1032,10 @@ mod tests {
         // The slot turns with the latch, at each crossing; OUT and DIS follow
         // a delay later. Until then the capacitor goes on along the last
         // phase's exponential, past the threshold, and from there it turns.
+        let set = ne555_set_delay(0.5 * up, to, r_low * 1e-6, 5.0);
         let from_high = 5.0 - (5.0 - up) * (-500e-9 / 2000e-6_f64).exp();
-        let from_low = to + (0.5 * up - to) * (-200e-9 / (r_low * 1e-6_f64)).exp();
-        ((fall - prev, rise - fall), (2000.0 * 1e-6 * ((5.0 - from_low) / (5.0 - up)).ln() + 200e-9, r_low * 1e-6 * ((from_high - to) / (0.5 * up - to)).ln() + 500e-9))
+        let from_low = to + (0.5 * up - to) * (-set / (r_low * 1e-6_f64)).exp();
+        ((fall - prev, rise - fall), (2000.0 * 1e-6 * ((5.0 - from_low) / (5.0 - up)).ln() + set, r_low * 1e-6 * ((from_high - to) / (0.5 * up - to)).ln() + 500e-9))
     }
 
     #[test]
@@ -996,17 +1183,66 @@ mod tests {
         p
     }
 
+    /// The set's delay for a TRIG that passes `at` volts on its way to `to`
+    /// with time constant `tau`.
+    fn ne555_set_delay(at: f64, to: f64, tau: f64, vs: f64) -> f64 {
+        let mut path = vec![(0.0, 0.0)];
+        path.extend(LOOKS_S.map(|t| (t, (at - to) * -(-t / tau).exp_m1() / vs)));
+        set_delay(&path)
+    }
+
+    #[test]
+    fn a_trigger_that_stays_at_its_level_takes_the_datasheets_time() {
+        // Figure 8's 25 C curve, level as a share of VCC against ns.
+        for (level, ns) in [(1.0 / 3.0, 1400.0), (0.29, 1000.0), (0.27, 812.5), (0.25, 625.0), (0.2, 238.0), (0.15, 152.0), (0.125, 137.0), (0.1, 122.0), (0.05, 115.0), (0.02, 115.0), (0.0, 115.0)] {
+            let depth = 1.0 / 3.0 - level;
+            assert!((set_delay(&[(0.0, depth)]) * 1e9 - ns).abs() < 1e-9, "level {level}: {} s", set_delay(&[(0.0, depth)]));
+        }
+        // CTL held high puts the reference, and so the depth, past the chart.
+        assert_eq!(set_delay(&[(0.0, 0.45)]), 115e-9);
+        // Back up again: what it reached counts.
+        assert_eq!(set_delay(&[(0.0, 0.15), (115e-9, 0.0)]), set_delay(&[(0.0, 0.15)]));
+        // An edge of 1 ns, read 2 ns on, is within a nanosecond of a step.
+        let edge = set_delay(&[(0.0, 0.0), (2e-9, 1.0 / 3.0), (20e-9, 1.0 / 3.0)]);
+        assert!((115e-9..117e-9).contains(&edge), "{edge}");
+    }
+
+    #[test]
+    fn a_trigger_that_keeps_falling_is_answered_when_its_shares_of_the_curve_add_up() {
+        for (from, pace) in [(0.0, 40.0), (0.0, 1e3), (0.0, 3e4), (0.0, 1e5), (0.0, 3e5), (0.0, 1e6), (0.0, 1e8), (0.06, 2e5), (0.2, 4e5), (0.14, 1e-3)] {
+            // By small steps, on the plain figure of each level.
+            let dt = 2e-12;
+            for falls_until in [30e-9, f64::INFINITY] {
+                let (mut done, mut n) = (0.0_f64, 0.0_f64);
+                while done < 1.0 {
+                    let depth = from + pace * ((n + 0.5_f64) * dt).min(falls_until);
+                    done += dt / set_delay(&[(0.0, depth)]);
+                    n += 1.0;
+                }
+                let at = falls_until.min(115e-9);
+                let mut path = vec![(0.0, from), (at, from + pace * at)];
+                if falls_until.is_finite() {
+                    path.push((200e-9, from + pace * at));
+                }
+                let got = set_delay(&path);
+                assert!((got - n * dt).abs() < 5e-12, "from {from} at {pace} a second until {falls_until}: {got}, by steps {}", n * dt);
+                assert!((115e-9 - 1e-20..=set_delay(&[(0.0, from)]) + 1e-20).contains(&got), "{got}");
+            }
+        }
+    }
+
     /// The astable's two phases by hand, `(t_high, t_low)`: the capacitor's
     /// exponential between the two thresholds, from one crossing (the slot
     /// turns with the latch) to the next. After each crossing it goes on along
-    /// the last phase's exponential until OUT and DIS follow, 200 ns to HIGH
-    /// and 500 ns to LOW, and turns from past the threshold.
+    /// the last phase's exponential until OUT and DIS follow, a set's delay to
+    /// HIGH and 500 ns to LOW, and turns from past the threshold.
     fn astable_phases(ra: f64, rb: f64, c: f64, vs: f64) -> (f64, f64) {
         let (upper, lower, to) = (2.0 * vs / 3.0, vs / 3.0, vs * DIS_R_OHM / (ra + DIS_R_OHM));
         let (up, down) = ((ra + rb) * c, (rb + ra * DIS_R_OHM / (ra + DIS_R_OHM)) * c);
-        let from_low = to + (lower - to) * (-200e-9 / down).exp();
+        let set = ne555_set_delay(lower, to, down, vs);
+        let from_low = to + (lower - to) * (-set / down).exp();
         let from_high = vs - (vs - upper) * (-500e-9 / up).exp();
-        (up * ((vs - from_low) / (vs - upper)).ln() + 200e-9, down * ((from_high - to) / (lower - to)).ln() + 500e-9)
+        (up * ((vs - from_low) / (vs - upper)).ln() + set, down * ((from_high - to) / (lower - to)).ln() + 500e-9)
     }
 
     #[test]
@@ -1419,8 +1655,12 @@ mod tests {
             flips += (now != last) as u32;
             last = now;
         }
-        // 7 us of a SET_DELAY_S + RESET_DELAY_S period, two flips each.
-        let expected = (2.0 * 7e-6 / (SET_DELAY_S + RESET_DELAY_S)) as i64;
+        // 7 us of a set's delay and a reset's, two flips each. OUT LOW holds
+        // TRIG at 0.1 V and the 10k's share of the rest, 0.11 of the supply:
+        // the curve's line from 122 ns at 0.1 to 152 ns at 0.15.
+        let level = (0.1 + 4.9 * 1020.0 / 11_020.0) / 5.0;
+        let set = 122e-9 + 30e-9 * (level - 0.10) / 0.05;
+        let expected = (2.0 * 7e-6 / (set + RESET_DELAY_S)) as i64;
         assert!((flips as i64 - expected).abs() <= 1, "{flips} flips, expected {expected}");
 
         // Loaded with the switch already closed it has no resting state, as a
@@ -1434,11 +1674,37 @@ mod tests {
 
 // ---- W2a: heap bytes (generated by core/scripts/gen_heap_bytes.py; regenerate, do not edit) ----
 
+impl crate::snapshot::HeapBytes for SetWait {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.since, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.depths, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.seen, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.sampled, w); }
+        n
+    }
+}
+
+impl crate::snapshot::HeapBytes for Set {
+    #[allow(unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        match self {
+            Set::In(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
+            Set::Ahead(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
+            Set::ReadAt(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
+            Set::Sample => 0,
+            Set::Wait => 0,
+        }
+    }
+}
+
 impl crate::snapshot::HeapBytes for Ne555State {
     #[allow(unused_mut, unused_variables)]
     fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
         let mut n = 0;
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.out_high, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.wait, w); }
         n
     }
 }
