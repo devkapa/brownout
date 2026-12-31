@@ -24,6 +24,10 @@
  * compared by their medians or their least moved by up to 12 %. The control
  * should read 1; what it reads off it is the noise. A board over the limit is
  * measured again for twice as long, and fails only if it is over both times.
+ * That does not help where the ratio is settled as a process starts, by how
+ * its code was compiled: the ideal-supply board read 1.005 to 1.170 from one
+ * process to the next on the same two builds, so its limit stands clear of
+ * that.
  *
  * BROWNOUT_SAP1_BOARDS adds the battery SAP-1, which is not in this repo.
  */
@@ -141,7 +145,7 @@ function boards(): Board[] {
     { name: "555 clocks, battery", circuit: fixture("78-battery-555-clocks-161"), frames: 4, limit: 0.6, alive: ["c1", "qa"] },
     { name: "counter and 555s, stiff pack", circuit: timers(pack(0), 1e-4), frames: 1, limit: 1.1, alive: ["count", "qa"] },
     { name: "counter and slow 555s, pack", circuit: timers(pack(0.9), 1e-2), frames: 1, limit: 1, alive: ["count", "qa"] },
-    { name: "counter and 555s, ideal", circuit: timers({ kind: "voltage_source", params: { voltage: 5 } }, 1e-4), frames: 5, limit: 1.18, alive: ["count", "qa"] },
+    { name: "counter and 555s, ideal", circuit: timers({ kind: "voltage_source", params: { voltage: 5 } }, 1e-4), frames: 5, limit: 1.22, alive: ["count", "qa"] },
   ];
   const dir = process.env.BROWNOUT_SAP1_BOARDS;
   const file = dir === undefined ? undefined : path.join(dir, "sap1-max-ideal-running-catalog.sim.json");
