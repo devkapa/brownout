@@ -19,6 +19,7 @@
 //! incoming terms alone sum to ([`IncomingSum::proves_sourcing`]). A supply
 //! that this does not prove sourcing is judged by its KCL, as ever.
 
+use crate::devices::led::LawForm;
 use super::*;
 
 #[cfg(test)]
@@ -181,7 +182,8 @@ impl PartitionedSolver {
                 // `-Iz e^(-Vz / Vt)` at 0 V, over the threshold at a low Vz.
                 // Nor is a saturation current below 0, from a negative rated
                 // current: it conducts from cathode to anode.
-                if !matches!(j.law.form, crate::devices::led::LawForm::Shockley) || !(j.law.is >= 0.0) {
+                let passive = matches!(j.law.form, LawForm::Shockley | LawForm::Resistive(_)) && j.law.is >= 0.0;
+                if !passive {
                     return None;
                 }
                 far.extend([j.anode, j.cathode]);

@@ -20541,6 +20541,7 @@ fn a_supply_nothing_stands_above_sources_without_its_kcl() {
     for (what, extra) in [
         ("no capacitor", vec![]),
         ("a rail capacitor", vec![capacitor(11, 1, 0, 4.7e-4, 0.05)]),
+        ("an LED with its series resistance on the rail", vec![Device { kind: kinds::LED, component_index: 11, pins: vec![pin(1), pin(11)], params: vec![1.8, 2.0, 0.02, 0.0, 0.0, 0.0, 1.6], blob: vec![] }, resistor(12, 11, 6, 330.0)]),
         ("a stepped branch on the rail", vec![resistor(11, 1, 11, 1e3), capacitor(12, 11, 0, 1e-6, 0.1), resistor(13, 11, 12, 1e3), capacitor(14, 12, 0, 1e-6, 0.1)]),
     ] {
         let p = clocked_supply_board(5.0, 2, extra);
