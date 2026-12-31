@@ -9156,11 +9156,18 @@ impl SteppedSolver {
                 self.board_quiet.iter().any(|(d, from, to, nodes)| *d == reader && *from <= t0 && t0 + h < *to && nodes.contains(&node))
             };
             let mut next = find_crossing_but(&part.watches, &x0, t0, &accepted.x, t0 + h, &mut env, |c| quiet_crossing(c, h));
+            // The step before may have landed on a threshold that its commit's
+            // own rail solve then moved on (`unread_crossing`).
+            let mut unread = None;
+            if next.is_none() && !clamp && ic_ctx.cc.is_none_or(|c| c.cell()) {
+                (next, unread) = unread_crossing(&part.watches, &part.shape.nodes, voltages, &x0, t0, &accepted.x, h, &mut env).filter(|(c, _)| !quiet_crossing(c, h)).unzip();
+            }
             let mut landed: Vec<Crossing> = Vec::new();
             while let Some(crossing) = next.take() {
+                let short = unread.take();
                 // POLL2: a board's read watch (`refine_crossing_h`), with its distance past the threshold at the step's end.
                 let reader = part.watches[&crossing.local][crossing.watcher].0;
-                let board_d1 = if self.ics.iter().any(|(d, ic)| *d == reader.0 as usize && digital::power::is_board(ic)) {
+                let board_d1 = if short.is_none() && self.ics.iter().any(|(d, ic)| *d == reader.0 as usize && digital::power::is_board(ic)) {
                     (part.watches[&crossing.local][crossing.watcher].1)(env.at(&accepted.x, t0 + h, None)).get(crossing.index).map(|th| (accepted.x[crossing.local] - th.value, half.as_ref().map(|m| &m.x[..])))
                 } else {
                     None
@@ -9181,8 +9188,11 @@ impl SteppedSolver {
                     &mut part.newton_iterations,
                     &ic_ctx,
                     board_d1,
+                    short.unwrap_or(0.0),
                     &mut landing,
                 )?;
+                // The node passes in less than an instant's length.
+                let refined_h = if short.is_some() { refined_h.max(SEED_H.min(h)) } else { refined_h };
                 // A catch-up (`sync_partition`) reads each watch's threshold
                 // from the published rail, which it does not move, while its
                 // steps move the rail's own partition: a node its step's
@@ -11876,6 +11886,36 @@ fn find_crossing_but(watches: &HashMap<usize, Vec<(DeviceId, SharedThresholdFn)>
     best.map(|(_, c)| c)
 }
 
+/// The first crossing of a step from `x0` to `x1` that the step's start has
+/// already made and its watcher has not read, with how far behind `x0` the
+/// watcher reads it (V).
+///
+/// A step lands a crossing within `2 CROSS_TOLERANCE_V` past the threshold.
+/// The rail then solves for the draw the step left, and the partition is
+/// published at the solved rail: a watcher whose supply is a node of this
+/// partition (a chip behind a resistor on a battery) reads that supply, and
+/// its threshold, moved by the rail's drain over the step. Some 1e-11 V, it is
+/// more than the landing's margin once in a few hundred: the watcher reads the
+/// node short of the threshold, `x0` has it past, neither acts, and the edge
+/// waits for the next commit (2 us, on an astable with one set in 600 late).
+/// `trial_crossing` reads the start as published and plans the step again, but
+/// the step still starts from `x0`.
+#[allow(clippy::too_many_arguments)]
+fn unread_crossing(watches: &HashMap<usize, Vec<(DeviceId, SharedThresholdFn)>>, nodes: &[usize], published: &[f64], x0: &[f64], t0: f64, x1: &[f64], h: f64, env: &mut ThresholdEnv) -> Option<(Crossing, f64)> {
+    // Published as solved: nothing is read otherwise than it is here.
+    if nodes.iter().zip(x0).all(|(&n, x)| published[n] == *x) {
+        return None;
+    }
+    let read: Vec<f64> = nodes.iter().map(|&n| published[n]).collect();
+    let c = find_crossing(watches, &read, t0, x1, t0 + h, env)?;
+    let thresholds = &watches[&c.local][c.watcher].1;
+    let side = if c.rising { 1.0 } else { -1.0 };
+    let mut past = |x: &[f64]| thresholds(env.at(x, t0, None)).get(c.index).map(|th| side * (x[c.local] - th.value));
+    let short = past(x0)? - past(&read)?;
+    // Further apart than W0 the two are not one state read twice.
+    (short > 0.0 && short <= ABS_VOLTAGE).then_some((c, short))
+}
+
 /// Bisects `h` (never pec3's single `[0.02, 0.98]` fraction clamp, spec D11)
 /// until the crossing node lands within [`CROSS_TOLERANCE_V`] of its
 /// threshold (nudged past it, `closed_form::CROSS_NUDGE_V`'s same reasoning
@@ -11898,10 +11938,13 @@ fn refine_crossing_h(
     newton_iters: &mut u64,
     ic_ctx: &IcStampCtx,
     board: Option<(f64, Option<&[f64]>)>,
+    short: f64,
     landing: &mut Option<(f64, Option<StepResult>, StepResult)>,
 ) -> Result<f64, String> {
     let thresholds = &watches[&crossing.local][crossing.watcher].1;
-    let nudge = if crossing.rising { CROSS_TOLERANCE_V } else { -CROSS_TOLERANCE_V };
+    // `short` more where the watcher reads the node that far behind this
+    // partition's own state (`unread_crossing`).
+    let nudge = if crossing.rising { CROSS_TOLERANCE_V + short } else { -CROSS_TOLERANCE_V - short };
     // POLL2 (release blocker 39): a board's read watch lands by regula falsi
     // (Illinois), to the same tolerance as the bisection below. A board
     // watches every input it can read (POLL1), so a waveform on a polled pin

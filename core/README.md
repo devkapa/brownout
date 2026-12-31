@@ -5638,6 +5638,20 @@ Constants, all from P3:35-38 unless marked new:
    1 mV step-controller error on the capacitor through the LED's
    exponential.
 
+   **A landing its reader has not read** (`unread_crossing`). A step lands a
+   watched crossing within `2 CROSS_TOLERANCE_V` past the threshold; the rail
+   then solves for the draw the step left and the partition is published at
+   it. A chip supplied from a node of that partition (behind a resistor on a
+   cell) reads its supply, and the threshold, moved some 1e-11 V by the
+   cell's drain: more than the landing's margin about once in 600 sets of an
+   astable. It read TRIG as not yet there while the next step's search,
+   which starts from the partition's own state, read it as behind, so the
+   set came a step (2 us) late. Where the published start is short of a
+   threshold the step's own is past, by up to W0's 100 uV, the next step is
+   cut where the published one gets past it, at least an instant (1 ps) on.
+   Pin
+   `an_astable_behind_a_resistor_on_a_battery_sets_on_time_every_period`.
+
    **The cell step** (BATRAIL, ruling R183; `Hub::cell_norton`,
    `sync_stepped_cc`). A stepped hub partition on a battery cell (`r > 0`,
    no rail capacitor, no active closed-form hub partition on the rail, no
