@@ -798,50 +798,6 @@ export function resistiveJunction(
 }
 
 /**
- * An LED junction's series resistance in ohms, or 0 for none. An authored
- * `rs` is used as it is. A catalog value belongs to a die rated `if_max`, and
- * a part re-rated by `iRated` is a die of another area: its resistance goes
- * as the inverse of the rating, as its saturation current goes with it. At
- * most half of `Vf` can be across the resistance at the rated current, so the
- * junction always keeps a forward voltage of its own.
- */
-export function ledSeriesResistance(
-  authored: unknown,
-  catalog: number | undefined,
-  catalogRated: number | undefined,
-  iRated: number,
-  vf: number,
-): number {
-  const rs = authored !== undefined
-    ? Number(authored)
-    : (catalog ?? 0) * ((catalogRated ?? iRated) / iRated);
-  if (!(rs > 0 && iRated > 0 && vf > 0)) return 0;
-  return Math.min(rs, (0.5 * vf) / iRated);
-}
-
-/**
- * The series resistance of one channel of a `rgb_led` or `bicolor_led`: the
- * `rs_r`/`rs1` param beside the channel's `vf_r`/`vf1`, or the catalog's
- * `rs_channels` in channel order.
- */
-export function ledChannelResistance(
-  comp: { params: Record<string, unknown> },
-  specs: { rs_channels?: number[]; if_max?: number } | undefined,
-  vfParam: string,
-  channel: number,
-  iRated: number,
-  vf25: number,
-): number {
-  return ledSeriesResistance(
-    comp.params[vfParam.replace("vf", "rs")],
-    specs?.rs_channels?.[channel],
-    specs?.if_max,
-    iRated,
-    vf25,
-  );
-}
-
-/**
  * Evaluate the same guarded Shockley law used by stampDiodeShockley.
  *
  * Above the exponential guard the junction continues along the boundary

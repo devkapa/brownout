@@ -184,8 +184,8 @@ impl JunctionLaw {
             (w * s.i_vtn - self.is, w / (s.r + s.r * w))
         } else {
             // The resistance drops under a thousandth of `vtn`: the
-            // exponential and its correction, so `I(0)` is 0 and a dark LED
-            // costs one `exp`.
+            // exponential and its correction, so `I(0)` is 0 to rounding and
+            // a dark LED costs one `exp`.
             let e = (x + s.k).exp();
             let y = s.k * e;
             let c = lambert_ratio(y);
@@ -441,8 +441,9 @@ impl JunctionLaw {
     /// plain difference, which is already within rounding of `I`.
     pub fn current_change(&self, a: f64, b: f64) -> f64 {
         if let LawForm::Resistive(s) = self.form {
-            let j = self.current(b) + self.is;
-            let d = self.current(a) - self.current(b);
+            let ib = self.current(b);
+            let j = ib + self.is;
+            let d = self.current(a) - ib;
             if !(j > 0.0 && d.abs() < 0.5 * j) {
                 return d;
             }

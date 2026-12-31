@@ -686,7 +686,7 @@ not a non-volatile image.
 
   - Precedence is §6.5's: params over specs over the literal for `led` and
     `seg7`; params over the literal only for the `rgb_led` and
-    `bicolor_led` stamps, which read only the series resistances from specs. `n` and the `Is` override
+    `bicolor_led` stamps, which read no value of their own part from specs. `n` and the `Is` override
     exist only on `led` (§6.3); the other kinds use `n = 2` and derive `Is`
     from `(Vf, iRated)` always.
   - `ifMax` is the Q-O24 damage limit (SC:481): `params.iRated ??
@@ -4296,19 +4296,26 @@ citations are at `3b22a3e` ("Kind codes and records").
       `src/sim/engine/omega.ts`), `w = omega(v / vtn + k + ln k)`,
       `I = w * vtn / rs - Is` and `gd = w / (rs * (1 + w))`. Below `l = -7`
       (`I * rs` under a thousandth of `vtn`) the exponential times the
-      Lambert series, so `I(0)` is exactly 0. One `ln` or one `exp` per
-      evaluation. There is no `vSat`: `gd < 1 / rs` everywhere.
+      Lambert series, so `I(0)` is 0 to rounding (1e-29 A). One `ln` or one
+      `exp` per evaluation, two `ln` past `l = 17` (`I * rs` about 14 `vtn`). There is no `vSat`: `gd < 1 / rs` everywhere.
     - `gd` rises with `v` and `I'' = gd / (vtn (1 + rs * g0)^2) <= gd / vtn`
       (`g0` the junction's own slope), so the curvature bounds of a plain
       junction hold as they are (`JunctionLaw::monotone_slope`,
       `curve_vtn`).
     - **The value.** `params.rs` (`rs_r`, `rs_g`, `rs_b`; `rs1`, `rs2`) as
-      authored, else the catalog's `specs.rs` (`specs.rs_channels`) times
-      `if_max / iRated`: a part re-rated by `iRated` is a die of another
-      area, and `Is` scales with that area already. At most half of `vf` is
-      across it at `iRated`. Absent is 0. The rule is one function,
-      `ledSeriesResistance` (`elements.ts`), and the record carries its
-      result.
+      authored. Else the library's `specs.rs` for the die: a part named by
+      `catalogUid` while the component's `color` and `vf` are still its own
+      (the same colour or none, `vf` within 0.5 V); else the library `led` of
+      that colour, within 0.5 V; else the one nearest in `vf`, which tells
+      the material. An Inspector recolours an LED by its params alone, so its
+      uid does not say what it is. The channels of an `rgb_led` (red, green,
+      blue) and a `bicolor_led` (`color1`, `color2`) are looked up as `led`s;
+      a `seg7` has its own part's `rs`.
+    - The library's value is times `if_max / iRated`: a part re-rated by
+      `iRated` is a die of another area, and `Is` scales with that area
+      already. At most half of `vf` is across it at `iRated`. A named part
+      without one has 0. Both engines resolve it in
+      `src/sim/engine/led-resistance.ts`, and the record carries the result.
     - **The catalog's values** are fits of `V(I) = V20 + vtn ln(I / 20 mA) +
       rs (I - 20 mA)`, `n = 2`, to typical datasheet curves; for each part,
       the sheet of its colour with the nearest `Vf` at 20 mA. Red (1.8 V) 1.6

@@ -192,7 +192,7 @@ function ledSeries(circuit: SimCircuit, check: Extract<SlowCheck, { check: "led-
   const vf25 = param(led, "vf");
   const iRated = param(led, "iRated");
   const n = param(led, "n");
-  const rsOhms = ledRsOhms(led, "vf", undefined, iRated);
+  const rsOhms = ledRsOhms(led, "vf", vf25, iRated);
   return { led, vs, rOhms: param(res, "resistance"), lawAt: (tempC) => ledLaw({ vf25, iRated, n, tempC, rsOhms }) };
 }
 

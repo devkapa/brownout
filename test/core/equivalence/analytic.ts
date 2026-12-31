@@ -17,7 +17,7 @@
 
 import { resolveCapacitorParams } from "../../../src/core/compile/passives.js";
 import { buildCoreNodes, corePinKey } from "../../../src/core/compile/topology.js";
-import { specsForComponent, type SimCircuit } from "../../../src/sim/engine/sim-engine.js";
+import type { SimCircuit } from "../../../src/sim/engine/sim-engine.js";
 import type { StimulusPhase } from "./stimuli.js";
 import { NE555_DELAYS, type Ne555Delays } from "./ne555-delays.js";
 import type { AnalyticLedRcModel, AnalyticLedStaticModel, LedJunctionCell, Ne555FixtureSpec } from "./types.js";
@@ -1237,17 +1237,18 @@ export function ledLaw(params: LedLawParams): LedLaw {
 }
 
 /**
- * The series resistance of one LED junction, as LEDs point 18 resolves it:
- * the param beside the forward voltage's (`rs`, `rs_r`, `rs1`), else the
- * catalog's value for a die re-rated from `if_max` to `iRated`.
+ * The series resistance of an LED junction that authors none, ohms: the
+ * library LED nearest in forward voltage (LEDs point 18, written out here so
+ * the sidecar does not ask the code it judges), for a die re-rated from 20 mA.
  */
-export function ledRsOhms(device: SimCircuit["components"][number], vfParam: string, channel: number | undefined, iRated: number): number {
+const RS_OF_VF: readonly (readonly [vf: number, ohms: number])[] = [[1.8, 1.6], [2.0, 5.8], [2.1, 3.7], [3.0, 10], [3.2, 10]];
+
+export function ledRsOhms(device: SimCircuit["components"][number], vfParam: string, vf25: number, iRated: number): number {
   const authored = device.params[vfParam.replace("vf", "rs")];
   if (authored !== undefined) return Number(authored);
-  const specs = specsForComponent(device);
-  const perChannel = device.kind === "rgb_led" || device.kind === "bicolor_led";
-  const ohms = perChannel ? specs?.rs_channels?.[channel ?? 0] : specs?.rs;
-  return ohms === undefined ? 0 : (ohms * (specs?.if_max ?? iRated)) / iRated;
+  if (device.params.color !== undefined) throw new Error(`led sidecar: ${device.id} names a colour, which this table does not read.`);
+  const ohms = device.kind.startsWith("seg7") ? 19 : RS_OF_VF.reduce((a, b) => (Math.abs(b[0] - vf25) < Math.abs(a[0] - vf25) ? b : a))[1];
+  return (ohms * 0.02) / iRated;
 }
 
 /**
@@ -1397,7 +1398,7 @@ export function evaluateLedStatic(circuit: SimCircuit, model: AnalyticLedStaticM
       iRated,
       n: device.kind === "led" ? paramNumber(device.params, "n", 2) : 2,
       tempC,
-      rsOhms: ledRsOhms(device, cell.vfParam, cell.channel, iRated),
+      rsOhms: ledRsOhms(device, cell.vfParam, paramNumber(device.params, cell.vfParam, cell.vfDefault), iRated),
     });
   };
   const record = (cell: LedJunctionCell, ledAmps: number): void => {
@@ -1505,7 +1506,7 @@ export function ledRcVoltages(circuit: SimCircuit, model: AnalyticLedRcModel, ti
     iRated,
     n: paramNumber(device.params, "n", 2),
     tempC,
-    rsOhms: ledRsOhms(device, "vf", undefined, iRated),
+    rsOhms: ledRsOhms(device, "vf", paramNumber(device.params, "vf", 1.8), iRated),
   });
   const dvdt = (v: number): number => ((vs - v) / rOhms - ledCurrent(law, v) - LED_GLOBAL_G * v) / capacitanceF;
   const h = 1e-6;

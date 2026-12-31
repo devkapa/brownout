@@ -120,6 +120,26 @@ describe.each(Object.keys(engines))("LED series resistance: %s", (name) => {
     expect(bicolor("a2", 2.54)).toBeCloseTo(rgb("g_a", 2.54), 9);
   });
 
+  // The Inspector's swatches write `color` and `vf` and leave the part's uid.
+  it("follows an LED's own colour and voltage, not the part it came as", () => {
+    const amps = (color: string | undefined, vf: number, uid?: string) =>
+      read(across(vf + 0.5, { ...part("d", "led", ["a", "k"], { ...(color ? { color } : {}), vf, iRated: 0.02 }), ...(uid ? { catalogUid: uid } : {}) }, "a", "k")).element;
+    // To 1e-5: a named part warms by its own power within the run.
+    const blue = amps("blue", 3, "led-blue");
+    const red = amps("red", 1.8, "led-red");
+    expect(red / blue).toBeGreaterThan(2);
+    for (const [color, uid] of [["blue", "led-red"], ["blue", undefined], ["#4a6fff", undefined], [undefined, undefined]] as const) {
+      expect(amps(color, 3, uid) / blue, `${color} ${uid}`).toBeCloseTo(1, 5);
+    }
+    expect(amps("red", 1.8, "led-blue") / red).toBeCloseTo(1, 5);
+    // A piece a little off its part's typical voltage is still that part.
+    expect(amps("red", 2.05, "led-red") / red).toBeCloseTo(1, 5);
+    expect(amps("green", 2.2) / amps("green", 2, "led-green")).toBeCloseTo(1, 5);
+    const bicolor = (params: Record<string, number | string>) =>
+      read(across(3.5, { ...part("d", "bicolor_led", ["a1", "a2", "k"], params), catalogUid: "led-bicolor" }, "a1", "k")).element;
+    expect(bicolor({ color1: "blue", vf1: 3 }) / blue).toBeCloseTo(1, 5);
+  });
+
   it("an authored rs wins, 0 is none, and iRated re-rates the catalog's", () => {
     const at = (extra: Record<string, number>, volts = 2) =>
       read(across(volts, led("red", 1.8, extra), "a", "k")).element;

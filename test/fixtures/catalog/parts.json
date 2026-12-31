@@ -1459,10 +1459,6 @@
       "electrical_specs": {
         "vf": 2,
         "if_max": 0.02,
-        "rs_channels": [
-          1.6,
-          5.8
-        ],
         "vf_tol": 0.05
       },
       "bom": {
@@ -1547,11 +1543,6 @@
       "electrical_specs": {
         "vf": 2,
         "if_max": 0.02,
-        "rs_channels": [
-          1.6,
-          5.8,
-          10
-        ],
         "notes": "Vf differs per channel: R~1.8V, G~2.0V, B~3.0V.",
         "vf_tol": 0.05
       },

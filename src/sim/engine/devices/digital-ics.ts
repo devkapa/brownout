@@ -71,10 +71,10 @@ import { stampAcAdmittance, type AcStampSurface } from "../ac-system.js";
 import {
   shockleyDiodeCurrent,
   shockleyIsFromVf,
-  ledSeriesResistance,
   stampDiodeShockley,
   stampResistor,
 } from "../elements.js";
+import { seg7SeriesResistance } from "../led-resistance.js";
 import { AC_GMIN, shockleyConductanceAtOp } from "./semiconductors.js";
 import { evalCD4511 } from "../digital.js";
 import {
@@ -2085,7 +2085,7 @@ export const seg7Model: DeviceModel = {
     const seg7Vf25 = Number(comp.params.vf ?? seg7Specs?.vf ?? 2.0);
     const seg7Vf = ctx.junctionVf(seg7Vf25);
     const seg7iRated = Number(comp.params.iRated ?? seg7Specs?.if_max ?? 0.02);
-    const seg7Rs = ledSeriesResistance(comp.params.rs, seg7Specs?.rs, seg7Specs?.if_max, seg7iRated, seg7Vf25);
+    const seg7Rs = seg7SeriesResistance(comp, seg7Specs, seg7Vf25, seg7iRated);
     const VtN_seg7 = N_LED * vt;
     const seg7Is = shockleyIsFromVf(seg7Vf, seg7iRated, N_LED, vt, seg7Rs);
     // Raise the exp-clamp to include Vf + margin, same as the led case.
@@ -2118,7 +2118,7 @@ export const seg7Model: DeviceModel = {
     const seg7Vf25I = Number(comp.params.vf ?? seg7SpecsI?.vf ?? 2.0);
     const seg7VfI = ctx.junctionVf(seg7Vf25I);
     const seg7iRatedI = Number(comp.params.iRated ?? seg7SpecsI?.if_max ?? 0.02);
-    const seg7RsI = ledSeriesResistance(comp.params.rs, seg7SpecsI?.rs, seg7SpecsI?.if_max, seg7iRatedI, seg7Vf25I);
+    const seg7RsI = seg7SeriesResistance(comp, seg7SpecsI, seg7Vf25I, seg7iRatedI);
     const VtNI = N_LED * vt;
     const seg7IsI = shockleyIsFromVf(seg7VfI, seg7iRatedI, N_LED, vt, seg7RsI);
     const seg7vSatI = Math.min(Math.max(40 * VtNI, seg7VfI + 5 * VtNI), 80 * VtNI);
@@ -2160,7 +2160,7 @@ export const seg7Model: DeviceModel = {
     const seg7Vf25 = Number(comp.params.vf ?? seg7Specs?.vf ?? 2.0);
     const seg7Vf = ctx.junctionVf(seg7Vf25);
     const seg7iRated = Number(comp.params.iRated ?? seg7Specs?.if_max ?? 0.02);
-    const seg7Rs = ledSeriesResistance(comp.params.rs, seg7Specs?.rs, seg7Specs?.if_max, seg7iRated, seg7Vf25);
+    const seg7Rs = seg7SeriesResistance(comp, seg7Specs, seg7Vf25, seg7iRated);
     const VtN_seg7 = N_LED * vt;
     const seg7Is = shockleyIsFromVf(seg7Vf, seg7iRated, N_LED, vt, seg7Rs);
     const seg7vSat = Math.min(Math.max(40 * VtN_seg7, seg7Vf + 5 * VtN_seg7), 80 * VtN_seg7);

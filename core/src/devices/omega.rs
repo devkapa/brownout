@@ -53,7 +53,8 @@ pub fn lambert_ratio(y: f64) -> f64 {
 
 /// `omega(l)` for `l >= -7`, to rounding: a cubic through the table (an
 /// asymptotic form above it), within 2e-5 of the root, then one step of the
-/// fourth-order correction of Fritsch, Shafer and Crowley, so one `ln` in all.
+/// fourth-order correction of Fritsch, Shafer and Crowley, so one `ln` in all
+/// up to `l = 17`, where a junction's resistance drops some 14 `vtn`.
 #[inline]
 pub fn omega(l: f64) -> f64 {
     let w = if l < SEED_HI {

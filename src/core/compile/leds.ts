@@ -26,9 +26,10 @@
  *
  * PARAMS resolve with the exact precedence core/README.md's "LED and display
  * records" table gives (params over specs over the literal for `led`/`seg7`;
- * params over the literal only for `rgb_led`/`bicolor_led`, which read specs
- * for their series resistances and their damage limit alone): `specsForComponent(component)` backs every specs-aware default,
- * the same `ElectricalSpecs` classic's own stamp reads. `n` and the `Is`
+ * params over the literal only for `rgb_led`/`bicolor_led`, which read
+ * specs for their damage limit alone): `specsForComponent(component)` backs
+ * every specs-aware default, the same `ElectricalSpecs` classic's own stamp
+ * reads. The series resistances are led-resistance.ts's, for both engines. `n` and the `Is`
  * override exist only on `led`; every other kind's junctions use `n = 2` and
  * derive `Is` from `(Vf, iRated)` always (kernel semantics point 2), so this
  * module carries no `n`/`Is` fields for them.
@@ -47,7 +48,7 @@
  * `[channelBase]` blob. `led` publishes no channel and needs no blob at all.
  */
 
-import { ledChannelResistance, ledSeriesResistance } from "../../sim/engine/elements.js";
+import { ledChannelResistance, ledSeriesResistance, seg7SeriesResistance } from "../../sim/engine/led-resistance.js";
 import type { SimCircuit } from "../../sim/engine/sim-engine.js";
 import { specsForComponent } from "../../sim/engine/sim-engine.js";
 import type { ProgramPinInput } from "../format.js";
@@ -96,7 +97,7 @@ export function compileLed(
   if (!Number.isFinite(is)) {
     return { ok: false, reason: `malformed:${component.id}:non-finite-is` };
   }
-  const rs = ledSeriesResistance(p.rs, specs?.rs, specs?.if_max, iRated, vf);
+  const rs = ledSeriesResistance(component, specs, vf, iRated);
   // JS truthiness, verbatim (core/README.md): the string "0" is burnt,
   // because Boolean("0") is true.
   const burnt = p.burnt ? 1 : 0;
@@ -162,9 +163,9 @@ export function compileRgbLed(
     ],
     params: [
       vfR, vfG, vfB, iRated, ifMax, burnt,
-      ledChannelResistance(component, specs, "vf_r", 0, iRated, vfR),
-      ledChannelResistance(component, specs, "vf_g", 1, iRated, vfG),
-      ledChannelResistance(component, specs, "vf_b", 2, iRated, vfB),
+      ledChannelResistance(component, "vf_r", vfR, iRated),
+      ledChannelResistance(component, "vf_g", vfG, iRated),
+      ledChannelResistance(component, "vf_b", vfB, iRated),
     ],
   };
 }
@@ -213,8 +214,8 @@ export function compileBicolorLed(
     ],
     params: [
       vf1, vf2, iRated, ifMax, burnt,
-      ledChannelResistance(component, specs, "vf1", 0, iRated, vf1),
-      ledChannelResistance(component, specs, "vf2", 1, iRated, vf2),
+      ledChannelResistance(component, "vf1", vf1, iRated),
+      ledChannelResistance(component, "vf2", vf2, iRated),
     ],
   };
 }
@@ -248,6 +249,6 @@ export function compileSeg7(
   return {
     ok: true,
     pins: SEG7_PIN_IDS.map((id) => pinByIdOrGround(built, openKeys, component.kind, component.id, id)),
-    params: [vf, iRated, ledSeriesResistance(p.rs, specs?.rs, specs?.if_max, iRated, vf)],
+    params: [vf, iRated, seg7SeriesResistance(component, specs, vf, iRated)],
   };
 }

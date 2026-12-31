@@ -108,8 +108,7 @@ describe("compileLed — param precedence (core/README.md's LED and display reco
     const byParam = part("led2", "led", ["a", "k"], { color: "blue", vf: 2.5 });
     const b2 = built(circuit([byParam]));
     const withParam = compileLed(b2.b, b2.openKeys, byParam);
-    // No library LED is blue at 2.5 V, so the resolver falls back to led-red: its rs.
-    expect(withParam).toMatchObject({ ok: true, params: [2.5, 2, 0.02, 0, 0, 0, 1.6] });
+    expect(withParam).toMatchObject({ ok: true, params: [2.5, 2, 0.02, 0, 0, 0, 10] });
 
     const literalOnly = part("led3", "led", ["a", "k"]);
     const b3 = built(circuit([literalOnly]));

@@ -36,8 +36,6 @@ import {
   parallelLossCurrent,
   shockleyDiodeCurrent,
   shockleyIsFromVf,
-  ledChannelResistance,
-  ledSeriesResistance,
   stampConductance,
   stampCurrentSource,
   stampDiodeShockley,
@@ -45,6 +43,7 @@ import {
   stampVSource,
   stampVSourceSeriesR,
 } from "./elements.js";
+import { ledChannelResistance, ledSeriesResistance, seg7SeriesResistance } from "./led-resistance.js";
 import { advancePtcTrip, ptcResistance } from "./ptc.js";
 import { freeRunningLevel, relaxGateLoops, shortestGateLoops, type GateLoopResult } from "./gate-loops.js";
 import { solveNonlinear, type NewtonResult } from "./newton.js";
@@ -7077,11 +7076,10 @@ export class SimEngine {
         ];
         const currents: number[] = [];
         const iRated = Number(comp.params.iRated ?? IRATED_LED);
-        const specs = specsForComponent(comp);
-        for (const [channel, [aPin, vfParam, vfDefault]] of channels.entries()) {
+        for (const [aPin, vfParam, vfDefault] of channels) {
           const vf25 = Number(comp.params[vfParam] ?? vfDefault);
           const Vf = this._junctionVf(vf25);
-          const Rs = ledChannelResistance(comp, specs, vfParam, channel, iRated, vf25);
+          const Rs = ledChannelResistance(comp, vfParam, vf25, iRated);
           const Is = shockleyIsFromVf(Vf, iRated, N_LED, vt, Rs);
           const vSat = Math.min(Math.max(40 * VtN, Vf + 5 * VtN), 80 * VtN);
           const vdCh = this._vAt(x, this._pinNode(comp.id, aPin)) - this._vAt(x, comKNode);
@@ -7096,11 +7094,10 @@ export class SimEngine {
           ["a2", "vf2", 2.0],
         ];
         const currents: number[] = [];
-        const specs = specsForComponent(comp);
-        for (const [channel, [aPin, vfParam, vfDefault]] of channels.entries()) {
+        for (const [aPin, vfParam, vfDefault] of channels) {
           const vf25 = Number(comp.params[vfParam] ?? vfDefault);
           const Vf = this._junctionVf(vf25);
-          const Rs = ledChannelResistance(comp, specs, vfParam, channel, iRated, vf25);
+          const Rs = ledChannelResistance(comp, vfParam, vf25, iRated);
           const Is = shockleyIsFromVf(Vf, iRated, N_LED, vt, Rs);
           const vSat = Math.min(Math.max(40 * VtN, Vf + 5 * VtN), 80 * VtN);
           const vd = this._vAt(x, this._pinNode(comp.id, aPin)) - this._vAt(x, kNode);
@@ -7116,7 +7113,7 @@ export class SimEngine {
         const vf25 = Number(comp.params.vf ?? specs?.vf ?? 2.0);
         const Vf = this._junctionVf(vf25);
         const iRated = Number(comp.params.iRated ?? specs?.if_max ?? 0.02);
-        const Rs = ledSeriesResistance(comp.params.rs, specs?.rs, specs?.if_max, iRated, vf25);
+        const Rs = seg7SeriesResistance(comp, specs, vf25, iRated);
         const Is = shockleyIsFromVf(Vf, iRated, N_LED, vt, Rs);
         const vSat = Math.min(Math.max(40 * VtN, Vf + 5 * VtN), 80 * VtN);
         // buildNets bonds COM and COM2 to one package node. Prefer the canonical
@@ -10021,7 +10018,7 @@ export class SimEngine {
       const vf = junctionForwardVoltage(vf25, tempC);
       const emission = Number(comp.params.n ?? N_LED);
       const ratedCurrent = Number(comp.params.iRated ?? specs?.if_max ?? IRATED_LED);
-      const rs = ledSeriesResistance(comp.params.rs, specs?.rs, specs?.if_max, ratedCurrent, vf25);
+      const rs = ledSeriesResistance(comp, specs, vf25, ratedCurrent);
       const saturation = comp.params.Is !== undefined
         ? saturationCurrentAtTemperature(Number(comp.params.Is), tempC, emission)
         : shockleyIsFromVf(vf, ratedCurrent, emission, vt, rs);
