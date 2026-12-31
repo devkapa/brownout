@@ -20603,6 +20603,20 @@ fn a_zener_on_a_supply_can_push_into_it_from_its_own_level() {
 }
 
 #[test]
+fn a_diode_with_a_negative_rated_current_on_a_supply_can_push_into_it() {
+    // A negative rated current turns the junction's saturation current round,
+    // and with it the current: forward biased by the step down to 4.3 V, it
+    // drives its 100 mA into the supply its anode stands on. The supply is
+    // declined at that step, not at the host's next stop.
+    let diode = Device { kind: kinds::DIODE, component_index: 1, pins: vec![pin(1), pin(2)], params: vec![0.7, 1.0, -0.1, 0.0, 0.0, 0.0], blob: vec![] };
+    let p = program(3, vec![psu(0, 1, 0, 5.0, 0.0), diode, pulse(2, 2, 0, [5.0, 4.3, 2e-3, 1e-6, 1e-6, 1.0, 2.0], 0)]);
+    let mut e = Engine::load(&p).unwrap();
+    let err = e.advance(1e-2).expect_err("the supply would sink");
+    let at = decline_instant(&err);
+    assert!((2e-3..2.1e-3).contains(&at), "declined at {at}");
+}
+
+#[test]
 fn a_settle_on_a_steady_rail_observes_only_the_outputs_that_changed() {
     // Two more 74LS00s stand idle beside the clocked one, their eight outputs
     // on its rail. With the supply at its setpoint a clock edge moves the four

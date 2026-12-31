@@ -179,7 +179,9 @@ impl PartitionedSolver {
             if j.anode == node || j.cathode == node {
                 // A breakdown law is not passive: its reverse knee carries
                 // `-Iz e^(-Vz / Vt)` at 0 V, over the threshold at a low Vz.
-                if !matches!(j.law.form, crate::devices::led::LawForm::Shockley) {
+                // Nor is a saturation current below 0, from a negative rated
+                // current: it conducts from cathode to anode.
+                if !matches!(j.law.form, crate::devices::led::LawForm::Shockley) || !(j.law.is >= 0.0) {
                     return None;
                 }
                 far.extend([j.anode, j.cathode]);
