@@ -4763,14 +4763,23 @@ impl PartitionedSolver {
         let (mut times, mut held) = (Vec::new(), Vec::new());
         let moves = |n: usize| self.wave.ramping[n];
         let by_sine = |n: usize| self.wave.sine_term(n).is_some();
-        let mut chips: Vec<u32> = self.wave_entries[w].iter().map(|&k| self.wave.resolved[k as usize].child_node).filter(|&n| moves(n)).flat_map(|n| self.node_ic_readers[n].iter().copied()).collect();
+        // Not a clock's readers, whose thresholds stand still: there is nearly
+        // always nothing here, and it is asked at every edge.
+        let follows = |d: &u32| {
+            self.ic_position.get(*d as usize).filter(|&&p| p != u32::MAX).is_some_and(|&p| {
+                let ic = &self.ics[p as usize].1;
+                digital::is_ne555(ic.kind) || moves(ic.vcc.node) || moves(ic.gnd.node)
+            })
+        };
+        let moving = self.wave_entries[w].iter().map(|&k| self.wave.resolved[k as usize].child_node).filter(|&n| moves(n));
+        let mut chips: Vec<u32> = moving.flat_map(|n| self.node_ic_readers[n].iter().copied()).filter(follows).collect();
         chips.sort_unstable();
         chips.dedup();
         let mut volts: Vec<f64> = Vec::new();
         for d in chips {
-            let Some(&pos) = self.ic_position.get(d as usize).filter(|&&p| p != u32::MAX) else { continue };
-            let ic = &self.ics[pos as usize].1;
+            let ic = &self.ics[self.ic_position[d as usize] as usize].1;
             let (vcc, gnd) = (ic.vcc.node, ic.gnd.node);
+            let ne555 = digital::is_ne555(ic.kind);
             // Each difference to follow: the nodes it reads, and the values
             // of its thresholds at an array.
             type Levels<'a> = Box<dyn Fn(&[f64]) -> Vec<f64> + 'a>;
@@ -4783,16 +4792,16 @@ impl PartitionedSolver {
             }
             for (li, pin) in ic.logic.iter().enumerate() {
                 let node = pin.node;
-                let mut nodes: Vec<usize> = if digital::is_ne555(ic.kind) { digital::ne555::threshold_nodes(ic, li).collect() } else { vec![vcc, gnd] };
-                if !partition::is_watched_read_pin(ic, li) || (digital::is_ne555(ic.kind) && li == digital::NE555_CV) || !nodes.iter().any(|&n| moves(n)) {
+                if !partition::is_watched_read_pin(ic, li) || (ne555 && (li == digital::NE555_CV || !digital::ne555::threshold_nodes(ic, li).any(moves))) {
                     continue;
                 }
+                let mut nodes: Vec<usize> = if ne555 { digital::ne555::threshold_nodes(ic, li).collect() } else { vec![vcc, gnd] };
                 nodes.push(node);
                 let dynamic = |n: usize| self.local_index[n].is_some_and(|(p, _)| self.partition_kinds[p] != PartitionKind::Static);
                 if nodes.iter().any(|&n| dynamic(n)) {
                     continue;
                 }
-                let levels: Levels = if digital::is_ne555(ic.kind) {
+                let levels: Levels = if ne555 {
                     Box::new(move |v| digital::ne555::pin_thresholds(ic, li, v, false, 0.0).iter().map(|t| v[node] - t.value).collect())
                 } else {
                     Box::new(move |v| digital::levels::watch_thresholds(ic, &digital::power::ic_power(ic, v[vcc], v[gnd]), pin).iter().map(|t| v[node] - t).collect())
