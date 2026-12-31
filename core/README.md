@@ -6886,7 +6886,12 @@ Constants, all from P3:35-38 unless marked new:
      a 555 fed through 115 ohm from a 2.1 V rail draws 22 mA at its 1.8 V
      floor where its feed carries 1.7 mA; it slides along its edge, and the
      episode guard declines it, ruling R54 (a), where the seed's Newton had
-     failed outright). Such a board re-solves twice at each
+     failed outright). Where the powered probe shows none starving, the free
+     solve is run again from the probe's solution and taken if it settles
+     there with every free chip's verdict unchanged, as on the rail (ruling
+     R45 (a)); it used to fail the step, "Newton did not converge at the
+     minimum step" (`a_slide_with_a_ground_lead_and_a_ctl_capacitor_does_not_crawl`).
+     Such a board re-solves twice at each
      commit while its draw stays over the limit: about 2.7 s of CPU for 10
      ms of a 74LS00 gate on a `{5 V, 20 mA}` PSU (1.8 s before, ping-ponging
      the rail). A back-fed PSU in CV would sink, which classic's supply no

@@ -3820,8 +3820,9 @@ fn static_window(
 /// it come back) is solved with those held powered; the ones reading
 /// unpowered there starve themselves, are solved held unpowered for the
 /// drop, and the solve is done with them held off. Returns the solution
-/// and, when it held any, the table it solved under and the holds taken;
-/// any other failure is the solve's own.
+/// and, when it held any, the table it solved under and the holds taken. Where
+/// none starves, the free solve from the powered one is the solution, with no
+/// hold. Any other failure is the solve's own.
 #[allow(clippy::type_complexity)]
 fn hold_around(ic_ctx: &IcStampCtx, solve: &mut dyn FnMut(&IcStampCtx, Option<Noting>, Option<&[f64]>) -> Result<StepResult, StepError>) -> Result<(StepResult, Option<(Vec<digital::power::PowerHold>, Vec<(usize, digital::power::PowerHold)>)>), StepError> {
     use crate::solve::hold;
@@ -3930,8 +3931,18 @@ fn hold_around(ic_ctx: &IcStampCtx, solve: &mut dyn FnMut(&IcStampCtx, Option<No
         .filter(|&(_, ic)| !digital::power::powered(ic, supply(&on.x, ic), 0.0))
         .map(|(d, ic)| (d, supply(&on.x, ic)))
         .collect();
+    // Held powered, every one of them carries itself: the solve's own
+    // solution, if it stands without the holds, and the verdicts alternated
+    // only on the way to it. As on the rail (ruling R45 (a)) it is accepted
+    // only if the free solve settles from there, every free chip's verdict
+    // where it was.
     if starving.is_empty() {
-        return stood.map(|s| (s, None)).ok_or(StepError::NoConverge);
+        if let Some(stood) = stood {
+            return Ok((stood, None));
+        }
+        let verdicts = |x: &[f64]| gated.iter().filter(|(d, _)| ic_ctx.bnd.hold(*d).is_free()).map(|&(_, ic)| digital::power::powered(ic, supply(x, ic), 0.0)).collect::<Vec<bool>>();
+        let free = solve(ic_ctx, None, Some(&on.x))?;
+        return if verdicts(&free.x) == verdicts(&on.x) { Ok((free, None)) } else { Err(StepError::NoConverge) };
     }
     for &k in &a {
         table[gated[k].0] = ic_ctx.bnd.hold(gated[k].0);
@@ -8967,14 +8978,21 @@ impl SteppedSolver {
                         if h <= H_MIN * 1.01 {
                             // A chip alternating at its power edge
                             // through the smallest step is held there (W1c point
-                            // 1a, `hold_around`), as at a seed.
+                            // 1a, `hold_around`), as at a seed. With no hold
+                            // it still solved the step, whichever solve of
+                            // the trio failed.
                             if held_table.get().is_none() && holds_around(&ic_ctx) {
                                 let (shape, t0) = (&part.shape, part.t);
                                 let iters = &mut part.newton_iterations;
                                 let mut solve = |ctx: &IcStampCtx, noting: Option<Noting>, from: Option<&[f64]>| solve_step_noting(shape, live_params, h, &vc0, from.unwrap_or(&x0), &i_prev, method, iters, ctx, t0 + h, false, noting);
-                                if let Ok((step, Some((table, taken)))) = hold_around(&ic_ctx, &mut solve) {
-                                    let _ = held_table.set(table);
-                                    ic_ctx = IcStampCtx { bnd: ic_ctx.bnd.with_holds(held_table.get().unwrap()), ..ic_ctx };
+                                if let Ok((step, held)) = hold_around(&ic_ctx, &mut solve) {
+                                    let taken = held.map_or_else(Vec::new, |(table, taken)| {
+                                        let _ = held_table.set(table);
+                                        taken
+                                    });
+                                    if let Some(table) = held_table.get() {
+                                        ic_ctx = IcStampCtx { bnd: ic_ctx.bnd.with_holds(table), ..ic_ctx };
+                                    }
                                     // A slide entered: its duty steps in here.
                                     if taken.iter().any(|t| matches!(t.1.kind, digital::power::HoldKind::Duty(_))) {
                                         part.pend_be_next = true;
