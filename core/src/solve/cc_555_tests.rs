@@ -386,3 +386,47 @@ fn a_555_its_load_starves_slides_or_is_held_off_until_the_load_goes() {
     near("the load gone, the supply", e.voltages()[1], v, 1e-3 * v);
     near("the load gone, OUT", e.voltages()[2], v - (1.2819e-2 * v - 3.0534e-2), 1e-3 * v);
 }
+
+/// 5.8 V limited to 2.6 mA, 1 nF across it, a 555 with 0.4 ohm on pin 1, OUT
+/// high into 3.3k and 1 nF on CTL. As the chip powers on, CTL's capacitor
+/// charging takes the draw to 2.95 mA, past the limit; 3 us on, it is within
+/// it. So the chip slides while the capacitor charges, and then runs, where
+/// its draw is the limit. It was held off for good with its supply at 5.8 V:
+/// asked over the 20 us its rail settles in, no duty slid, and at 5.8 V the
+/// draw it would take is past the limit too.
+#[test]
+fn a_555_starved_only_while_its_ctl_capacitor_charges_slides_and_then_runs() {
+    let mut p = chip(0, vec![
+        dev(kinds::BENCH_PSU, 3, &[1, 0], vec![5.8, 0.0026], vec![]),
+        dev(kinds::CAPACITOR, 4, &[1, 0], vec![1e-9, 0.0, 0.0], vec![]),
+        dev(kinds::RESISTOR, 5, &[2, 0], vec![3300.0], vec![]),
+        dev(kinds::CAPACITOR, 6, &[3, 0], vec![1e-9, 0.0, 0.0], vec![]),
+        dev(kinds::RESISTOR, 7, &[5, 0], vec![0.4], vec![]),
+    ]);
+    p.node_count = 6;
+    p.devices[0].pins[1].node = 5;
+    p.devices[2].pins[1].node = 5;
+    // The line for OUT high, 0.7 mA a volt less 1.5 mA, and the load's current
+    // through the stage: OUT stands at `v f` behind 20 ohm.
+    let f = |v: f64| 1.0 - (1.2819e-2 * v - 3.0534e-2) / v;
+    let mut v = 4.05;
+    for _ in 0..50 {
+        v += (0.0026 - (0.7e-3 * v - 1.5e-3 + f(v) * f(v) * v / 3320.0)) / 1e-3;
+    }
+    for frames in [1usize, 30, 1000] {
+        let mut e = Engine::load(&p).unwrap();
+        let mut low = f64::INFINITY;
+        for k in 1..=frames {
+            let t = 2e-4 * k as f64 / frames as f64;
+            e.advance(t).unwrap_or_else(|x| panic!("{frames} frames: {x:?}"));
+            if t > 1.9e-6 {
+                low = low.min(e.voltages()[1]);
+            }
+        }
+        let got = e.voltages();
+        assert!((got[1] - v).abs() <= 1e-4 + 1e-3 * v, "{frames} frames: the rail {} V, not {v}", got[1]);
+        let out = v * f(v) * 3300.0 / 3320.0;
+        assert!((got[2] - out).abs() <= 1e-4 + 1e-3 * out, "{frames} frames: OUT {} V, not {out}", got[2]);
+        assert!(low > 4.05 - 2.0 * (1e-4 + 1e-3 * 4.05), "{frames} frames: the supply down to {low} V");
+    }
+}

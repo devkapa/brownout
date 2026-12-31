@@ -3149,7 +3149,7 @@ their own, and the source KCL does with W1a point 2's branch fold.
      watch to answer once it has carried the supply W0 off.
 
    A ground lead (1 to 20 ohm on pin 1), a CTL capacitor or a generator on
-   TRIG added five more:
+   TRIG added six more:
    - Steps longer than the span: a supply that has passed the edge and left
      W0 on the other side since the last solve is aimed over the time it
      took, its rail's settling at most. Aimed over 10 ns on steps of 10 to
@@ -3168,10 +3168,21 @@ their own, and the source KCL does with W1a point 2's branch fold.
      holds they had before it probes (`hub_steps_to`). Stepped by the probe,
      the chip drew from the capacitor all through the gap and read 30 mV
      short of its edge.
+   - A chip whose draw is past the limit as it powers on and within it by
+     the end of the rail's settling (CTL's capacitor charging, 3 us against
+     20) slides over a shorter span, a quarter at a time down to `H_MIN`
+     (`slide_from`). Over the settling no duty balances it, so it was held
+     off; its rail then rose to the setpoint, where ruling R44 (a)'s draw
+     test, read at the setpoint, kept it off for good. A gate whose output
+     charges a capacitor is one too. Clocked, it slides anew each cycle, and
+     near the limit those short holds can add up to the guard's 51, where it
+     used to sit off at full supply (74LS04, 4.4 V limited to 5.5 to 6.5 mA,
+     10 nF on its output at 160 kHz; above that it runs).
 
    Pins: `a_555_on_a_supply_limited_under_its_draw_slides_at_its_power_edge`,
    `a_slide_with_a_ground_lead_and_a_ctl_capacitor_does_not_crawl`,
-   `a_555_with_a_ground_lead_powers_on_at_one_instant_at_any_frame_length`.
+   `a_555_with_a_ground_lead_powers_on_at_one_instant_at_any_frame_length`,
+   `a_555_starved_only_while_its_ctl_capacitor_charges_slides_and_then_runs`.
    Of 740 random boards with one 555 and no other chip (3.2 to 5.6 mA, 1 to 100 nF, half with
    a ground lead, 40% with a CTL capacitor), 2 still stop with "held 51
    times" (1 ohm, a CTL capacitor, about 1 nF: freed and starved again every

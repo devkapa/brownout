@@ -1646,6 +1646,25 @@ impl PartitionedSolver {
                 slid = true;
             }
         }
+        // Powered, it turns the segment down now, yet a stepped partition's
+        // capacitors give way within the span (CTL's, charging through the
+        // chip's divider) and at its end it would carry itself: a slide of
+        // less than the span, solved over a shorter one. Held off for good
+        // instead, a 555 on 5.8 V limited to 2.6 mA sat off at 5.8 V, where
+        // its draw is past the limit (ruling R44 (a)); it runs at 4.11 V.
+        let settling = self.episode(d).span;
+        while entering && from.is_none() && !slid && span > super::stepped::H_MIN && self.segment_draw(now).is_some() {
+            let mut episode = self.episode(d);
+            episode.span = (0.25 * span).max(super::stepped::H_MIN);
+            self.set_episode(d, episode)?;
+            span = self.slide_span(now, d).min(episode.span);
+            slid = self.slide_solve(now, drivers, readers, d, err, None)?;
+        }
+        if !slid && self.episode(d).span != settling {
+            let mut episode = self.episode(d);
+            episode.span = settling;
+            self.set_episode(d, episode)?;
+        }
         if slid {
             let mut episode = self.episode(d);
             episode.solved_at = now;
