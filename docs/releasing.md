@@ -40,13 +40,24 @@ two vitest lanes they run `pnpm run test:core-suites`: the classic engine's own
 suites against the core, for every case `test/core/suites/classification.json`
 marks portable.
 
+Right after the build they run `pnpm run test:time`, the processor-time gate
+(`scripts/perf/time-gate.ts`): this build against `brownout-base`, a published
+version pinned in `devDependencies`, side by side on the runner, on small
+boards of 555s. The counted-work tests see how often the engine works; this
+sees what each time costs. Each board has its own limit against
+the pin, about 7 % over what was last accepted, and fails only when it is past
+it twice in a row. Move the pin only to bank a faster release, or when a slower
+one is accepted on purpose, and set the limits again when you do; set
+`BROWNOUT_SAP1_BOARDS` locally to add the battery SAP-1, whose board is not in
+this repo.
+
 ### What actually stops a bad release
 
 Be precise about this, because the honest answer is shorter than it looks:
 
 | Layer | Enforced? | Notes |
 | --- | --- | --- |
-| The gate inside `release.yml` | **yes** | the Rust tests, typecheck, build, both test lanes, the core's suites, a proven ngspice crossval, `check:package` — all run *before* `changesets/action`. A red tree cannot reach the publish step. This is the one that actually holds. |
+| The gate inside `release.yml` | **yes** | the Rust tests, typecheck, build, the processor-time gate, both test lanes, the core's suites, a proven ngspice crossval, `check:package` — all run *before* `changesets/action`. A red tree cannot reach the publish step. This is the one that actually holds. |
 | `ci.yml` on a PR | advisory | it reports, it does not block — see branch protection below |
 | Branch protection on `main` | **no — not configured** | `main` has no protection rule and no ruleset. A red PR merges; a direct push to main is allowed |
 | An `environment:` gate on the release job | no — deliberately absent | see "Why the workflow looks the way it does" |
@@ -147,6 +158,7 @@ cd /tmp/brownout-release
 pnpm install --frozen-lockfile
 pnpm run typecheck
 pnpm run build
+pnpm run test:time
 pnpm test
 pnpm run test:sparse
 pnpm run check:package

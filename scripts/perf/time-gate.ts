@@ -1,0 +1,227 @@
+/**
+ * The processor-time gate: this build against the last one whose speed was
+ * accepted, on the same machine, in paired runs. The counted-work gates
+ * (test/core/ne555-control-cost.test.ts, core-baseline.json) cannot see an
+ * event that got dearer: 0.11.0-next.4 kept its counts and took a seventh more
+ * processor time on a battery-fed breadboard computer.
+ *
+ *   pnpm run build && pnpm run test:time
+ *   pnpm run test:time -- --base=<package dir> --cand=<package dir> --seconds=<n>
+ *
+ * Both sides are built packages (their dist/), so what is timed is what
+ * ships. The base is the devDependency `brownout-base`, pinned to a published
+ * version: move it only when a slower build is accepted on purpose, or to
+ * bank a faster one. A base that followed every release would let the time
+ * creep up a margin at a time.
+ *
+ * The two builds and a second copy of the base, the control, are loaded once
+ * each and advanced over the same simulated frames in turns, tens of
+ * milliseconds apart, and the figure is the median over those slices of the
+ * ratio to the base. A shared machine changes speed under a run (the one this
+ * was written on switches between two levels 25 % apart, seconds at a time):
+ * neighbours see the same speed, and the few slices a switch falls between
+ * are outliers to a median. It repeats within 1 to 2 %, where whole runs
+ * compared by their medians or their least moved by up to 12 %. The control
+ * should read 1; what it reads off it is the noise. A board over the limit is
+ * measured again for twice as long, and fails only if it is over both times.
+ *
+ * BROWNOUT_SAP1_BOARDS adds the battery SAP-1, which is not in this repo.
+ */
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+import type { SimCircuit } from "../../src/sim/engine/sim-engine.js";
+import { loadSap1, withAppCatalogUids, withProgramInRam } from "./boards.js";
+
+const FRAME_S = 1 / 60;
+/** Slices left out of the figure while each side's code is still compiling. */
+const WARM_SLICES = 5;
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+
+interface Engine {
+  load(c: unknown): void;
+  advance(t: number): void;
+  readonly lastConverged: boolean;
+  getNetV(): Record<string, number>;
+  getNetIdForPin(component: string, pin: string): string | null | undefined;
+  dispose(): void;
+}
+type EngineClass = new () => Engine;
+
+interface Board {
+  name: string;
+  circuit: SimCircuit;
+  /** Simulated frames a slice takes: enough for some milliseconds of work, and no whole number of the clock's 16 counts. */
+  frames: number;
+  /**
+   * The most of the base's time it may take: 7 % over what was accepted when
+   * the pin or this figure was last set, or 1.05 where that is the promise
+   * itself. The base's own strong and weak spots are in it, so moving the pin
+   * sets every one again.
+   */
+  limit: number;
+  /** A counter's or clock's output that must be seen both high and low, so a board that has stopped is no measure. */
+  alive: [component: string, pin: string];
+}
+
+async function engineOf(dir: string): Promise<EngineClass> {
+  const at = (rel: string) => {
+    const file = path.join(dir, "dist", rel);
+    if (!fs.existsSync(file)) throw new Error(`time-gate: ${file} is missing; build the package first`);
+    return pathToFileURL(fs.realpathSync(file)).href;
+  };
+  const { initCore } = (await import(at("core/wasm.js"))) as { initCore: () => Promise<void> };
+  await initCore();
+  return ((await import(at("core.js"))) as { CoreEngine: EngineClass }).CoreEngine;
+}
+
+const fixture = (name: string) => JSON.parse(fs.readFileSync(path.join(repoRoot, "test", "fixtures", "core", `${name}.sim.json`), "utf8")) as SimCircuit;
+
+/**
+ * What a breadboard computer asks of its 555s, small enough to keep here:
+ * four astables of `farads`, each CTL decoupled, on one supply that a 10 kHz
+ * counter's loads step at every clock edge, by 20 mV on a pack of 0.9 ohm.
+ */
+function timers(supply: { kind: "battery_pack" | "voltage_source"; params: Record<string, number> }, farads: number): SimCircuit {
+  const components: { id: string; kind: string; params: Record<string, number>; pins?: { id: string }[] }[] = [
+    { id: "gnd", kind: "ground", params: {} },
+    { id: "bat", ...supply },
+    { id: "clk", kind: "pulse_source", params: { v1: 0, v2: 5, td: 0, tr: 1e-8, tf: 1e-8, pw: 5e-5, per: 1e-4 } },
+    { id: "count", kind: "74ls161", params: {} },
+  ];
+  const wires: { from_component: string; from_pin: string; to_component: string; to_pin: string }[] = [];
+  const wire = (a: string, b: string) => {
+    const [from, to] = [a.split("."), b.split(".")] as [[string, string], [string, string]];
+    wires.push({ from_component: from[0], from_pin: from[1], to_component: to[0], to_pin: to[1] });
+  };
+  wire("bat.neg", "gnd.gnd");
+  wire("clk.neg", "bat.neg");
+  wire("clk.pos", "count.clk");
+  for (const pin of ["vcc", "/clr", "/load", "enp", "ent"]) wire(`count.${pin}`, "bat.pos");
+  for (const pin of ["gnd", "a", "b", "c", "d"]) wire(`count.${pin}`, "bat.neg");
+  for (const pin of ["qa", "qb", "qc", "qd", "rco"]) {
+    components.push({ id: `load_${pin}`, kind: "resistor", params: { resistance: 1000 } });
+    wire(`count.${pin}`, `load_${pin}.a`);
+    wire(`load_${pin}.b`, "bat.neg");
+  }
+  for (let i = 0; i < 4; i++) {
+    const [u, cv, ra, rb, ct, rl] = ["u", "cv", "ra", "rb", "ct", "rl"].map((s) => `${s}${i}`) as [string, string, string, string, string, string];
+    components.push(
+      { id: u, kind: "ne555", params: {} },
+      { id: cv, kind: "capacitor", params: { capacitance: 1e-8 } },
+      { id: ra, kind: "resistor", params: { resistance: 1000 + 170 * i } },
+      { id: rb, kind: "resistor", params: { resistance: 2200 + 310 * i } },
+      { id: ct, kind: "capacitor", params: { capacitance: farads } },
+      { id: rl, kind: "resistor", params: { resistance: 1000 } },
+    );
+    for (const pin of ["8", "4"]) wire(`${u}.${pin}`, "bat.pos");
+    wire(`${u}.1`, "bat.neg");
+    wire(`${u}.5`, `${cv}.a`);
+    wire(`${cv}.b`, "bat.neg");
+    wire(`${ra}.a`, "bat.pos");
+    wire(`${ra}.b`, `${u}.7`);
+    wire(`${rb}.a`, `${u}.7`);
+    wire(`${rb}.b`, `${ct}.a`);
+    for (const pin of ["2", "6"]) wire(`${u}.${pin}`, `${ct}.a`);
+    wire(`${ct}.b`, "bat.neg");
+    wire(`${u}.3`, `${rl}.a`);
+    wire(`${rl}.b`, "bat.neg");
+  }
+  // Every pin a part has is wired here. A source is polarised by the order of
+  // its pins, positive first.
+  const pins = (id: string) => new Set(wires.flatMap((w) => [...(w.from_component === id ? [w.from_pin] : []), ...(w.to_component === id ? [w.to_pin] : [])]));
+  for (const c of components) c.pins = c.kind.endsWith("_source") ? [{ id: "pos" }, { id: "neg" }] : [...pins(c.id)].map((id) => ({ id }));
+  return { id: "timers", components, wires } as unknown as SimCircuit;
+}
+
+function boards(): Board[] {
+  const pack = (ohms: number) => ({ kind: "battery_pack" as const, params: { voltage: 5, ...(ohms > 0 ? { rInternal: ohms } : {}) } });
+  const out: Board[] = [
+    { name: "555 clocks, battery", circuit: fixture("78-battery-555-clocks-161"), frames: 4, limit: 0.6, alive: ["c1", "qa"] },
+    { name: "counter and 555s, stiff pack", circuit: timers(pack(0), 1e-4), frames: 1, limit: 1.1, alive: ["count", "qa"] },
+    { name: "counter and slow 555s, pack", circuit: timers(pack(0.9), 1e-2), frames: 1, limit: 1, alive: ["count", "qa"] },
+    { name: "counter and 555s, ideal", circuit: timers({ kind: "voltage_source", params: { voltage: 5 } }, 1e-4), frames: 5, limit: 1.18, alive: ["count", "qa"] },
+  ];
+  const dir = process.env.BROWNOUT_SAP1_BOARDS;
+  const file = dir === undefined ? undefined : path.join(dir, "sap1-max-ideal-running-catalog.sim.json");
+  if (file !== undefined && fs.existsSync(file)) {
+    const circuit = withAppCatalogUids(withProgramInRam(loadSap1(file)));
+    const supply = circuit.components.find((c) => c.id === "PSU1");
+    if (supply === undefined) throw new Error("time-gate: the SAP-1 has no PSU1");
+    Object.assign(supply, { kind: "battery_pack", params: { voltage: 5 } });
+    out.push({ name: "SAP-1 on a battery", circuit, frames: 1, limit: 1.05, alive: ["U39", "3"] });
+  }
+  return out;
+}
+
+function median(xs: number[]): number {
+  const s = [...xs].sort((a, b) => a - b);
+  return (s[(s.length - 1) >> 1]! + s[s.length >> 1]!) / 2;
+}
+
+/** The candidate's and the control's ratio to the base, and the base's cost in processor ms per simulated second. */
+function compare(base: EngineClass, cand: EngineClass, b: Board, seconds: number) {
+  const engines = [base, cand, base].map((CoreEngine) => new CoreEngine());
+  try {
+    for (const e of engines) e.load(structuredClone(b.circuit));
+    const ratios: [number, number][] = [];
+    const costs: number[] = [];
+    let [low, high] = [Infinity, -Infinity];
+    const end = performance.now() + seconds * 1000;
+    for (let slice = 0; performance.now() < end || costs.length < 20; slice++) {
+      const ms = [0, 0, 0];
+      for (let q = 0; q < engines.length; q++) {
+        const i = (q + slice) % engines.length;
+        const start = process.cpuUsage();
+        for (let f = 1; f <= b.frames; f++) engines[i]!.advance((slice * b.frames + f) * FRAME_S);
+        const { user, system } = process.cpuUsage(start);
+        ms[i] = (user + system) / 1000;
+      }
+      const v = engines[1]!.getNetV()[engines[1]!.getNetIdForPin(...b.alive) ?? ""] ?? NaN;
+      [low, high] = [Math.min(low, v), Math.max(high, v)];
+      if (slice < WARM_SLICES) continue;
+      ratios.push([ms[1]! / ms[0]!, ms[2]! / ms[0]!]);
+      costs.push(ms[0]! / (b.frames * FRAME_S));
+    }
+    if (!engines.every((e) => e.lastConverged)) throw new Error(`time-gate: ${b.name} did not converge`);
+    if (!(low < 1 && high > 3)) throw new Error(`time-gate: ${b.name} is not running: ${b.alive.join(".")} went from ${low} to ${high} V`);
+    return { ratio: median(ratios.map((r) => r[0])), control: median(ratios.map((r) => r[1])), base: median(costs), slices: costs.length };
+  } finally {
+    for (const e of engines) e.dispose();
+  }
+}
+
+async function main(): Promise<void> {
+  let baseDir = path.join(repoRoot, "node_modules", "brownout-base");
+  let candDir = repoRoot;
+  let seconds = 8;
+  for (const arg of process.argv.slice(2)) {
+    const [flag, value = ""] = arg.split("=", 2) as [string, string?];
+    if (arg === "--") continue;
+    if (flag === "--base") baseDir = path.resolve(value);
+    else if (flag === "--cand") candDir = path.resolve(value);
+    else if (flag === "--seconds") seconds = Number(value);
+    else throw new Error(`time-gate: unknown flag ${arg}`);
+  }
+  if (!(seconds > 0)) throw new Error("time-gate: --seconds must be positive");
+  const version = (dir: string) => (JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8")) as { version: string }).version;
+  console.log(`time gate: ${version(candDir)} against ${version(baseDir)}`);
+  const [base, cand] = [await engineOf(baseDir), await engineOf(candDir)];
+  let over = 0;
+  for (const b of boards()) {
+    for (const length of [seconds, 2 * seconds]) {
+      const m = compare(base, cand, b, length);
+      const slow = !(m.ratio <= b.limit);
+      console.log(`  ${b.name.padEnd(29)} ${m.ratio.toFixed(3)}x of ${b.limit.toFixed(2)} (control ${m.control.toFixed(3)}x, base ${m.base.toFixed(0)} ms per simulated s, ${m.slices} slices)${slow ? "  OVER" : ""}`);
+      if (!slow) break;
+      if (length !== seconds) over++;
+    }
+  }
+  if (over > 0) throw new Error(`time-gate: ${over} board${over === 1 ? "" : "s"} over the limit twice`);
+}
+
+main().catch((err: unknown) => {
+  console.error(err instanceof Error ? err.message : err);
+  process.exitCode = 1;
+});

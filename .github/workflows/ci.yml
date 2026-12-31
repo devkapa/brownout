@@ -105,6 +105,10 @@ jobs:
       # compiles a DOM-lib consumer with skipLibCheck off against the entries.
       - run: pnpm run typecheck:dom-consumer
       - run: pnpm run build
+      # Before the long suites: this build against the pinned brownout-base,
+      # slice by slice on this machine (scripts/perf/time-gate.ts).
+      - run: pnpm run test:time
+        timeout-minutes: 10
       - run: pnpm run test
       # Standing equivalence lane: the full corpus replayed through the sparse
       # linear backend. Auto mode only engages it above 64 unknowns, so the
