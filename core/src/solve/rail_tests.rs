@@ -20602,6 +20602,51 @@ fn a_zener_on_a_supply_can_push_into_it_from_its_own_level() {
     assert!((2e-3..2.1e-3).contains(&at), "declined at {at}");
 }
 
+#[test]
+fn a_settle_on_a_steady_rail_observes_only_the_outputs_that_changed() {
+    // Two more 74LS00s stand idle beside the clocked one, their eight outputs
+    // on its rail. With the supply at its setpoint a clock edge moves the four
+    // clocked outputs and nothing of theirs, yet each settle observed all
+    // twelve. 200 edges in 10 ms, each settling at the clock's edge and once
+    // at each of the outputs' commits.
+    let idle = |ci: usize, n: usize, slot: usize| ls00(ci, 1, 0, [0, 0, n, 0, 0, n + 1, 1, 1, n + 2, 1, 1, n + 3], 1e-8, slot);
+    let p = clocked_supply_board(5.0, 8, vec![idle(11, 11, 5), idle(12, 15, 9)]);
+    let mut e = Engine::load(&p).unwrap();
+    e.advance(1e-3).unwrap();
+    crate::solve::settle::SAG_OBSERVED.with(|c| c.set(0));
+    e.advance(1.1e-2).unwrap();
+    let observed = crate::solve::settle::SAG_OBSERVED.with(|c| c.get());
+    assert!((400..=200 * 12).contains(&observed), "{observed} observations for 200 edges of four outputs");
+}
+
+#[test]
+fn a_supply_that_falls_into_its_limit_sags_a_loaded_output_one_window_later() {
+    // 1Y HIGH into 107 ohm stands at 2.03 V, over `vih` 2.0, for as long as
+    // the supply holds 5 V. The load switched in at 1 ms asks for more than
+    // the 100 mA limit, the rail falls to 4.7 V and 1Y under 2.0 V with it:
+    // no driver changed, and the scan that passes over a steady rail must
+    // read the one that moved. Switched out again, the sag clears.
+    let p = program(5, vec![psu(0, 1, 0, 5.0, 0.1), ls00(1, 1, 0, [0, 0, 2, 0, 0, 4, 0, 0, 4, 0, 0, 4], 1e-8, 0), resistor(2, 2, 0, 107.0), switch(3, 1, 3, false), resistor(4, 3, 0, 57.0)]);
+    for host in [1e-3f64, 1e-4] {
+        let mut e = Engine::load(&p).unwrap();
+        for k in 1..=(1e-3 / host).round() as usize {
+            e.advance(k as f64 * host).unwrap();
+        }
+        assert_eq!((e.voltages()[1], e.records(0).unwrap().len()), (5.0, 0), "steady");
+        e.set_params(&[(3, 0, 1.0)]).unwrap();
+        e.advance(1e-3 + 2e-8).unwrap();
+        let v = e.voltages().to_vec();
+        let r = e.records(0).unwrap();
+        assert_eq!(r.len(), 7, "{r:?} at {v:?}");
+        assert_eq!((r[0], r[1], r[2], r[6]), (1.0, 4.0, 4.0, 1.0), "output_sag on 1y, HIGH");
+        assert!((4.5..4.9).contains(&e.voltages()[1]), "the rail in its limit: {}", e.voltages()[1]);
+        close(e.records(3).unwrap()[3], 1e-3 + 1e-8, 1e-18, "latched one window after the rail fell");
+        e.set_params(&[(3, 0, 0.0)]).unwrap();
+        e.advance(2e-3).unwrap();
+        assert_eq!((e.voltages()[1], e.records(0).unwrap().len()), (5.0, 0), "the supply back at 5 V, the sag gone");
+    }
+}
+
 /// The ramp board: a 0 -> 10 V pulse (1 ms delay, 10 ms rise, 5 ms high, 10
 /// ms fall, 100 ms period) through 100 ohm onto a 5 V supply's rail (node
 /// 2), 1 kohm across the rail, and an RC (100 ohm to node 3, 1 uF to

@@ -164,6 +164,12 @@ const GATE_QUIET: u8 = 1;
 const GATE_HIGH: u8 = 2;
 const GATE_LOW: u8 = 3;
 
+#[cfg(test)]
+thread_local! {
+    /// The `output_sag` cells observed.
+    pub(crate) static SAG_OBSERVED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// What a static publish of one node concerns (point 2).
 ///
 /// `cells..cells_end` of `note_cells`: the cells whose output pin is on it,
@@ -249,8 +255,16 @@ pub(super) struct SlowModel {
     /// cells and supplies too, which no changed-node list reports).
     pub part_noted: Vec<bool>,
     /// The ICs with a supply or output on a live fixed node, scanned at every
-    /// settle (a rail move publishes no partition of theirs).
+    /// settle at which one of [`Self::live_sag_inputs`] reads otherwise (a
+    /// rail move publishes no partition of theirs).
     pub live_sag: Vec<u32>,
+    /// The nodes of those ICs' supplies and outputs that no partition owns,
+    /// each once: everything their cells read that no note reports.
+    pub live_sag_inputs: Vec<u32>,
+    /// Those of them scanned at every settle all the same: a supply or an
+    /// output on a closed-form node, which moves between publishes, or a
+    /// kernel's regime (an lm393), which no note reports.
+    pub live_sag_always: Vec<u32>,
     /// Each stepped partition's junctions as placed at load, with their
     /// devices: the list its shape is rebuilt from (`SteppedSolver::set_junctions`).
     pub stepped_junctions: Vec<(usize, Vec<(usize, DynJunction)>)>,
@@ -300,6 +314,12 @@ pub(super) struct SlowScratch {
     pub cells_any: bool,
     /// Each cell's gate ([`GATE_ANY`] and the rest).
     pub cell_gate: Vec<u8>,
+    /// The voltages of [`SlowModel::live_sag_inputs`] at the last scan of the
+    /// ICs on live nodes, and whether they stand for it: not once an instant
+    /// was undone, nor after a scan under a power hold, whose verdicts are
+    /// not these voltages'.
+    pub live_seen: Vec<f64>,
+    pub live_seen_ok: bool,
     /// The slow devices to visit at the next settle, and which of them to
     /// force, as bits: drained in device order, each once.
     pub dev_bits: Vec<u64>,
@@ -1207,6 +1227,20 @@ impl PartitionedSolver {
         model.load_laws = self.junctions.iter().map(|j| j.law).collect();
         model.junctions_of = model.devs.iter().map(|sd| (0..self.junctions.len()).filter(|&k| self.junctions[k].device == sd.device).map(|k| k as u32).collect()).collect();
         model.any = !model.devs.is_empty() || !model.sag_ics.is_empty();
+        for &k in &model.live_sag {
+            let e = &model.sag_ics[k as usize];
+            let supplies = e.kernel.map_or_else(|| [self.ics[e.pos].1.vcc.node, self.ics[e.pos].1.gnd.node], |(vcc, gnd, _, _)| [vcc, gnd]);
+            let nodes = supplies.into_iter().chain(model.cells[e.first..e.first + e.outputs.len()].iter().map(|c| c.node as usize));
+            // A partition that can be a closed form, whatever it is now.
+            let moving = |n: usize| self.closed_form.owner_of(n).is_some();
+            if e.kernel.is_some() || nodes.clone().any(moving) {
+                model.live_sag_always.push(k);
+            } else {
+                model.live_sag_inputs.extend(nodes.filter(|&n| part_of(n).is_none()).map(|n| n as u32));
+            }
+        }
+        model.live_sag_inputs.sort_unstable();
+        model.live_sag_inputs.dedup();
         self.slow_model = (model).into();
         let mut trail_parts = vec![false; part_count];
         let mut trail_reads: Vec<Vec<usize>> = vec![Vec::new(); part_count];
@@ -1304,6 +1338,7 @@ impl PartitionedSolver {
 
     fn clear_slow_notes(&mut self) {
         let s = &mut self.slow_scratch;
+        s.live_seen_ok = false;
         for &p in &s.pub_list {
             s.pub_flag[p as usize] = false;
         }
@@ -1506,6 +1541,7 @@ impl PartitionedSolver {
         // settle, in cell order: cells are independent of each other.
         let mut due = std::mem::take(&mut self.slow_scratch.sag_due);
         self.ensure_driver_cells(drivers);
+        let mut still = false;
         if first || std::mem::take(&mut self.slow_scratch.sag_all) {
             for cell in 0..self.slow_model.cells.len() as u32 {
                 self.note_cell(cell);
@@ -1531,13 +1567,26 @@ impl PartitionedSolver {
                     self.note_cell(cell);
                 }
             }
-            for n in 0..self.slow_model.live_sag.len() {
-                let k = self.slow_model.live_sag[n] as usize;
-                self.note_ic(k);
+            // An observation repeated on the same driver, voltages and power
+            // changes nothing (`SagState::observe`), and what moves in a
+            // partition or a driver is noted above, so with every other input
+            // where the last scan read it there is nothing to scan: most
+            // instants of a digital board whose supply holds its setpoint.
+            still = self.live_sag_still();
+            #[cfg(debug_assertions)]
+            if still {
+                self.check_live_sag_still(now, drivers);
+            }
+            for n in 0..if still { self.slow_model.live_sag_always.len() } else { self.slow_model.live_sag.len() } {
+                let k = if still { self.slow_model.live_sag_always[n] } else { self.slow_model.live_sag[n] };
+                self.note_ic(k as usize);
             }
             for &k in &due {
                 self.note_ic(k as usize);
             }
+        }
+        if !still {
+            self.see_live_sag();
         }
         self.slow_scratch.driver_changes.clear();
         self.observe_noted(now, drivers);
@@ -1562,6 +1611,43 @@ impl PartitionedSolver {
             return Ok(None);
         }
         Ok(Some(dirty))
+    }
+
+    /// Whether the last scan of the ICs on live nodes read every input of
+    /// theirs that no note reports as it stands.
+    fn live_sag_still(&self) -> bool {
+        self.slow_scratch.live_seen_ok
+            && self.holds_active == 0
+            && self.slow_model.live_sag_inputs.iter().zip(&self.slow_scratch.live_seen).all(|(&n, v)| self.voltages[n as usize].to_bits() == v.to_bits())
+    }
+
+    /// Keeps what this settle's scan reads, for [`Self::live_sag_still`].
+    fn see_live_sag(&mut self) {
+        let s = &mut self.slow_scratch;
+        s.live_seen.clear();
+        s.live_seen.extend(self.slow_model.live_sag_inputs.iter().map(|&n| self.voltages[n as usize]));
+        s.live_seen_ok = self.holds_active == 0;
+    }
+
+    /// The claim a passed-over scan rests on: every cell it would observe,
+    /// and no note names, is left as it is.
+    #[cfg(debug_assertions)]
+    fn check_live_sag_still(&self, now: f64, drivers: &[Driver]) {
+        for &k in self.slow_model.live_sag.iter().filter(|k| !self.slow_model.live_sag_always.contains(k)) {
+            let e = &self.slow_model.sag_ics[k as usize];
+            let power = self.sag_power(k as usize, now);
+            for cell in e.first..e.first + e.outputs.len() {
+                let noted = (self.slow_scratch.cell_bits[cell >> 6] | self.slow_scratch.cell_force[cell >> 6]) >> (cell & 63) & 1 == 1;
+                if noted {
+                    continue;
+                }
+                let (target, v) = self.sag_read(cell, &power, now, drivers);
+                let before = self.slow.sag_cell(cell).state;
+                let mut after = before;
+                after.observe(now, sag::observed(target, v, &power));
+                debug_assert_eq!(after, before, "cell {cell} of the IC (device {}) at {now} s: a scan passed over would have moved it", e.device);
+            }
+        }
     }
 
     /// Visits each noted device once, ascending, forced if any note forced it.
@@ -3723,6 +3809,8 @@ impl PartitionedSolver {
     /// settle: its state moves only when the observation changes it, and a
     /// fresh `Pending` schedules its window's end.
     fn sag_observe(&mut self, cell: usize, now: f64, drivers: &[Driver], memo: &mut Option<(usize, IcPower)>) {
+        #[cfg(test)]
+        SAG_OBSERVED.with(|c| c.set(c.get() + 1));
         let info = self.slow_model.cells[cell];
         let driver = drivers.get(info.driver as usize);
         let k = info.k as usize;
@@ -4596,6 +4684,8 @@ impl crate::snapshot::HeapBytes for SlowModel {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.led_on_node, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.part_noted, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.live_sag, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.live_sag_inputs, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.live_sag_always, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.stepped_junctions, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.load_laws, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.junctions_of, w); }
@@ -4619,6 +4709,8 @@ impl crate::snapshot::HeapBytes for SlowScratch {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.cell_force, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.cells_any, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.cell_gate, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.live_seen, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.live_seen_ok, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.dev_bits, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.force_bits, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.devs_any, w); }

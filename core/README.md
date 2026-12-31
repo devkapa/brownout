@@ -7996,6 +7996,12 @@ Constants:
        partitions published this instant: once per instant, after the last
        delta pass, so a mid-delta transient has zero duration and never
        counts.
+       An IC with a supply or an output on a source's node or a rail has
+       inputs no partition publishes; it is scanned at each instant at which
+       one of those nodes reads otherwise than at its last scan, and at every
+       instant where a closed-form node or a power hold is among its inputs
+       (`live_sag_still`). A scan repeated on the same readings changes
+       nothing.
    - **Why `W = 10 ns`:**
      1. Classic latches at `seen >= OUTPUT_SAG_DEBOUNCE_STEPS = 2`
         observations in one direction (SE:131, 6318-6335, with `7b1056d`):
