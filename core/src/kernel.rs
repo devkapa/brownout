@@ -26,7 +26,7 @@
 use crate::drivers::{DelaySet, Driver};
 use crate::events::{DeviceId, DriverId, Event, EventHeap, EventKind, Mode, PartitionId, Seq, Token, Version};
 use crate::digital::power::PowerHold;
-use crate::digital::ne555::LOOKS_S;
+use crate::digital::ne555::{Seen, LOOKS_S};
 use crate::solve::PartitionSolver;
 
 /// The per-instant delta-pass cap (contract point 3: "More than 1000 deltas
@@ -302,12 +302,13 @@ pub enum DriverRequest {
     /// is evaluated in the very delta its `Timer` pops — the EEPROM's
     /// pending-write completion is the one producer today.
     Timer { device: DeviceId, at: f64, tag: u64 },
-    /// The NE555 `device` has turned its latch and wants the voltages of its
-    /// TRIG, CTL and pin 8 over the moments to come (`ne555::LOOKS_S`), as
+    /// The NE555 `device` has turned its latch and wants the voltages of
+    /// `ne555::depth_nodes` over the moments to come (`ne555::LOOKS_S`), as
     /// they stand to be if nothing changes before
-    /// (`PartitionSolver::node_ahead`), to know how long its output takes:
-    /// they go straight to [`DeviceEvaluator::fall_ahead`].
-    Ahead { device: DeviceId, nodes: [u32; 3] },
+    /// (`PartitionSolver::node_ahead`), or over the steps just taken, to know
+    /// how long its output takes: they go straight to
+    /// [`DeviceEvaluator::fall_ahead`].
+    Ahead { device: DeviceId, nodes: [u32; 4] },
     /// W4-AVR P3b: the MCU board `device` wants crossing watches on exactly
     /// the board pins in `pins` (`PartitionSolver::set_board_watches`): its
     /// inputs an enabled external or pin-change interrupt can see. Sent only
@@ -354,10 +355,14 @@ pub enum DriverRequest {
 pub trait DeviceEvaluator {
     fn evaluate(&mut self, reader: DeviceId, now: f64, acting_on_edges: bool, voltages: &[f64]) -> Vec<DriverRequest>;
 
-    /// The answer to a [`DriverRequest::Ahead`] made at `now`: the voltages at
-    /// each of `LOOKS_S`, or `None` where one takes a step of the solver to
-    /// know. Pushes what OUT and DIS are to do on `out`.
-    fn fall_ahead(&mut self, _device: DeviceId, _now: f64, _voltages: &[f64], _ahead: Option<&[[f64; 3]; LOOKS_S.len()]>, _out: &mut Vec<DriverRequest>) {}
+    /// The answer to a [`DriverRequest::Ahead`] made at `now`. Pushes what OUT
+    /// and DIS are to do on `out`.
+    fn fall_ahead(&mut self, _device: DeviceId, _now: f64, _voltages: &[f64], _seen: Seen<'_>, _drivers: &[Driver], _out: &mut Vec<DriverRequest>) {}
+
+    /// Pushes a [`DriverRequest::Ahead`] for each NE555 whose output is on its
+    /// way to HIGH: something has happened at this instant, and may have
+    /// changed what is ahead.
+    fn on_the_way(&self, _out: &mut Vec<DriverRequest>) {}
 
     /// [`Self::evaluate`], appending its requests to `out` instead of
     /// returning a fresh `Vec`: the kernel calls this once per affected
@@ -653,8 +658,12 @@ impl DeviceEvaluator for Box<dyn DeviceEvaluator> {
         (**self).evaluate_into(reader, now, acting_on_edges, voltages, holds, drivers, out)
     }
 
-    fn fall_ahead(&mut self, device: DeviceId, now: f64, voltages: &[f64], ahead: Option<&[[f64; 3]; LOOKS_S.len()]>, out: &mut Vec<DriverRequest>) {
-        (**self).fall_ahead(device, now, voltages, ahead, out)
+    fn fall_ahead(&mut self, device: DeviceId, now: f64, voltages: &[f64], seen: Seen<'_>, drivers: &[Driver], out: &mut Vec<DriverRequest>) {
+        (**self).fall_ahead(device, now, voltages, seen, drivers, out)
+    }
+
+    fn on_the_way(&self, out: &mut Vec<DriverRequest>) {
+        (**self).on_the_way(out)
     }
 
     fn evaluate_held(&mut self, reader: DeviceId, now: f64, acting_on_edges: bool, voltages: &[f64], holds: &[PowerHold]) -> Vec<DriverRequest> {
@@ -1419,14 +1428,19 @@ impl<S: PartitionSolver, E: DeviceEvaluator> Kernel<S, E> {
                 dirty.push(p);
             }
         } else if let DriverRequest::Ahead { device, nodes } = req {
-            let mut ahead = [[0.0; 3]; LOOKS_S.len()];
-            let told = ahead.iter_mut().zip(LOOKS_S).all(|(at, look)| {
-                at.iter_mut().zip(nodes).all(|(v, node)| self.solver.node_ahead(node as usize, now + look).map(|to| *v = to).is_some())
-            });
             let mut answers = Vec::new();
-            self.evaluator.fall_ahead(device, now, self.solver.voltages(), told.then_some(&ahead), &mut answers);
+            let stepped = nodes.map(|n| self.solver.stepped_at(n as usize));
+            let mut ahead = [[0.0; 4]; LOOKS_S.len()];
+            let told = stepped == [None; 4]
+                && ahead.iter_mut().zip(LOOKS_S).all(|(at, look)| at.iter_mut().zip(nodes).all(|(v, node)| self.solver.node_ahead(node as usize, now + look).map(|to| *v = to).is_some()));
+            let seen = if told {
+                Seen::Ahead(&ahead)
+            } else {
+                Seen::Stepped { steps: self.solver.stretches(device), come: stepped, turned: self.instant_source }
+            };
+            self.evaluator.fall_ahead(device, now, self.solver.voltages(), seen, &self.drivers, &mut answers);
             for answer in answers {
-                dirty.extend(self.apply_request(answer, now, zero_delays));
+                self.apply_request_into(answer, now, zero_delays, dirty);
             }
         } else if let Some(p) = self.apply_request(req, now, zero_delays) {
             dirty.push(p);
@@ -1843,6 +1857,19 @@ impl<S: PartitionSolver, E: DeviceEvaluator> Kernel<S, E> {
             // runs right after it, every pass, regardless of whether `dirty`
             // was empty this particular pass.
             self.retry_held_commits();
+
+            // A 555's output on its way goes by what is ahead of its TRIG,
+            // which anything that happened in this pass may have changed.
+            if popped > 0 || changed > 0 || fixed_reset || !dirty.is_empty() || !affected.is_empty() {
+                requests.clear();
+                self.evaluator.on_the_way(&mut requests);
+                for req in requests.drain(..) {
+                    // One that is about to be evaluated asks for itself.
+                    if !matches!(req, DriverRequest::Ahead { device, .. } if affected.contains(&device)) {
+                        self.apply_request_into(req, self.time, false, &mut carried_dirty);
+                    }
+                }
+            }
 
             // Phase 3: this instant is quiet once nothing was affected and
             // nothing else is due at it (a re-solve could in principle

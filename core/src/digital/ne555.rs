@@ -72,12 +72,12 @@ pub fn delays(lh: f64) -> crate::drivers::DelaySet {
 pub const LOOKS_S: [f64; 14] = [0.0, 2e-9, 8e-9, 20e-9, 40e-9, 70e-9, SET_DELAY_MIN_S, 160e-9, 220e-9, 300e-9, 400e-9, 530e-9, 700e-9, 1000e-9];
 /// The least time between two reads of a TRIG that has to be stepped to, s.
 const READ_STEP_S: f64 = 2e-9;
-/// How far off the way it was going, as a share of the supply, a TRIG read at
-/// an event stands for the event to have stepped it.
-const STEP_DEPTH: f64 = 0.01;
+/// How far TRIG has to move against its reference at once, as a share of the
+/// supply, by what is outside its partition: 1 ns or less of a set.
+const STEP_DEPTH: f64 = 1e-4;
 /// How far, s, a set told again has to move for its request to be made again:
 /// past what the straight lines between [`LOOKS_S`] miss of a curved fall.
-const RETOLD_S: f64 = 3e-9;
+const RETOLD_S: f64 = 1e-9;
 
 /// How long a set takes whose trigger stands `path` under its reference: pairs
 /// of seconds from passing it and [`trigger_depth`], the first at 0.
@@ -104,6 +104,12 @@ pub struct Under {
 }
 
 impl Under {
+    /// Goes on where it is for `span` seconds: when the set was over, if it
+    /// was.
+    fn stay(&mut self, span: f64) -> Option<f64> {
+        switching(0.0, self.depth, 0.0, span, &mut self.done)
+    }
+
     /// Goes on along `path` (as [`set_delay`]'s) for `end` seconds: when the
     /// set was over, if it was.
     fn follow(&mut self, path: &[(f64, f64)], end: f64) -> Option<f64> {
@@ -165,18 +171,48 @@ fn switching(mut t: f64, mut depth: f64, pace: f64, end: f64, done: &mut f64) ->
     None
 }
 
-/// How far TRIG at `trig` stands under its reference with CTL at `ctl` and pin
-/// 8 at `vcc`, as a share of the supply; 0 when it does not.
-pub fn trigger_depth(ic: &IcRecord, voltages: &[f64], [trig, ctl, vcc]: [f64; 3]) -> f64 {
-    let vs = vcc - voltages[ic.gnd.node];
-    let v_ref = voltages[ic.reference()];
-    let lower = if ic.ctl { 0.5 * (ctl - v_ref) } else { references(ic, voltages, vs).0 };
-    let depth = lower - (trig - v_ref);
+/// The nodes a set's depth is made of: TRIG, CTL (TRIG again where nothing is
+/// on it), pin 8 and pin 1.
+pub fn depth_nodes(ic: &IcRecord) -> [usize; 4] {
+    let trig = ic.logic[TRIG].node;
+    [trig, if ic.ctl { ic.logic[CV].node } else { trig }, ic.vcc.node, ic.reference()]
+}
+
+/// How far TRIG stands under its reference with [`depth_nodes`] at these
+/// voltages, as a share of the supply; 0 when it does not.
+pub fn trigger_depth(ic: &IcRecord, [trig, ctl, vcc, gnd]: [f64; 4]) -> f64 {
+    let vs = vcc - gnd;
+    let lower = if ic.ctl { 0.5 * (ctl - gnd) } else { (1.0 / 3.0) * vs };
+    let depth = lower - (trig - gnd);
     if vs > 0.0 {
         (depth / vs).max(0.0)
     } else {
         0.0
     }
+}
+
+/// One committed step of a partition that holds one of a 555's
+/// [`depth_nodes`]: their voltages at its end, before anything an event there
+/// does to them; NaN for one outside every such partition that no source is
+/// moving, which stood where it last was. `from == to` where an event started
+/// the partition afresh.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Stretch {
+    pub from: f64,
+    pub to: f64,
+    pub volts: [f64; 4],
+}
+
+/// The answer to [`crate::kernel::DriverRequest::Ahead`].
+#[derive(Debug, Clone, Copy)]
+pub enum Seen<'a> {
+    /// [`depth_nodes`]' voltages at each of [`LOOKS_S`] from now, if nothing
+    /// happens before.
+    Ahead(&'a [[f64; 4]; LOOKS_S.len()]),
+    /// One of them takes the solver's steps to know: the steps committed at
+    /// this instant, how far the partition of each has come (`None` for one
+    /// not in any), and whether a source took a new line at this instant.
+    Stepped { steps: &'a [Stretch], come: [Option<f64>; 4], turned: bool },
 }
 
 /// A set under way: the latch has turned, OUT and DIS have not followed.
@@ -185,35 +221,45 @@ pub struct SetWait {
     /// How far it had come at `since`.
     under: Under,
     since: f64,
+    /// [`depth_nodes`] as last published to it.
+    volts: [f64; 4],
     ahead: Ahead,
 }
 
 /// How the rest of a set is known.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Ahead {
+    /// Not asked for yet; `sampled`: TRIG's partition has been brought to the
+    /// instant of the set.
+    New { sampled: bool },
     /// TRIG was told ahead: its depth at each of [`LOOKS_S`] from `since`. OUT
-    /// and DIS have been told to follow at `due`. Told again whenever the chip
-    /// is read before that, for what is read may have changed what is ahead.
+    /// and DIS have been told to follow at `due`. Told again at every instant
+    /// before that at which something happens, for it may have changed what is
+    /// ahead.
     Told { depths: [f64; LOOKS_S.len()], due: f64 },
-    /// A partition in small steps has to get there: TRIG is read at `look`,
-    /// its share of the set added, and again, until the end is near. `asked`:
-    /// its voltage there has been asked for. `pace`: how fast it last went.
-    Read { look: f64, asked: bool, pace: f64 },
+    /// A partition in small steps has to get there: each step it commits adds
+    /// its share of the set, until the end is near. It is brought to `look`
+    /// where its own steps are longer (`sampled`: that has been asked for).
+    /// `corner`: when an event last set it off afresh. `pace`: how fast TRIG
+    /// went over the last step.
+    Read { look: f64, sampled: bool, corner: f64, pace: f64 },
 }
 
 impl SetWait {
     /// The numbers a carry record keeps, and the wait they stand for.
-    pub const LEN: usize = 6 + LOOKS_S.len();
+    pub const LEN: usize = 11 + LOOKS_S.len();
 
     pub fn values(&self) -> [f64; Self::LEN] {
         let mut v = [f64::NAN; Self::LEN];
         v[..3].copy_from_slice(&[self.since, self.under.done, self.under.depth]);
+        v[7..11].copy_from_slice(&self.volts);
         match self.ahead {
+            Ahead::New { .. } => v[0] = f64::NAN,
             Ahead::Told { depths, due } => {
                 v[3] = due;
-                v[6..].copy_from_slice(&depths);
+                v[11..].copy_from_slice(&depths);
             }
-            Ahead::Read { look, pace, .. } => v[4..6].copy_from_slice(&[look, pace]),
+            Ahead::Read { look, corner, pace, .. } => v[4..7].copy_from_slice(&[look, corner, pace]),
         }
         v
     }
@@ -221,19 +267,24 @@ impl SetWait {
     pub fn from_values(v: &[f64]) -> Option<SetWait> {
         let v: &[f64; Self::LEN] = v.try_into().ok()?;
         let ahead = if v[3].is_finite() {
-            Ahead::Told { depths: v[6..].try_into().ok()?, due: v[3] }
+            Ahead::Told { depths: v[11..].try_into().ok()?, due: v[3] }
         } else {
-            Ahead::Read { look: v[4], asked: false, pace: v[5] }
+            Ahead::Read { look: v[4], sampled: false, corner: v[5], pace: v[6] }
         };
-        v[0].is_finite().then_some(SetWait { under: Under { done: v[1], depth: v[2] }, since: v[0], ahead })
+        v[0].is_finite().then_some(SetWait { under: Under { done: v[1], depth: v[2] }, since: v[0], volts: [v[7], v[8], v[9], v[10]], ahead })
     }
 
     /// When the chip has to be read again, if it does.
     pub fn look(&self) -> Option<f64> {
         match self.ahead {
             Ahead::Read { look, .. } => Some(look),
-            Ahead::Told { .. } => None,
+            Ahead::New { .. } | Ahead::Told { .. } => None,
         }
+    }
+
+    /// Whether it was under way before this instant.
+    pub fn is_new(&self) -> bool {
+        matches!(self.ahead, Ahead::New { .. })
     }
 
     /// How far the set has come at `now`, as it was told.
@@ -241,6 +292,8 @@ impl SetWait {
         let mut under = self.under;
         if let Ahead::Told { depths, .. } = self.ahead {
             under.follow(&path(&depths), now - self.since);
+        } else {
+            under.stay(now - self.since);
         }
         under
     }
@@ -253,16 +306,11 @@ fn path(depths: &[f64; LOOKS_S.len()]) -> [(f64, f64); LOOKS_S.len()] {
 /// What a 555 that wants OUT HIGH does about it now ([`Ne555State::set`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Set {
-    /// Ask for HIGH this many seconds on. It changes nothing where OUT is HIGH
-    /// already or on its way.
-    In(f64),
+    /// Ask for HIGH at once: it is due, or OUT is HIGH or on its way there.
+    Now,
     /// Ask what is ahead ([`Ne555State::told`]); OUT and DIS stand as they
     /// are, and are left on their way if they are.
     Ask,
-    /// Leave them, and read the chip again now with TRIG solved first.
-    Sample,
-    /// Leave them as they are; the chip is to be read again already.
-    Wait,
 }
 
 /// The answer to what is ahead ([`Ne555State::told`]).
@@ -275,6 +323,9 @@ pub enum Told {
     /// It cannot be told: whatever they were told is off, and the chip is to
     /// be read again at this instant.
     ReadAt(f64),
+    /// The partitions that are behind are to be brought to this instant, and
+    /// the chip read again.
+    Sample,
 }
 
 /// The latch (NE555 point 3), and the set under way before its delay is known.
@@ -290,98 +341,37 @@ impl Ne555State {
         Ne555State { out_high: true, wait: None }
     }
 
-    /// The latch is HIGH at `now` and OUT may not be: `low` says it is
-    /// committed LOW with nothing on its way, so that this set is a new one.
-    pub fn set(&mut self, now: f64, low: bool, depth: f64) -> Set {
-        let Some(w) = &mut self.wait else {
-            if !low || depth >= SET_DELAY_CURVE[SET_DELAY_CURVE.len() - 1].0 {
-                return Set::In(set_delay(&[(0.0, depth)]));
-            }
-            self.wait = Some(SetWait { under: Under { done: 0.0, depth }, since: now, ahead: Ahead::Read { look: now, asked: false, pace: f64::NAN } });
-            return Set::Ask;
-        };
-        match &mut w.ahead {
-            Ahead::Told { due, .. } => {
-                if now >= *due {
-                    self.wait = None;
-                    return Set::In(0.0);
-                }
+    /// A set begins at `now`. How deep TRIG is comes with the first answer:
+    /// what is published may be from before.
+    pub fn begin(&mut self, now: f64) {
+        self.wait = Some(SetWait { under: Under { done: 0.0, depth: 0.0 }, since: now, volts: [f64::NAN; 4], ahead: Ahead::New { sampled: false } });
+    }
+
+    /// The latch is HIGH at `now` and OUT is LOW, `rising` if it is on its way
+    /// to HIGH.
+    pub fn set(&mut self, now: f64, rising: bool) -> Set {
+        match &self.wait {
+            None if rising => Set::Now,
+            None => {
+                self.begin(now);
                 Set::Ask
             }
-            // Read already at this instant.
-            Ahead::Read { .. } if now <= w.since => {
-                w.under.depth = w.under.depth.max(depth);
-                Set::Wait
+            Some(SetWait { ahead: Ahead::Told { due, .. }, .. }) if now >= *due => {
+                self.wait = None;
+                Set::Now
             }
-            // Read before its time.
-            Ahead::Read { look, asked: false, pace } if now < *look && {
-                let (from, went) = (w.under.depth, w.under.depth + if pace.is_finite() { *pace * (now - w.since) } else { 0.0 });
-                let (stood, going) = ((depth - from).abs(), (depth - went).abs());
-                if depth > from && going <= stood && going <= STEP_DEPTH {
-                    // It is where it was going: a point on the way, and the
-                    // corner a source turns at if it does.
-                    let dt = now - w.since;
-                    if w.under.follow(&[(0.0, from), (dt, depth)], dt).is_some() {
-                        self.wait = None;
-                        return Set::In(0.0);
-                    }
-                    w.since = now;
-                }
-                // Or where it was: what is published is its last step's.
-                going.min(stood) <= STEP_DEPTH
-            } =>
-            {
-                Set::Wait
-            }
-            // Its time to be read has come, or something stepped it before.
-            Ahead::Read { asked, .. } if !*asked => {
-                *asked = true;
-                Set::Sample
-            }
-            Ahead::Read { look, asked, pace } => {
-                let (dt, from) = (now - w.since, w.under.depth);
-                // Off the way it was going by more than a curve bends: a step,
-                // which has only just come.
-                let went = from + if pace.is_finite() { *pace * dt } else { 0.0 };
-                let step = pace.is_finite() && (depth - went).abs() > STEP_DEPTH && now < *look;
-                let to = if step { went } else { depth };
-                let over = w.under.follow(&[(0.0, from), (dt, to)], dt);
-                *pace = if step { f64::NAN } else { (depth - from).max(0.0) / dt };
-                w.under.depth = w.under.depth.max(depth);
-                w.since = now;
-                if over.is_some() {
-                    self.wait = None;
-                    return Set::In(0.0);
-                }
-                Set::Ask
-            }
+            Some(_) => Set::Ask,
         }
     }
 
     /// TRIG stands to be `depths` under its reference at [`LOOKS_S`] from
-    /// `now`, or it takes a step of the solver to know.
-    pub fn told(&mut self, now: f64, depths: Option<[f64; LOOKS_S.len()]>) -> Told {
+    /// `now`.
+    pub fn told(&mut self, now: f64, depths: [f64; LOOKS_S.len()]) -> Told {
         let Some(w) = &mut self.wait else { return Told::Same };
+        if matches!(w.ahead, Ahead::Told { due, .. } if now >= due) {
+            return Told::Same;
+        }
         let under = w.at(now);
-        let Some(depths) = depths else {
-            let pace = match w.ahead {
-                Ahead::Read { pace, .. } => pace,
-                Ahead::Told { .. } => f64::NAN,
-            };
-            let come = under.done.min(0.9);
-            let mut on = under;
-            let left = on.follow(&[(0.0, under.depth), (1e-9, under.depth + if pace.is_finite() { pace * 1e-9 } else { 0.0 })], f64::INFINITY).unwrap_or(0.0);
-            // At the pace it has gone, that is the end; it is read on the way
-            // there, for the pace may change: no further on than about twice
-            // as far as it has come, so that a fall that levels off is seen to.
-            if pace.is_finite() && left <= READ_STEP_S {
-                self.wait = None;
-                return Told::In(left);
-            }
-            let look = now + if pace.is_finite() { (left * (2.0 * come / (1.0 - come)).min(0.7)).max(READ_STEP_S) } else { READ_STEP_S };
-            *w = SetWait { under, since: now, ahead: Ahead::Read { look, asked: false, pace } };
-            return Told::ReadAt(look);
-        };
         let mut on = under;
         let left = on.follow(&path(&depths), f64::INFINITY).unwrap_or(0.0);
         if let Ahead::Told { due, .. } = w.ahead {
@@ -389,8 +379,100 @@ impl Ne555State {
                 return Told::Same;
             }
         }
-        *w = SetWait { under, since: now, ahead: Ahead::Told { depths, due: now + left } };
+        *w = SetWait { under, since: now, volts: w.volts, ahead: Ahead::Told { depths, due: now + left } };
         Told::In(left)
+    }
+
+    /// TRIG, or what it stands against, is in a partition that is stepped:
+    /// the answer is a [`Seen::Stepped`], beside the voltages published now.
+    pub fn read(&mut self, ic: &IcRecord, now: f64, volts: [f64; 4], (steps, come, turned): (&[Stretch], [Option<f64>; 4], bool)) -> Told {
+        let Some(w) = &mut self.wait else { return Told::Same };
+        let at = come.into_iter().flatten().fold(now, f64::min);
+        let here = trigger_depth(ic, volts);
+        match &mut w.ahead {
+            Ahead::Read { .. } => {}
+            Ahead::Told { due, .. } if now >= *due => return Told::Same,
+            Ahead::New { sampled } if at < now && !*sampled => {
+                *sampled = true;
+                return Told::Sample;
+            }
+            _ => {
+                w.under = w.at(now);
+                w.since = now;
+                w.volts = volts;
+                w.under.depth = w.under.depth.max(here);
+                w.ahead = Ahead::Read { look: f64::NAN, sampled: false, corner: now, pace: 0.0 };
+            }
+        }
+        let was = w.volts;
+        let at_last = |v: [f64; 4]| trigger_depth(ic, std::array::from_fn(|k| if v[k].is_nan() { was[k] } else { v[k] }));
+        // Something outside its partitions has moved, or begun to, and they
+        // took no step to here for it.
+        let outside = std::array::from_fn(|k| if come[k].is_some() { f64::NAN } else { volts[k] });
+        let turned = turned || (at_last(outside) - trigger_depth(ic, was)).abs() > STEP_DEPTH;
+        if let (true, Ahead::Read { sampled, corner, pace, .. }) = (turned, &mut w.ahead) {
+            (*corner, *pace) = (now, 0.0);
+            if at < now && !*sampled {
+                *sampled = true;
+                return Told::Sample;
+            }
+        }
+        let Ahead::Read { look, sampled, corner, pace } = &mut w.ahead else { unreachable!("made one above") };
+        for &Stretch { from, to, volts } in steps {
+            let depth = at_last(volts);
+            if from == to {
+                (*corner, *pace) = (from.max(*corner), 0.0);
+            }
+            if to <= w.since {
+                continue;
+            }
+            // A stretch nothing was said of is one it stood still over.
+            let mut over = w.under.stay((from - w.since).max(0.0));
+            w.since = w.since.max(from);
+            let (dt, before) = (to - w.since, w.under.depth);
+            if dt > 0.0 {
+                over = over.or(w.under.follow(&[(0.0, before), (dt, depth)], dt));
+                *pace = if *corner >= to { 0.0 } else { (depth - before).max(0.0) / dt };
+                w.since = to;
+            }
+            if over.is_some() {
+                self.wait = None;
+                return Told::In(0.0);
+            }
+        }
+        // At its time to be read, brought there or as far as it goes.
+        let at = if *sampled { now } else { at };
+        if at > w.since {
+            if w.under.stay(at - w.since).is_some() {
+                self.wait = None;
+                return Told::In(0.0);
+            }
+            w.since = at;
+        }
+        // An event at its last instant can have taken it further at once.
+        w.under.depth = w.under.depth.max(here);
+        w.volts = volts;
+        let mut on = w.under;
+        let left = on.follow(&[(0.0, on.depth), (1e-9, on.depth + *pace * 1e-9)], f64::INFINITY).unwrap_or(0.0);
+        // At the pace it goes, that is the end. It is read on the way there,
+        // for the pace may change: no further on than twice as far as it has
+        // come from where that last did, so that a fall that levels off is
+        // seen to.
+        if left <= READ_STEP_S {
+            let rest = (w.since + left - now).max(0.0);
+            self.wait = None;
+            return Told::In(rest);
+        }
+        let next = w.since + (0.7 * left).min(w.since - *corner).max(READ_STEP_S);
+        if next <= now {
+            *sampled = true;
+            return Told::Sample;
+        }
+        if !*sampled && *look > now && *look <= next {
+            return Told::Same;
+        }
+        (*look, *sampled) = (next, false);
+        Told::ReadAt(next)
     }
 }
 
@@ -1829,12 +1911,24 @@ impl crate::snapshot::HeapBytes for Under {
     }
 }
 
+impl crate::snapshot::HeapBytes for Stretch {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.from, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.to, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.volts, w); }
+        n
+    }
+}
+
 impl crate::snapshot::HeapBytes for SetWait {
     #[allow(unused_mut, unused_variables)]
     fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
         let mut n = 0;
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.under, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.since, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.volts, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.ahead, w); }
         n
     }
@@ -1844,8 +1938,9 @@ impl crate::snapshot::HeapBytes for Ahead {
     #[allow(unused_variables)]
     fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
         match self {
+            Ahead::New { sampled } => crate::snapshot::HeapBytes::heap_bytes(sampled, w),
             Ahead::Told { depths, due } => crate::snapshot::HeapBytes::heap_bytes(depths, w) + crate::snapshot::HeapBytes::heap_bytes(due, w),
-            Ahead::Read { look, asked, pace } => crate::snapshot::HeapBytes::heap_bytes(look, w) + crate::snapshot::HeapBytes::heap_bytes(asked, w) + crate::snapshot::HeapBytes::heap_bytes(pace, w),
+            Ahead::Read { look, sampled, corner, pace } => crate::snapshot::HeapBytes::heap_bytes(look, w) + crate::snapshot::HeapBytes::heap_bytes(sampled, w) + crate::snapshot::HeapBytes::heap_bytes(corner, w) + crate::snapshot::HeapBytes::heap_bytes(pace, w),
         }
     }
 }
@@ -1854,10 +1949,8 @@ impl crate::snapshot::HeapBytes for Set {
     #[allow(unused_variables)]
     fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
         match self {
-            Set::In(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
+            Set::Now => 0,
             Set::Ask => 0,
-            Set::Sample => 0,
-            Set::Wait => 0,
         }
     }
 }
@@ -1869,6 +1962,7 @@ impl crate::snapshot::HeapBytes for Told {
             Told::Same => 0,
             Told::In(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
             Told::ReadAt(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
+            Told::Sample => 0,
         }
     }
 }

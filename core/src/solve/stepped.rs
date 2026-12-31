@@ -4761,6 +4761,14 @@ pub struct SteppedSolver {
     /// The partitions whose steps go on the trail (the owner's: a stepped slow
     /// device that is not cold sits in them), indexed by partition.
     pub(crate) trail_parts: Vec<bool>,
+    /// Per partition, the 555s that go by a node of it ([`ne555::depth_nodes`]):
+    /// each one's place in `stretches` and the nodes.
+    ///
+    /// [`ne555::depth_nodes`]: digital::ne555::depth_nodes
+    set_parts: crate::shared::Shared<[Vec<(usize, [usize; 4])>]>,
+    /// Per 555 with such a partition (its device), the steps those have
+    /// committed at this instant, for [`crate::solve::PartitionSolver::stretches`].
+    stretches: Vec<(usize, Vec<digital::ne555::Stretch>)>,
     /// The nodes outside each such partition its devices read: their values
     /// at the commit, the boundary the step was solved against.
     pub(crate) trail_reads: Vec<Vec<usize>>,
@@ -4900,6 +4908,18 @@ impl SteppedSolver {
         }
         let power_edges = parts.values().any(|p| p.regimes && program.devices.iter().any(|d| d.kind == crate::kinds::LM393));
         let facts: Vec<StepFacts> = (0..kinds.len()).map(|p| parts.get(&p).map(|part: &Partition| StepFacts::of(part, &ics)).unwrap_or_default()).collect();
+        let mut set_parts: Vec<Vec<(usize, [usize; 4])>> = vec![Vec::new(); kinds.len()];
+        let mut stretches = Vec::new();
+        for (device, ic) in ics.iter().filter(|(_, ic)| digital::is_ne555(ic.kind)) {
+            let nodes = digital::ne555::depth_nodes(ic);
+            let mut held: Vec<usize> = nodes.iter().filter_map(|&n| local_index[n].map(|(p, _)| p)).filter(|p| parts.contains_key(p)).collect();
+            held.sort_unstable();
+            held.dedup();
+            if !held.is_empty() {
+                held.iter().for_each(|&p| set_parts[p].push((stretches.len(), nodes)));
+                stretches.push((*device, Vec::new()));
+            }
+        }
         SteppedSolver {
             power_edges,
             facts: facts.into(),
@@ -4946,6 +4966,8 @@ impl SteppedSolver {
             trail: Vec::new(),
             stress_probes: HashMap::new(),
             trail_parts: Vec::new(),
+            set_parts: set_parts.into(),
+            stretches,
             trail_reads: Vec::new(),
             dense_on: Vec::new(),
             dense_solve: Vec::new(),
@@ -6102,6 +6124,25 @@ impl SteppedSolver {
         self.partitions.get(&p).map(|part| (part.t, &part.x[..]))
     }
 
+    /// Partition `p` has committed a step, or been set off `afresh` at its
+    /// last instant: what the 555s that go by it need of that.
+    fn note_stretch(&mut self, p: usize, voltages: &[f64], afresh: bool) {
+        let Some(chips) = self.set_parts.get(p).filter(|chips| !chips.is_empty()) else { return };
+        let part = &self.partitions[&p];
+        for &(k, nodes) in chips {
+            let volts = nodes.map(|n| match self.node_owner.get(&n) {
+                Some(&(q, l)) if q == p => part.x[l],
+                Some(_) => voltages[n],
+                None => self.ramps.as_ref().and_then(|r| r.value(n, part.t, voltages)).unwrap_or(f64::NAN),
+            });
+            self.stretches[k].1.push(digital::ne555::Stretch { from: if afresh { part.t } else { part.prev_t }, to: part.t, volts });
+        }
+    }
+
+    pub(crate) fn stretches(&self, device: usize) -> &[digital::ne555::Stretch] {
+        self.stretches.iter().find(|s| s.0 == device).map_or(&[], |s| &s.1)
+    }
+
     /// Ruling R90 (a): the longest step partition `p` may take next, from its
     /// stepped stressed devices (`settle`'s trail close sets it at each
     /// commit, infinite once none is stressed).
@@ -6801,6 +6842,7 @@ impl SteppedSolver {
         if let Some((t, q, _)) = self.partitions[&p].rail_q {
             self.rail_charge = Some((t, q));
         }
+        self.note_stretch(p, voltages, false);
         if self.trail_parts.get(p).copied().unwrap_or(false) {
             let part = &self.partitions[&p];
             // On a CC rail the step's own rail; otherwise the rail as the
@@ -7096,6 +7138,9 @@ impl SteppedSolver {
                 }
                 _ => None,
             };
+            if !(self.reaim.contains(&p_idx) || sample_keep.contains(&p_idx)) {
+                self.note_stretch(p_idx, voltages, true);
+            }
             let ic_ctx = IcStampCtx {
                 now,
                 drivers,
@@ -7460,6 +7505,7 @@ impl SteppedSolver {
     /// Opens the rollback window (see the field): nothing is copied yet.
     pub(crate) fn begin_window(&mut self) {
         self.window = true;
+        self.stretches.iter_mut().for_each(|s| s.1.clear());
         self.w_dense = self.dense.len();
         self.w_charge = self.charge_steps.len();
         self.window_scheduled.clone_from(&self.scheduled);
@@ -7646,6 +7692,7 @@ impl SteppedSolver {
     pub fn restore(&mut self, snapshot: Snapshot) {
         self.board_quiet.clear();
         self.trail.clear();
+        self.stretches.iter_mut().for_each(|s| s.1.clear());
         self.scheduled = snapshot.scheduled;
         self.rail_charge = snapshot.rail_charge;
         self.deferred.clear();
@@ -13446,6 +13493,8 @@ impl crate::snapshot::HeapBytes for SteppedSolver {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.trail, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.stress_probes, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.trail_parts, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.set_parts, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.stretches, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.trail_reads, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.dense_on, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.dense_solve, w); }

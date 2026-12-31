@@ -134,8 +134,12 @@ impl DeviceEvaluator for WithSources {
         self.inner.evaluate_into(reader, now, acting_on_edges, voltages, holds, drivers, out)
     }
 
-    fn fall_ahead(&mut self, device: DeviceId, now: f64, voltages: &[f64], ahead: Option<&[[f64; 3]; crate::digital::ne555::LOOKS_S.len()]>, out: &mut Vec<DriverRequest>) {
-        self.inner.fall_ahead(device, now, voltages, ahead, out)
+    fn fall_ahead(&mut self, device: DeviceId, now: f64, voltages: &[f64], seen: crate::digital::ne555::Seen<'_>, drivers: &[crate::drivers::Driver], out: &mut Vec<DriverRequest>) {
+        self.inner.fall_ahead(device, now, voltages, seen, drivers, out)
+    }
+
+    fn on_the_way(&self, out: &mut Vec<DriverRequest>) {
+        self.inner.on_the_way(out)
     }
 
     fn evaluate_held(&mut self, reader: DeviceId, now: f64, acting_on_edges: bool, voltages: &[f64], holds: &[PowerHold]) -> Vec<DriverRequest> {
@@ -262,8 +266,12 @@ impl DeviceEvaluator for WithTelemetry {
         self.inner.evaluate_into(reader, now, acting_on_edges, voltages, holds, drivers, out)
     }
 
-    fn fall_ahead(&mut self, device: DeviceId, now: f64, voltages: &[f64], ahead: Option<&[[f64; 3]; crate::digital::ne555::LOOKS_S.len()]>, out: &mut Vec<DriverRequest>) {
-        self.inner.fall_ahead(device, now, voltages, ahead, out)
+    fn fall_ahead(&mut self, device: DeviceId, now: f64, voltages: &[f64], seen: crate::digital::ne555::Seen<'_>, drivers: &[crate::drivers::Driver], out: &mut Vec<DriverRequest>) {
+        self.inner.fall_ahead(device, now, voltages, seen, drivers, out)
+    }
+
+    fn on_the_way(&self, out: &mut Vec<DriverRequest>) {
+        self.inner.on_the_way(out)
     }
 
     fn evaluate_held(&mut self, reader: DeviceId, now: f64, acting_on_edges: bool, voltages: &[f64], holds: &[PowerHold]) -> Vec<DriverRequest> {

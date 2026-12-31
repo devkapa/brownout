@@ -1150,6 +1150,15 @@ impl PartitionSolver for MultiHubSolver {
         self.parts[if s == u32::MAX { 0 } else { s as usize }].node_ahead(node, t)
     }
 
+    fn stepped_at(&self, node: usize) -> Option<f64> {
+        let s = self.node_section.get(node).copied().unwrap_or(u32::MAX);
+        self.parts[if s == u32::MAX { 0 } else { s as usize }].stepped_at(node)
+    }
+
+    fn stretches(&self, device: DeviceId) -> &[crate::digital::ne555::Stretch] {
+        self.parts[self.device_owner(device.0 as usize)].stretches(device)
+    }
+
     fn latch_supply_overvoltage(&mut self, device: DeviceId, now: f64, value: f64, limit: f64) {
         let s = self.device_owner(device.0 as usize);
         self.parts[s].latch_supply_overvoltage(device, now, value, limit);

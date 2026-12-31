@@ -116,6 +116,14 @@ function matches(c: Circuit, thr: Pin, trig: Pin, count: number) {
   }
 }
 
+/** Mulberry32. */
+const random = (seed: number) => () => {
+  seed = (seed + 0x6d2b79f5) | 0;
+  let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+
 describe("the NE555's switching delay", () => {
   it("stretches a clock by what each capacitor overshoots in it", () => {
     for (const [r, c] of [[10_000, 1e-6], [1000, 1e-8], [1000, 1e-9]] as const) matches(oneResistor(r, c), fromOut(r, c), fromOut(r, c), 40);
@@ -239,6 +247,95 @@ describe("the NE555's switching delay", () => {
     expect(Math.abs(rise - byTheCurve((t) => trig(set + t) / 5))).toBeLessThan(within);
   });
 
+  it.each([0, 1.2, 1.6])("times a set an edit makes, with TRIG taken to %d V by it", (volts) => {
+    const board = (trig: number) =>
+      circuit(
+        [supply, chip("t"), P("vt", "voltage_source", ["pos", "neg"], { voltage: trig }), P("rst", "pulse_gen", ["pos", "neg"], { v1: 0, v2: 4, td: 1e-6, tr: 1e-9, tf: 1e-9, pw: 1, per: 2 }), R("rl", 10_000)],
+        [W("v.pos", "t.8"), W("v.neg", "t.1", "t.6", "vt.neg", "rst.neg", "rl.b"), W("vt.pos", "t.2"), W("rst.pos", "t.4"), W("t.3", "rl.a")],
+      );
+    const out = [0, -2e-9, 2e-9].map((off, k) => {
+      const e = new CoreEngine();
+      e.load(board(4));
+      e.advance(5e-6);
+      e.load(board(volts));
+      if (k > 0) e.advance(5e-6 + figure8S(volts / VS) + off);
+      const v = e.getNetV()[e.getNetIdForPin("t", "3")!]!;
+      e.dispose();
+      return v > 2;
+    });
+    expect(out).toEqual([false, false, true]);
+  });
+
+  it.each([false, true])("goes by TRIG's own depth when RESET lets go of it under its reference (stepped: %s)", (forceStepped) => {
+    // It charges from 0 V at 10 us, to 1.615 V by RESET's end in long frames: read as last published, it was still at 0.
+    const [tau, let_go] = [1e-5, 3.9e-6 + 5e-10];
+    const c = circuit(
+      [supply, chip("t"), P("rst", "pulse_gen", ["pos", "neg"], { v1: 0, v2: 1, td: 3.9e-6, tr: 1e-9, tf: 1e-9, pw: 1, per: 2 }), R("rl", 10_000), R("rq", 1000), C("cq", tau / 1000)],
+      [W("v.pos", "t.8", "rq.a"), W("v.neg", "t.1", "t.6", "rst.neg", "rl.b", "cq.b"), W("rst.pos", "t.4"), W("t.3", "rl.a"), W("rq.b", "cq.a", "t.2")],
+    );
+    const due = let_go + byTheCurve((t) => -Math.expm1(-(let_go + t) / tau));
+    const out = [-3e-9, 3e-9].map((off) => {
+      const e = new CoreEngine();
+      e.load(c, undefined, { forceStepped });
+      e.advance(due + off);
+      const v = e.getNetV()[e.getNetIdForPin("t", "3")!]!;
+      e.dispose();
+      return v > 2;
+    });
+    expect(out).toEqual([false, true]);
+  });
+
+  // Stepped, most of what is left is the solver's own voltages: some 10 mV off in the first tens of ns after a step into the RC.
+  it.each([[false, 4e-9], [true, 1.5e-8]])("follows TRIG, CTL and the supply wherever they go in the meantime, in any frames (stepped: %s)", (forceStepped, within) => {
+    const r = random(5552014);
+    const between = (a: number, b: number) => a + (b - a) * r();
+    const [T0, H] = [1e-5, 2e-10];
+    type Line = { v1: number; v2: number; td: number; tr: number };
+    const at = (l: Line, t: number) => l.v1 + (l.v2 - l.v1) * Math.min(1, Math.max(0, (t - l.td) / l.tr));
+    const gen = (id: string, l: Line) => P(id, "pulse_gen", ["pos", "neg"], { ...l, tf: 1e-9, pw: 1, per: 2 });
+    for (let n = 0; n < 40; n++) {
+      const later = (v1: number, v2: number): Line => ({ v1, v2, td: T0 + between(3e-8, 9e-7), tr: r() < 0.4 ? 1e-9 : between(2e-8, 8e-7) });
+      // TRIG falls to a level near its reference and moves on from there, up or down, itself or behind an RC.
+      const [level, tau] = [between(1.2, 1.62), 10 ** between(-8.5, -6.7)];
+      const [a, b] = [{ v1: 5, v2: level, td: T0, tr: 1e-9 }, later(0, between(0.3, 1.6) - level)];
+      const [rc, ctl, vcc] = [r() < 0.4, r() < 0.4 ? later(10 / 3, between(3.4, 4.5)) : null, later(5, r() < 0.4 ? between(5.2, 9) : 5)];
+      const parts = [gen("a", a), gen("b", b), gen("q", vcc), P("v5", "voltage_source", ["pos", "neg"], { voltage: 5 }), chip("x")];
+      const wires = [W("a.neg", "b.pos"), W("b.neg", "t.1", "q.neg", "v5.neg", "x.1", "x.2", "x.6"), W("q.pos", "t.8"), W("v5.pos", "x.8"), W("t.3", "x.4")];
+      if (rc) {
+        parts.push(R("rq", 1000), C("cq", tau / 1000));
+        wires.push(W("a.pos", "rq.a"), W("rq.b", "cq.a", "t.2"), W("t.1", "cq.b"));
+      } else wires.push(W("a.pos", "t.2"));
+      if (ctl) {
+        parts.push(gen("k", ctl));
+        wires.push(W("k.pos", "t.5"), W("k.neg", "t.1"));
+      }
+      const c = circuit(
+        [chip("t"), P("rst", "pulse_gen", ["pos", "neg"], { v1: 0, v2: 4, td: 1e-6, tr: 1e-9, tf: 1e-9, pw: 1, per: 2 }), R("rl", 10_000), ...parts],
+        [W("rst.pos", "t.4"), W("t.3", "rl.a"), W("t.1", "t.6", "rst.neg", "rl.b"), ...wires],
+      );
+      // The second chip stands reset until the first one's OUT lets go of its RESET.
+      for (const frames of [1, 37]) {
+        const e = new CoreEngine();
+        e.load(c, undefined, { forceStepped });
+        e.enableTrace(true);
+        for (let k = 1; k <= frames; k++) e.advance((k * 1.6e-5) / frames);
+        expect(e.lastAdvanceFailure ?? null).toBeNull();
+        const set = e.readTrace().find((y) => y.key === "t" && y.value === 1 && y.t > 2e-6)!.t;
+        const rise = e.readTrace().find((y) => y.key === "x" && y.value === 1 && y.t > set)!.t - set;
+        e.dispose();
+        let trig = 5;
+        const source = (t: number) => at(a, t) + at(b, t);
+        if (rc) for (let t = T0; t < set; t += H) trig += (source(t + H / 2) - trig) * -Math.expm1(-Math.min(H, set - t) / tau);
+        const want = byTheCurve((t) => {
+          if (rc) trig += (source(set + t) - trig) * -Math.expm1(-1e-10 / tau);
+          else trig = source(set + t);
+          return 1 / 3 - ((ctl ? at(ctl, set + t) / 2 : at(vcc, set + t) / 3) - trig) / at(vcc, set + t);
+        });
+        expect(Math.abs(rise - want), `board ${n}, ${frames} frames: ${rise} s, not ${want}`).toBeLessThan(within);
+      }
+    }
+  });
+
   it("follows a supply that rises while the output is on its way", () => {
     // TRIG stands at 1.6 V. VCC goes from 4.5 V, a third of which is under it, to 9 V in 1 us.
     const { set, rise } = setAndRise(
@@ -348,14 +445,6 @@ describe("the NE555's switching delay", () => {
 });
 
 describe("random boards of two to four 555s on one timing capacitor", () => {
-  /** Mulberry32. */
-  const random = (seed: number) => () => {
-    seed = (seed + 0x6d2b79f5) | 0;
-    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-
   it("all switch together, at the period the resistors, the capacitor and the delays give, and none is lost", () => {
     const r = random(20261231);
     const log = (a: number, b: number) => a * (b / a) ** r();

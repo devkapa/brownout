@@ -4268,30 +4268,36 @@ records").
    as a share of VCC under the reference in force, so CTL moves the curve
    along with the threshold.
 
-   On a fixed node or in a closed form TRIG, CTL and pin 8 are told ahead at
-   the instant of the set (`DriverRequest::Ahead`,
-   `PartitionSolver::node_ahead`), at 14 instants 0 to 1000 ns on
-   (`ne555::LOOKS_S`), with a straight line between them and on past the last;
-   it makes no event of its own. What was told holds until something changes
-   it, so a chip read again before its output is due (a source's ramp ending, a
-   step on CTL or the supply, another chip's DIS on the capacitor) asks again
-   from there, keeps the share it has done, and moves its request if that is
-   more than 3 ns off (`RETOLD_S`). One that reads nothing new keeps its
-   request and its token.
+   TRIG, CTL and pins 8 and 1 (`ne555::depth_nodes`) are asked for by
+   `DriverRequest::Ahead`. On fixed nodes, rails and closed forms they are told
+   ahead at the instant of the set (`PartitionSolver::node_ahead`), at 14
+   instants 0 to 1000 ns on (`ne555::LOOKS_S`), with a straight line between
+   them and on past the last. It makes no event of its own. The kernel asks
+   again for every set under way in each pass in which anything happened
+   (`DeviceEvaluator::on_the_way`): a source's ramp starting or ending, a step
+   on CTL or the supply, another chip's DIS on the capacitor. The chip keeps the
+   share it has done, along what it was told before, and moves its request where
+   that is more than 1 ns off (`RETOLD_S`); otherwise the request and its token
+   stand.
 
-   With any of the three in a stepped partition the chip reads TRIG as it goes
-   (`Ahead::Read`): 2 ns after the set for its pace, then each time after about
-   twice as long as it has come and no more than 0.7 of what is left, until the
-   end is within 2 ns. Those reads are events the partition steps to. A read at
-   an event in between counts where TRIG is where it was going to within 1 % of
-   the supply, and where it is off both that and where it stood, something
-   stepped it: it had gone on as it was until then.
+   With any of them in a stepped partition the set goes by the steps that
+   partition commits (`SteppedSolver::stretches`: the voltages at each step's
+   end, before an event there acts). The partition is brought to an instant of
+   its own where its steps are longer than the chip can take as straight lines:
+   2 ns after the set or the last corner, then each time as far again as it has
+   come from there and no more than 0.7 of what is left, until the end is within
+   2 ns. A corner is an event that sets the partition off afresh, a source that
+   takes a new line, or a move of 1e-4 of the supply by what is outside it; the
+   partition is brought to it first.
 
-   The two agree with the curve integrated over TRIG's exact path within 3 and
-   8 ns (`ne555-delay.test.ts`). A TRIG that comes back up counts for as far as
-   it went. The curve is read once a set: with OUT already HIGH or on its way
-   there, nothing is waited for. A supply lost on the way takes the set back to
-   its start.
+   What comes out is the curve integrated over TRIG's exact path within 2 ns in
+   closed form, in any frames, and within 5 ns or so stepped plus what the
+   solver's own voltages are off: 10 mV just after a step into an RC of tens of
+   ns is another 10 to 40 ns near the reference, where the curve is steepest.
+   A TRIG that comes back up counts for as far as it went. The curve is read
+   once a set: with OUT already HIGH or on its way there, nothing is waited
+   for. A supply lost on the way takes the set back to its start. A set carried
+   across an edit goes on, and one the edit makes gets its time like any other.
 
    A latch that goes back before its request is due cancels it (W1d point
    2), so an output shows no HIGH pulse under 500 ns and no LOW one under
@@ -8758,8 +8764,9 @@ Recorded at the W1g integration. None changes a rule above until it lands.
    once starts another cycle at the same instant (W1g point 14).
 4. **Crossings.** A threshold crossing is accepted only at `t > now + 1e-15`.
    A closed form's root nearer than that is one of two things
-   (`closed_form::Partition::due`). The way back over the reference just
-   landed on is the landing's own echo and is dropped. Any other is a crossing
+   (`closed_form::Partition::due`). One the other way is the landing's own
+   echo: the capacitor turned round there, so what it meets within that time
+   it has just passed. It is dropped. One the same way is a crossing
    of its own, such as a second chip's reference a few nV past the first's,
    and is moved to the first instant the kernel takes: dropped, it would not
    come again, and the chip would wait for it for good.

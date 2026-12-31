@@ -959,6 +959,18 @@ pub trait PartitionSolver {
         None
     }
 
+    /// How far the stepped partition that holds `node` has come; `None` where
+    /// none does.
+    fn stepped_at(&self, _node: usize) -> Option<f64> {
+        None
+    }
+
+    /// The steps taken at this instant by the partitions that hold a pin the
+    /// NE555 `device`'s set delay goes by, in the order they were.
+    fn stretches(&self, _device: DeviceId) -> &[digital::ne555::Stretch] {
+        &[]
+    }
+
     /// POLL4: partition `partition` is about to be re-solved at this instant
     /// only so an MCU board's ADC sample reads it there
     /// (`DriverRequest::BoardSample`): nothing in it changed, so its next
@@ -1372,6 +1384,14 @@ impl PartitionSolver for Box<dyn PartitionSolver> {
 
     fn node_ahead(&self, node: usize, t: f64) -> Option<f64> {
         (**self).node_ahead(node, t)
+    }
+
+    fn stepped_at(&self, node: usize) -> Option<f64> {
+        (**self).stepped_at(node)
+    }
+
+    fn stretches(&self, device: DeviceId) -> &[digital::ne555::Stretch] {
+        (**self).stretches(device)
     }
 
     fn keep_step_on_sample(&mut self, partition: PartitionId) {
@@ -8254,11 +8274,16 @@ impl PartitionSolver for PartitionedSolver {
     }
 
     fn node_ahead(&self, node: usize, t: f64) -> Option<f64> {
-        let stepped = self.local_index[node].is_some_and(|(p, _)| self.partition_kinds[p] == PartitionKind::Stepped);
-        if stepped {
-            return None;
-        }
         self.sample_target(&self.sample_target_of(node, self.rail_moving()), t).map(|(v, ..)| v)
+    }
+
+    fn stepped_at(&self, node: usize) -> Option<f64> {
+        let (p, _) = self.local_index[node]?;
+        (self.partition_kinds[p] == PartitionKind::Stepped).then(|| self.stepped.committed(p).map(|(t, _)| t)).flatten()
+    }
+
+    fn stretches(&self, device: DeviceId) -> &[digital::ne555::Stretch] {
+        self.stepped.stretches(device.0 as usize)
     }
 
     fn latch_supply_overvoltage(&mut self, device: DeviceId, now: f64, value: f64, limit: f64) {

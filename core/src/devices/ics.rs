@@ -27,7 +27,7 @@
 //! module's; this file only creates the `Driver`s and answers what they
 //! should request each delta.
 
-use crate::digital::ne555::{Set, SetWait, Told};
+use crate::digital::ne555::{Seen, Set, SetWait, Told};
 use crate::digital::power::{IcPower, PowerHold};
 use crate::digital::{self, IcRecord};
 use crate::drivers::{DelaySet, Driver, DriverStage};
@@ -472,6 +472,8 @@ pub struct IcEvaluator {
     ics: Vec<IcEntry>,
     /// [`crate::program::Options::at_a_point`].
     at_a_point: bool,
+    /// The 555s' places in `ics`.
+    ne555s: Vec<u32>,
     /// Stat 12 (IC evaluations, core/README.md's "Stat indices"). Bumped at
     /// the top of every [`DeviceEvaluator::evaluate`] call, powered or not —
     /// "evaluation" here is the kernel's own vocabulary (a reader actually
@@ -545,6 +547,7 @@ pub struct IcEvaluator {
 impl IcEvaluator {
     fn new(ics: Vec<IcEntry>) -> Self {
         let device_count = ics.iter().map(|e| e.device_index + 1).max().unwrap_or(0);
+        let ne555s = (0u32..).zip(&ics).filter(|(_, e)| matches!(e.family, Family::Ne555(_))).map(|(at, _)| at).collect();
         let mut position_of_device = vec![u32::MAX; device_count];
         for (at, entry) in ics.iter().enumerate() {
             position_of_device[entry.device_index] = at as u32;
@@ -571,6 +574,7 @@ impl IcEvaluator {
         IcEvaluator {
             ics,
             at_a_point: false,
+            ne555s,
             evaluations: 0,
             position_of_device: position_of_device.into(),
             journaling: false,
@@ -741,37 +745,40 @@ impl IcEvaluator {
                     // Point 4: OUT HIGH/LOW as the result, DIS LOW when the
                     // result is 0 or HIGH (released) when it is 1 -- the SAME
                     // `Mode` for both drivers -- after the datasheet's delays.
-                    // (A frozen pass leaves a set that is being read where it is.)
-                    let reading = !acting_on_edges && state.wait.is_some_and(|w| w.look().is_some());
-                    let level = if out_high && !reading { Mode::High } else { Mode::Low };
                     let mut lh = 0.0;
+                    let mut stands = false;
                     if !out_high {
                         state.wait = None;
-                    } else if !self.at_a_point && acting_on_edges {
-                        let low = live.map(|d| &d[entry.output_drivers[0].0 as usize]).is_some_and(|d| d.committed() == Some(Mode::Low) && d.pending().is_none());
-                        let device = DeviceId(entry.device_index as u32);
-                        let trig = ic.logic[digital::NE555_TRIG].node;
-                        let nodes = [trig, if ic.ctl { ic.logic[digital::NE555_CV].node } else { trig }, ic.vcc.node];
-                        match state.set(now, low, digital::ne555::trigger_depth(ic, voltages, nodes.map(|n| voltages[n]))) {
-                            Set::In(delay) => lh = delay,
-                            asks => {
-                                // OUT and DIS stand as they are, or on their way.
-                                match asks {
-                                    Set::Ask => out.push(DriverRequest::Ahead { device, nodes: nodes.map(|n| n as u32) }),
-                                    Set::Sample => {
-                                        out.push(DriverRequest::BoardSample { node: trig as u32 });
-                                        out.push(DriverRequest::Timer { device, at: now, tag: 0 });
-                                    }
-                                    _ => {}
-                                }
-                                if slots_changed && !entry.dirty {
-                                    entry.dirty = true;
-                                    self.dirty.push(at as u32);
-                                }
-                                return;
-                            }
+                    } else if self.at_a_point {
+                        // It has no time to take.
+                    } else if !acting_on_edges {
+                        // A frozen pass leaves a set carried across an edit
+                        // where it is. One the edit itself makes gets its
+                        // time in the edge pass, on the settled voltages.
+                        stands = state.wait.is_some_and(|w| !w.is_new());
+                        if !stands {
+                            state.begin(now);
+                            lh = digital::ne555::set_delay(&[(0.0, digital::ne555::trigger_depth(ic, digital::ne555::depth_nodes(ic).map(|n| voltages[n])))]);
+                        }
+                    } else {
+                        // The edge pass has no table: the answer goes by it.
+                        let out_now = live.map(|d| &d[entry.output_drivers[0].0 as usize]);
+                        if out_now.is_some_and(|d| d.committed() != Some(Mode::Low)) {
+                            state.wait = None;
+                        } else if state.set(now, out_now.is_some_and(|d| d.pending().is_some())) == Set::Ask {
+                            out.push(DriverRequest::Ahead { device: DeviceId(entry.device_index as u32), nodes: digital::ne555::depth_nodes(ic).map(|n| n as u32) });
+                            stands = true;
                         }
                     }
+                    if stands {
+                        // OUT and DIS stand as they are, or on their way.
+                        if slots_changed && !entry.dirty {
+                            entry.dirty = true;
+                            self.dirty.push(at as u32);
+                        }
+                        return;
+                    }
+                    let level = if out_high { Mode::High } else { Mode::Low };
                     let delays = if self.at_a_point { DelaySet::uniform(0.0) } else { digital::ne555::delays(lh) };
                     push_level(out, live, entry.output_drivers[0], level, delays);
                     push_level(out, live, entry.output_drivers[1], level, delays);
@@ -2311,22 +2318,47 @@ impl DeviceEvaluator for IcEvaluator {
         self.latch_loop
     }
 
-    fn fall_ahead(&mut self, device: DeviceId, now: f64, voltages: &[f64], ahead: Option<&[[f64; 3]; digital::ne555::LOOKS_S.len()]>, out: &mut Vec<DriverRequest>) {
+    fn fall_ahead(&mut self, device: DeviceId, now: f64, voltages: &[f64], seen: Seen<'_>, drivers: &[Driver], out: &mut Vec<DriverRequest>) {
         let Some(at) = self.position(device.0 as usize) else { return };
+        if self.journaling {
+            self.save(at);
+        }
         let entry = &mut self.ics[at];
+        let ic = &entry.record;
         let Family::Ne555(state) = &mut entry.family else { return };
-        let depths = ahead.map(|a| a.map(|v| digital::ne555::trigger_depth(&entry.record, voltages, v)));
-        let told = state.told(now, depths);
-        if told == Told::Same {
+        if drivers[entry.output_drivers[0].0 as usize].committed() != Some(Mode::Low) {
+            state.wait = None;
             return;
         }
+        let nodes = digital::ne555::depth_nodes(ic);
+        let told = match seen {
+            Seen::Ahead(volts) => state.told(now, volts.map(|v| digital::ne555::trigger_depth(ic, v))),
+            Seen::Stepped { steps, come, turned } => state.read(ic, now, nodes.map(|n| voltages[n]), (steps, come, turned)),
+        };
         // LOW takes back what they were told before.
         let ask = |level, delays| entry.output_drivers[..2].iter().map(move |&driver| DriverRequest::Level { driver, level, delays });
-        out.extend(ask(Mode::Low, DelaySet::uniform(0.0)));
+        if let Told::In(_) | Told::ReadAt(_) = told {
+            out.extend(ask(Mode::Low, DelaySet::uniform(0.0)));
+        }
         match told {
+            Told::Same => {}
             Told::In(left) => out.extend(ask(Mode::High, digital::ne555::delays(left))),
             Told::ReadAt(at) => out.push(DriverRequest::Timer { device, at, tag: 0 }),
-            Told::Same => {}
+            Told::Sample => {
+                if let Seen::Stepped { come, .. } = seen {
+                    out.extend(nodes.into_iter().zip(come).filter(|(_, come)| come.is_some_and(|t| t < now)).map(|(node, _)| DriverRequest::BoardSample { node: node as u32 }));
+                }
+                out.push(DriverRequest::Timer { device, at: now, tag: 0 });
+            }
+        }
+    }
+
+    fn on_the_way(&self, out: &mut Vec<DriverRequest>) {
+        for &at in &self.ne555s {
+            let entry = &self.ics[at as usize];
+            if matches!(&entry.family, Family::Ne555(state) if state.wait.is_some()) {
+                out.push(DriverRequest::Ahead { device: DeviceId(entry.device_index as u32), nodes: digital::ne555::depth_nodes(&entry.record).map(|n| n as u32) });
+            }
         }
     }
 
@@ -5217,6 +5249,7 @@ impl crate::snapshot::HeapBytes for IcEvaluator {
         let mut n = 0;
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.ics, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.at_a_point, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.ne555s, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.evaluations, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.position_of_device, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.journaling, w); }
