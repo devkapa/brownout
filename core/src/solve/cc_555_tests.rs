@@ -121,3 +121,84 @@ fn a_555_with_a_ground_lead_powers_on_from_a_supply_in_current_limit() {
         }
     }
 }
+
+/// A 555 on a bench supply limited under what it draws once powered: 10k on
+/// OUT, THR on ground, RESET let go at 1 us, the rail on 1, OUT on 3, CTL on
+/// 5, TRIG on 6 through `rq` and `cq` (or straight, without) from a sine of
+/// `(offset, amplitude, frequency)`. CTL has `c_ctl` to ground, or is 1387 ohm
+/// from a source that steps from 6 V to 7.26 V at 4.15 us.
+fn starved(v: f64, i: f64, cs: f64, c_ctl: Option<f64>, sine: (f64, f64, f64), rc: Option<(f64, f64)>) -> Program {
+    let pulse = |ci: usize, node: usize, v1: f64, v2: f64, td: f64, tr: f64, slot: f64| dev(kinds::PULSE_GEN, ci, &[node, 0], vec![v1, v2, td, tr, tr, 1.0, 2.0], vec![slot]);
+    let mut p = vec![0.0; ic_param::COUNT];
+    p[ic_param::VCC_MIN] = 4.5;
+    p[ic_param::VCC_MAX] = 16.0;
+    p[ic_param::NOMINAL] = 5.0;
+    use kinds::signal_gen_param as sg;
+    let mut g = vec![0.0; sg::COUNT];
+    g[sg::WAVEFORM] = sg::SHAPE_SINE as f64;
+    (g[sg::OFFSET], g[sg::AMPLITUDE], g[sg::FREQUENCY], g[sg::ENABLED]) = (sine.0, sine.1, sine.2, 1.0);
+    let mut devices = vec![
+        dev(kinds::BENCH_PSU, 0, &[1, 0], vec![v, i], vec![]),
+        dev(kinds::CAPACITOR, 1, &[1, 0], vec![cs, 0.0, 0.0], vec![]),
+        dev(kinds::NE555, 2, &[1, 0, 6, 3, 4, 5, 0, 7], p, vec![0.0, 0.0, 0.0, 0.0, kinds::PIN_CONTROL_WIRED as f64, 0.0, 0.0]),
+        dev(kinds::RESISTOR, 3, &[1, 5], vec![5e3], vec![]),
+        dev(kinds::RESISTOR, 4, &[5, 0], vec![1e4], vec![]),
+        pulse(5, 4, 0.0, 4.0, 1e-6, 1e-9, 8.0),
+        dev(kinds::RESISTOR, 6, &[3, 0], vec![1e4], vec![]),
+        dev(kinds::SIGNAL_GEN, 7, &[if rc.is_some() { 2 } else { 6 }, 0], g, vec![0.0]),
+    ];
+    match c_ctl {
+        Some(c) => devices.push(dev(kinds::CAPACITOR, 8, &[5, 0], vec![c, 0.0, 0.0], vec![])),
+        None => devices.extend([pulse(8, 8, 6.0003, 7.255104762129485, 4.151306393183767e-6, 7.5e-9, 9.0), dev(kinds::RESISTOR, 9, &[8, 5], vec![1386.97], vec![])]),
+    }
+    if let Some((r, c)) = rc {
+        devices.extend([dev(kinds::RESISTOR, 10, &[2, 6], vec![r], vec![]), dev(kinds::CAPACITOR, 11, &[6, 0], vec![c, 0.0, 0.0], vec![])]);
+    }
+    // A second 555 on 5 V of its own, OUT on its RESET.
+    let first = devices.len();
+    let mut q = devices[2].params.clone();
+    q.truncate(ic_param::COUNT);
+    devices.extend([
+        dev(kinds::NE555, first, &[9, 0, 0, 10, 3, 11, 0, 12], q, vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        dev(kinds::RESISTOR, first + 1, &[9, 11], vec![5e3], vec![]),
+        dev(kinds::RESISTOR, first + 2, &[11, 0], vec![1e4], vec![]),
+        dev(kinds::VOLTAGE_SOURCE, first + 3, &[9, 0], vec![5.0], vec![]),
+    ]);
+    Program { carry: Vec::new(), node_count: 13, options: Options::default(), digital_slot_count: 12, channel_slot_count: 0, devices }
+}
+
+/// A supply limited to 4.2 or 4.4 mA charges its capacitor to the 555's 4.05
+/// V, and the chip then draws more than the limit: it slides along that edge.
+/// Its set comes at one instant and its supply stays within W0 of the edge
+/// however the host cuts the run. The rail used to run back and forth across
+/// the edge in ever longer cycles, for 0.8 us or the whole run by the host's
+/// frames, and a slide with CTL's capacitor charging beside it was given up
+/// after 0.25 us, the chip then off and its supply at 5 V.
+#[test]
+fn a_555_on_a_supply_limited_under_its_draw_slides_at_its_power_edge() {
+    let boards = [
+        ("CTL from a source", starved(9.0, 0.004218531779944897, 7.876441277378232e-9, None, (4.5, 3.2923466873355207, 101636.6601000677), None)),
+        ("CTL on a capacitor", starved(5.0, 0.004447693087160588, 3.2130232779363166e-9, Some(8.095884637130973e-10), (2.5, 2.228164215385914, 442325.6779666084), Some((1e3, 2.445162757903562e-10)))),
+    ];
+    for (what, p) in &boards {
+        let mut first: Option<(f64, f64)> = None;
+        for frames in [1usize, 10, 300] {
+            let what = format!("{what}, {frames} frames");
+            let mut e = Engine::load(p).unwrap();
+            e.trace_enable(true);
+            for k in 1..=frames {
+                let t = 6e-5 * k as f64 / frames as f64;
+                e.advance(t).unwrap();
+                if t > 8e-6 {
+                    let v = e.voltages()[1];
+                    assert!((v - 4.05).abs() <= 1e-4 + 1e-3 * 4.05 + 1e-9, "{what}: {v} V at {t:e}");
+                }
+            }
+            let sets: Vec<f64> = e.trace().chunks(3).filter(|c| c[1] == 0.0 && c[0] > 1e-6).map(|c| c[0]).collect();
+            assert_eq!(sets.len(), 1, "{what}: it sets once and stays, not {sets:?}");
+            let now = (sets[0], e.voltages()[3]);
+            let &mut (t, out) = first.get_or_insert(now);
+            assert!((now.0 - t).abs() < 1e-9 && (now.1 - out).abs() < 2e-2, "{what}: {now:?}, not {:?}", (t, out));
+        }
+    }
+}

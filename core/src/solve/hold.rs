@@ -432,6 +432,11 @@ pub(crate) fn slide_follow_cap(host_step: f64) -> (u32, u32) {
     (cap(SLIDE_FOLLOW_MAX), cap(SLIDE_SOLVES_MAX))
 }
 
+/// The part of its aim's span a slide on a capacitor's segment holds its
+/// supply within W0 for, or the span is too long for what its partitions'
+/// draw does meanwhile (`shorten_aim`).
+const AIM_HELD: f64 = 0.1;
+
 /// How far a sliding IC's supply may drift from its edge before its duty is
 /// solved again (ruling R92): W0's voltage tolerance at the edge, so every
 /// reading the slide sets stays within W0 of the slide's own.
@@ -2076,6 +2081,26 @@ impl PartitionedSolver {
         }
     }
 
+    /// Sliding IC `d`'s supply has left W0 of its edge a small part of the way
+    /// into the span its last solve aimed over: a stepped hub partition draws
+    /// otherwise now than at the span's end, for which the duty was balanced
+    /// (`slide_shift`). A 555 on a bench supply in current limit, its CTL
+    /// capacitor charging through the chip's divider in 2.7 us, was aimed over
+    /// the 50 us its rail settles in: 0.27 mA out from the start, it left the
+    /// edge at 85 mV/us, each solve again the same, to the follow cap, where
+    /// the chip was held off for the rest of the host's step. The aim is over
+    /// the time the supply took from here on.
+    fn shorten_aim(&mut self, now: f64, d: usize) -> Result<(), String> {
+        let mut episode = self.episode(d);
+        let since = now - episode.solved_at;
+        if episode.span > 0.0 && since > 0.0 && since < AIM_HELD * episode.span {
+            episode.span = since.max(super::stepped::H_MIN);
+            episode.aim_until = now;
+            self.set_episode(d, episode)?;
+        }
+        Ok(())
+    }
+
     /// Open item (c): the span a slide on a capacitor's segment aims over,
     /// the rail's own fastest settling `C_eff / g_eff` at sliding IC `d`'s
     /// edge, with `d` at the hold it has (its duty, once solved: R53-P10,
@@ -2385,8 +2410,15 @@ impl PartitionedSolver {
             let solved_imbalance = self.episode(d).solved_imbalance;
             let g = self.rail_draw_slope(self.hub.as_ref().expect("a hub").state.u);
             let holds_off = |excess: f64, by: f64| !(excess.abs() <= by * slide_drift(edge) * g);
-            let inputs_moved = imbalance.is_some_and(|imb| holds_off(solved_imbalance, EDGE_FLAT) || holds_off(imb - solved_imbalance, 0.5));
-            let at_edge = !chatter && (off - aim_off).abs() <= 2.0 * eta && imbalance.is_some_and(|imb| imb.abs() > tol) && inputs_moved;
+            // A supply still where the last solve left it, on the edge, has
+            // drifted nowhere: the draw's move since is the drift's watch to
+            // answer, once it has carried the supply W0 off (a 555 whose CTL
+            // charges as it slides, by 0.3 uA in each 60 ns step of it, was
+            // solved again at each step, to the follow cap).
+            let came = !(self.episode(d).span > 0.0) || (self.episode(d).solved_off - aim_off).abs() > 2.5 * eta;
+            let inputs_moved = imbalance.is_some_and(|imb| holds_off(solved_imbalance, EDGE_FLAT) || came && holds_off(imb - solved_imbalance, 0.5));
+            // The watch lands two reached widths past, give or take an ulp.
+            let at_edge = !chatter && (off - aim_off).abs() <= 2.5 * eta && imbalance.is_some_and(|imb| imb.abs() > tol) && inputs_moved;
             // Past a level where an end of its duty's bracket stops
             // bracketing (off a capacitor's segment, `slide_exits`, its
             // `Rail` watch): solved again, which decides.
@@ -2453,6 +2485,7 @@ impl PartitionedSolver {
                 }
             } else {
                 if !changed && !at_edge && !past_end && self.segment_draw(now).is_some() {
+                    self.shorten_aim(now, d)?;
                     self.centred_aim(now, d, off)?;
                 }
                 let err = rails::loop_unsettled();

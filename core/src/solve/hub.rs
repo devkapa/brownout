@@ -3095,7 +3095,10 @@ impl PartitionedSolver {
             // before the edit, on the rail the source held, survived it; the
             // host's next stop clamped the rail 0.22 ms up the capacitor with
             // its 555's power judged at the old rail, never on, to 749.6 V.
-            if !regime_changed && self.host_edit && self.hub.as_ref().is_some_and(|h| h.state.reg == Regime::Cc && h.c_rail > 0.0 && h.state.cap_seg != seg_before) {
+            // So does a pass whose rail switched an IC: the trials it planned
+            // read the draws from before the switch.
+            let switched = flipped_now && !regime_changed;
+            if !regime_changed && (self.host_edit || switched) && self.hub.as_ref().is_some_and(|h| h.state.reg == Regime::Cc && h.c_rail > 0.0 && h.state.cap_seg != seg_before) {
                 replan.extend(self.stepped.hub_partitions().into_iter().filter(|&p| !jumped.contains(&p) && self.stepped.committed(p).is_some_and(|(t, _)| t == now)));
             }
             self.sync_hub_cache_band();
@@ -3300,6 +3303,9 @@ impl PartitionedSolver {
             if !replan.is_empty() {
                 self.begin_dynamic_writes_list(&replan);
                 let pre = Rc::clone(&self.driver_snapshot);
+                if switched {
+                    replan.iter().for_each(|&p| self.stepped.restore_plan_start(p));
+                }
                 self.sync_stepped_cc(now);
                 let planned = self.stepped.replan(&replan, now, &pre, drivers, &self.live_params, &mut self.voltages, &mut self.currents, readers);
                 self.stepped.cc = None;

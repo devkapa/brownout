@@ -3128,6 +3128,31 @@ their own, and the source KCL does with W1a point 2's branch fold.
    `a_slide_solved_flat_at_its_edge_is_solved_there_again_only_when_its_inputs_move`,
    `hg1s_cc_ramp_solves_its_slide_flat_at_the_edge_until_the_segment_is_flat`.
 
+   **A supply short of its chip's own draw** (`shorten_aim`, `AIM_HELD`).
+   A 555 on a bench supply limited to 4.2 to 4.4 mA, a few nF on the rail,
+   charges the rail to its 4.05 V edge and then draws more than the limit,
+   so it slides from the instant it powers on. Three things had it run the
+   edge differently by the host's frames (its set at 6.70 or 7.42 us, OUT
+   gone and back 1 to 40 times in 100 us):
+   - A rail pass that switched an IC planned its stepped partitions from
+     the draws before the switch, and stepped them down the wrong segment.
+     They are replanned from their plan's start, as after a host's edit.
+   - A duty balanced over the rail's settling is balanced for the draw at
+     that span's end. A stepped partition that settles sooner (CTL's
+     capacitor through the chip's divider in 2.7 us, inside 50 us) carried
+     the supply off W0 at once, and each solve again was the same one, to
+     the follow cap. A supply that leaves W0 within `AIM_HELD` (0.1) of its
+     aim's span has it cut to the time it took, `H_MIN` at least.
+   - "At its edge" is within 2.5 reached widths: the watch lands two past,
+     give or take an ulp. A supply its last solve already left there is not
+     solved again there for the draw's own move, which is for the drift's
+     watch to answer once it has carried the supply W0 off.
+
+   Pin: `a_555_on_a_supply_limited_under_its_draw_slides_at_its_power_edge`.
+   Still differing by the host's frames: a slide past the follow cap or the
+   episode's 51 holds, whose fallback holds the chip to the end of the
+   host's step.
+
    **A hold retried as a slide** (ruling R113 (2), `hold::reenter_slides`).
    A chip held on a CC rail capacitor's segment is retried only once ruling
    R44 (a)'s draw threshold passes, which reads the draw at the release
