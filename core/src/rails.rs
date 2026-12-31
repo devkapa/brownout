@@ -1906,14 +1906,20 @@ fn exp_zeros(mu: &[f64], a: &[f64], b: &[f64], out: &mut Vec<f64>) {
         da[i] = kb[i] - nu[i] * ka[i];
         db[i] = -nu[i] * kb[i];
     }
-    let p = |t: f64| (0..n).fold(0.0, |acc, i| acc + (ka[i] + kb[i] * t) * (-nu[i] * t).exp());
-    let dp = |t: f64| (0..n).fold(0.0, |acc, i| acc + (da[i] + db[i] * t) * (-nu[i] * t).exp());
+    // `ν` of the first is 0, its exponential 1. Most of a search is these.
+    let p = |t: f64| (1..n).fold(0.0 + (ka[0] + kb[0] * t), |acc, i| acc + (ka[i] + kb[i] * t) * (-nu[i] * t).exp());
+    let both = |t: f64| {
+        (1..n).fold((0.0 + (ka[0] + kb[0] * t), 0.0 + (da[0] + db[0] * t)), |(v, d), i| {
+            let e = (-nu[i] * t).exp();
+            (v + (ka[i] + kb[i] * t) * e, d + (da[i] + db[i] * t) * e)
+        })
+    };
     let mut turns = Vec::new();
     if !(plain && changes <= 1) {
         exp_zeros(&nu[..n], &da[..n], &db[..n], &mut turns);
     }
     let p_inf = if kb[0] != 0.0 { kb[0] * f64::INFINITY } else { ka[0] };
-    let (mut lo, mut pa) = (0.0, p(0.0));
+    let (mut lo, mut pa) = (0.0, ka[..n].iter().fold(0.0, |acc, a| acc + a));
     for i in 0..=turns.len() {
         let (b, pb) = if i < turns.len() { (turns[i], p(turns[i])) } else { (f64::INFINITY, p_inf) };
         if (pa < 0.0 && pb > 0.0) || (pa > 0.0 && pb < 0.0) {
@@ -1932,7 +1938,7 @@ fn exp_zeros(mu: &[f64], a: &[f64], b: &[f64], out: &mut Vec<f64>) {
                 }
             }
             if b.is_finite() && (pb == 0.0 || (pb > 0.0) != (pa > 0.0)) {
-                out.push(bracketed_root(&p, &dp, lo, b, pa));
+                out.push(bracketed_root(&both, lo, b, pa));
             }
         }
         if !b.is_finite() {
@@ -1968,8 +1974,9 @@ pub(crate) fn path_turns(modes: impl Iterator<Item = (f64, f64)>) -> Option<Vec<
 }
 
 /// The root of `p` in `[a, b]`, `p(a) = pa` and `p(b)` of the other sign (or
-/// 0): Newton kept inside the bracket, to a few ulps.
-fn bracketed_root(p: &dyn Fn(f64) -> f64, dp: &dyn Fn(f64) -> f64, a: f64, b: f64, pa: f64) -> f64 {
+/// 0): Newton kept inside the bracket, to a few ulps. `both` gives `p` and its
+/// derivative.
+fn bracketed_root(both: &dyn Fn(f64) -> (f64, f64), a: f64, b: f64, pa: f64) -> f64 {
     let up = pa < 0.0;
     let (mut lo, mut hi) = (a, b);
     let mut t = a + 0.5 * (b - a);
@@ -1980,13 +1987,12 @@ fn bracketed_root(p: &dyn Fn(f64) -> f64, dp: &dyn Fn(f64) -> f64, a: f64, b: f6
                 break;
             }
         }
-        let v = p(t);
+        let (v, d) = both(t);
         if (v >= 0.0) == up {
             hi = t;
         } else {
             lo = t;
         }
-        let d = dp(t);
         let next = if d != 0.0 { t - v / d } else { f64::NAN };
         if (next - t).abs() <= 4.0 * f64::EPSILON * t.abs() {
             return t;
