@@ -3304,6 +3304,10 @@ impl PartitionedSolver {
                 self.stepped.reaim.clear();
                 readers.extend(stepped?);
                 self.end_dynamic_writes();
+                // Left with the stepped solver, a chip it held off here was
+                // still free in the owner's table, whose release watch never
+                // saw it.
+                self.take_stepped_holds()?;
             }
             replan.retain(|p| !past_stepped.contains(p));
             if !replan.is_empty() {
@@ -3317,6 +3321,7 @@ impl PartitionedSolver {
                 self.stepped.cc = None;
                 planned?;
                 self.end_dynamic_writes();
+                self.take_stepped_holds()?;
             }
             if past_static.is_empty() && past_stepped.is_empty() && flipped_cf.is_empty() {
                 self.drain_contributions();
@@ -3644,6 +3649,29 @@ impl PartitionedSolver {
         windows
     }
 
+    /// [`Self::rail_power_edges`]' levels for the rail ICs whose gnd a
+    /// partition holds, at the gnd it has now, which moves by the chip's own
+    /// draw alone until its power changes. With no watch on them a 555 with its
+    /// pin 1 on a lead, on a supply in current limit, powered on at whatever
+    /// event came next: up to 0.3 us late, or at the host's next stop.
+    fn lead_power_edges(&self, windows: &mut Vec<f64>) {
+        let hub = self.hub.as_ref().unwrap();
+        for &pos in &hub.rail_ics {
+            let (d, ic) = &self.ics[pos as usize];
+            let gnd = ic.gnd.node;
+            if ic.vcc.node != hub.node || gnd == hub.node || self.fixed_node[gnd] {
+                continue;
+            }
+            let (vg, hold) = (self.voltages[gnd], self.power_hold(*d));
+            if hold.is_free() {
+                let (lo, hi) = digital::levels::power_window(ic);
+                windows.extend([vg + lo, vg + hi].into_iter().filter(|w| w.is_finite()));
+            } else if hold.kind == digital::power::HoldKind::Off {
+                windows.extend(hold.release.map(|r| vg + r.level));
+            }
+        }
+    }
+
     /// The threshold functions of the implied trajectory at `now`.
     fn rail_watches(&self, now: f64) -> Vec<Watch> {
         let hub = self.hub.as_ref().unwrap();
@@ -3659,8 +3687,13 @@ impl PartitionedSolver {
         // back the same line rounded differently (its slope is a finite
         // difference), and a watch counted from `u` would land that rounding
         // away from its threshold.
-        // Power windows of the ICs whose vcc is the rail and gnd fixed.
-        let windows = self.rail_power_edges();
+        // Power windows of the ICs whose vcc is the rail and gnd fixed, and on
+        // a PSU's rail capacitor of those whose gnd is not (a ground lead's few
+        // ohm).
+        let mut windows = self.rail_power_edges();
+        if hub.state.cap_seg.is_some() && matches!(hub.kind, HubKind::Psu { .. }) {
+            self.lead_power_edges(&mut windows);
+        }
         let cf_motion = |coef: f64| -> Vec<Motion> {
             terms.iter().map(|t| Motion::Exp { coef: coef * t.b_at(u), vc0: t.vc, inf: t.inf, f: t.f }).collect()
         };

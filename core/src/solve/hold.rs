@@ -1380,7 +1380,10 @@ impl PartitionedSolver {
         // restarted its step each time: bc_ic 178 at 20 ns steps).
         let checkpoint = Checkpoint { published: self.snapshot(), dynamic: self.dynamic_snapshot(), sums: self.hub.as_ref().map(|h| (h.state.a_run, h.state.g_run)) };
         let err = rails::loop_unsettled();
-        let mut seed = Vec::new();
+        // A stepped hub partition short of now steps here on the holds it had:
+        // stepped by the probe, a chip held off drew from the rail's capacitor
+        // all through the gap, and read 30 mV short of the edge it was over.
+        let mut seed = self.hub_steps_to(now)?;
         for &(k, d, _, _) in &held {
             seed.extend(self.set_power_hold(d, probe(true)).into_iter().map(|p| p.0 as usize));
             seed.extend(&self.hub.as_ref().expect("a hub").ic_parts[k]);
@@ -2090,11 +2093,20 @@ impl PartitionedSolver {
     /// edge at 85 mV/us, each solve again the same, to the follow cap, where
     /// the chip was held off for the rest of the host's step. The aim is over
     /// the time the supply took from here on.
-    fn shorten_aim(&mut self, now: f64, d: usize) -> Result<(), String> {
+    fn shorten_aim(&mut self, now: f64, d: usize, off: f64) -> Result<(), String> {
         let mut episode = self.episode(d);
         let since = now - episode.solved_at;
-        if episode.span > 0.0 && since > 0.0 && since < AIM_HELD * episode.span {
-            episode.span = since.max(super::stepped::H_MIN);
+        if !(episode.span > 0.0 && since > 0.0) {
+            return Ok(());
+        }
+        // Or it has passed the edge and left W0 the other way: the steps that
+        // carry it are longer than the span, so it is aimed over what they took
+        // (over 10 ns, on steps of 10, 20 and 40, it swung from side to side at
+        // every one of them, to the follow cap), its rail's settling at most.
+        let over = since > episode.span && off * episode.solved_off < 0.0;
+        let span = if over { since.min(self.rail_settling(now, d)).max(episode.span) } else { since.max(super::stepped::H_MIN) };
+        if over && span > episode.span || since < AIM_HELD * episode.span {
+            episode.span = span;
             episode.aim_until = now;
             self.set_episode(d, episode)?;
         }
@@ -2426,7 +2438,14 @@ impl PartitionedSolver {
             // bracketing (`slide_draw_watches`).
             let (exits, draw_exits) = (self.episode(d).exits, self.episode(d).draw_exits);
             let past_end = turned || !chatter && (off + edge <= exits.0 || off + edge >= exits.1 || self.slide_draw_at_edge(now, d).is_some_and(|w| w <= draw_exits.0 || w >= draw_exits.1));
-            if !changed && !at_edge && !past_end && off.abs() <= slide_drift(edge) {
+            // Nor is an instant that changed a driver or a source and left the
+            // draw where the duty balances it, on a stepped partition's rail:
+            // what is left of it carries the rail's capacitor no tenth of W0
+            // over the slide's span. Each corner of a generator on TRIG was one,
+            // two solves each, to the follow cap.
+            let (span, c_rail) = (self.episode(d).span, self.hub.as_ref().expect("a hub").c_rail);
+            let balanced = !chatter && span > 0.0 && c_rail > 0.0 && imbalance.is_some_and(|imb| imb.abs() * span <= 0.1 * slide_drift(edge) * c_rail);
+            if (!changed || balanced) && !at_edge && !past_end && off.abs() <= slide_drift(edge) {
                 continue;
             }
             // On a capacitor's segment already aimed back at the edge: on its
@@ -2485,7 +2504,7 @@ impl PartitionedSolver {
                 }
             } else {
                 if !changed && !at_edge && !past_end && self.segment_draw(now).is_some() {
-                    self.shorten_aim(now, d)?;
+                    self.shorten_aim(now, d, off)?;
                     self.centred_aim(now, d, off)?;
                 }
                 let err = rails::loop_unsettled();
@@ -2503,6 +2522,18 @@ impl PartitionedSolver {
             }
         }
         Ok(())
+    }
+
+    /// Brings the stepped hub partitions short of `now` to it on a CC rail
+    /// capacitor's segment, for a solve there that changes a hold: returned,
+    /// to be re-solved at `now` (their trials are spent).
+    fn hub_steps_to(&mut self, now: f64) -> Result<Vec<usize>, String> {
+        if self.segment_draw(now).is_none() {
+            return Ok(Vec::new());
+        }
+        let ids = self.stepped.hub_partitions();
+        let pre = Rc::clone(&self.driver_snapshot);
+        self.stepped.catch_up_on_cc_rail(&ids, now, &pre, &self.live_params, &self.voltages)
     }
 
     /// `retry_on_rail`'s probe, one held chip at a time, the rest held: one

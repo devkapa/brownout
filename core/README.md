@@ -3148,10 +3148,36 @@ their own, and the source KCL does with W1a point 2's branch fold.
      solved again there for the draw's own move, which is for the drift's
      watch to answer once it has carried the supply W0 off.
 
-   Pin: `a_555_on_a_supply_limited_under_its_draw_slides_at_its_power_edge`.
-   Still differing by the host's frames: a slide past the follow cap or the
-   episode's 51 holds, whose fallback holds the chip to the end of the
-   host's step.
+   A ground lead (1 to 20 ohm on pin 1), a CTL capacitor or a generator on
+   TRIG added five more:
+   - Steps longer than the span: a supply that has passed the edge and left
+     W0 on the other side since the last solve is aimed over the time it
+     took, its rail's settling at most. Aimed over 10 ns on steps of 10 to
+     40 ns it swung across the edge at each, to the follow cap.
+   - An instant that changed a driver and left the draw balanced (what is
+     left of it carries the capacitor no tenth of W0 over the span) is not
+     solved again. Each corner of a generator on TRIG took two solves.
+   - A hold the stepped solver took in a rail pass is entered in the owner's
+     table there (`take_stepped_holds`). It was left out, so the chip's
+     release was never watched and it was held again at every step.
+   - A chip whose gnd a partition holds has its power edges and its release
+     level watched on a PSU's rail capacitor too, at the gnd it has now
+     (`lead_power_edges`). It powered on at the next event or host stop, up
+     to 0.3 us late.
+   - A retry on the segment brings the stepped hub partitions to now on the
+     holds they had before it probes (`hub_steps_to`). Stepped by the probe,
+     the chip drew from the capacitor all through the gap and read 30 mV
+     short of its edge.
+
+   Pins: `a_555_on_a_supply_limited_under_its_draw_slides_at_its_power_edge`,
+   `a_slide_with_a_ground_lead_and_a_ctl_capacitor_does_not_crawl`,
+   `a_555_with_a_ground_lead_powers_on_at_one_instant_at_any_frame_length`.
+   Of 740 random boards of this kind (3.2 to 5.6 mA, 1 to 100 nF, half with
+   a ground lead, 40% with a CTL capacitor), 2 still stop with "held 51
+   times" (1 ohm, a CTL capacitor, about 1 nF: freed and starved again every
+   0.2 ps), and 5 give a different number of OUT edges by the host's frames,
+   all with a CTL capacitor: a slide past the follow cap or the episode's 51
+   holds, whose fallback holds the chip to the end of the host's step.
 
    **A hold retried as a slide** (ruling R113 (2), `hold::reenter_slides`).
    A chip held on a CC rail capacitor's segment is retried only once ruling

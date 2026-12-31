@@ -202,3 +202,100 @@ fn a_555_on_a_supply_limited_under_its_draw_slides_at_its_power_edge() {
         }
     }
 }
+
+/// A 555 on a supply of `v` limited to `i` under what it draws, with `cs`
+/// across it and `rg` from pin 1 to ground: RESET on VCC, THR on ground, TRIG
+/// through 1k and `cq` from a triangle of 0.6 V to 3.8 V at `f`, `load` on
+/// OUT and `c_ctl` on CTL. The nodes are [`starved`]'s, pin 1 on 4.
+struct Lead {
+    v: f64,
+    i: f64,
+    cs: f64,
+    rg: f64,
+    f: f64,
+    cq: f64,
+    load: f64,
+    c_ctl: Option<f64>,
+}
+
+impl Lead {
+    fn program(&self) -> Program {
+        use kinds::signal_gen_param as sg;
+        let mut p = vec![0.0; ic_param::COUNT];
+        p[ic_param::VCC_MIN] = 4.5;
+        p[ic_param::VCC_MAX] = 16.0;
+        p[ic_param::NOMINAL] = 5.0;
+        let mut g = vec![0.0; sg::COUNT];
+        g[sg::WAVEFORM] = sg::SHAPE_TRIANGLE as f64;
+        (g[sg::OFFSET], g[sg::AMPLITUDE], g[sg::FREQUENCY], g[sg::ENABLED]) = (2.2, 1.6, self.f, 1.0);
+        let wired = if self.c_ctl.is_some() { kinds::PIN_CONTROL_WIRED as f64 } else { 0.0 };
+        let mut devices = vec![
+            dev(kinds::BENCH_PSU, 0, &[1, 0], vec![self.v, self.i], vec![]),
+            dev(kinds::CAPACITOR, 1, &[1, 0], vec![self.cs, 0.0, 0.0], vec![]),
+            dev(kinds::NE555, 2, &[1, 4, 6, 3, 1, 5, 0, 7], p, vec![0.0, 0.0, 0.0, 0.0, wired, 0.0, 0.0]),
+            dev(kinds::RESISTOR, 3, &[1, 5], vec![5e3], vec![]),
+            dev(kinds::RESISTOR, 4, &[5, 4], vec![1e4], vec![]),
+            dev(kinds::RESISTOR, 5, &[4, 0], vec![self.rg], vec![]),
+            dev(kinds::RESISTOR, 6, &[3, 0], vec![self.load], vec![]),
+            dev(kinds::SIGNAL_GEN, 7, &[2, 0], g, vec![0.0]),
+            dev(kinds::RESISTOR, 8, &[2, 6], vec![1e3], vec![]),
+            dev(kinds::CAPACITOR, 9, &[6, 0], vec![self.cq, 0.0, 0.0], vec![]),
+        ];
+        devices.extend(self.c_ctl.map(|c| dev(kinds::CAPACITOR, 10, &[5, 0], vec![c, 0.0, 0.0], vec![])));
+        Program { carry: Vec::new(), node_count: 8, options: Options::default(), digital_slot_count: 8, channel_slot_count: 0, devices }
+    }
+
+    /// Runs to `end` in `frames` steps: OUT's rises, and the engine.
+    fn run(&self, end: f64, frames: usize) -> (Vec<f64>, Engine) {
+        let mut e = Engine::load(&self.program()).unwrap();
+        e.trace_enable(true);
+        for k in 1..=frames {
+            e.advance(end * k as f64 / frames as f64).unwrap_or_else(|x| panic!("{frames} frames, by {:e}: {x:?}", end * k as f64 / frames as f64));
+        }
+        (e.trace().chunks(3).filter(|c| c[1] == 0.0 && c[2] == 1.0).map(|c| c[0]).collect(), e)
+    }
+}
+
+/// A supply far under the draw, a ground lead and a CTL capacitor: the slide
+/// was stopped and started again at each of the stepped solver's steps, over
+/// 10,000 of them in 40 us, as the chip it held off was still on in the
+/// owner's table and the slide's aim was shorter than the steps it had.
+#[test]
+fn a_slide_with_a_ground_lead_and_a_ctl_capacitor_does_not_crawl() {
+    let b = Lead { v: 7.39, i: 0.01337, cs: 1.151e-9, rg: 16.1, f: 334498.0, cq: 3.17e-11, load: 260.0, c_ctl: Some(2.409e-10) };
+    let mut first = None;
+    for frames in [1, 300] {
+        let (sets, e) = b.run(4e-5, frames);
+        assert_eq!(sets.len(), *first.get_or_insert(sets.len()), "{frames} frames: {sets:?}");
+        let events = e.stat(4);
+        assert!(events < 4e3 + 20.0 * frames as f64, "{frames} frames: {events} events");
+    }
+}
+
+/// Powering on is an instant of the board's, not of the host's: the rail
+/// lifts the chip out of its hold at a level of its own, watched on a ground
+/// lead as on a fixed ground.
+#[test]
+fn a_555_with_a_ground_lead_powers_on_at_one_instant_at_any_frame_length() {
+    let boards = [
+        Lead { v: 8.5, i: 0.004994, cs: 9.55e-8, rg: 0.001, f: 37082.0, cq: 6.916e-11, load: 588.3, c_ctl: None },
+        // A generator with corners every 1.3 us under a slide.
+        Lead { v: 7.78, i: 0.0035136, cs: 1.554e-9, rg: 11.98, f: 389745.0, cq: 3.526e-10, load: 3434.0, c_ctl: Some(4.006e-10) },
+    ];
+    for (n, b) in boards.iter().enumerate() {
+        let mut first: Option<Vec<f64>> = None;
+        for frames in [1, 7, 300] {
+            let (sets, _) = b.run(1.2e-4, frames);
+            assert!(!sets.is_empty(), "board {n}, {frames} frames");
+            let want = first.get_or_insert_with(|| sets.clone());
+            if n == 0 {
+                // The rail against the ladder alone, up to 4.05 V: OUT goes
+                // high with the chip's power (TRIG is under its threshold).
+                let r = 15e3;
+                let on = -r * b.cs * (1.0 - 4.05 / (b.i * r)).ln();
+                assert!((sets[0] - on).abs() < 5e-9, "{frames} frames: {:e}, not {on:e}", sets[0]);
+            }
+            assert!(sets.len() == want.len() && sets.iter().zip(&*want).all(|(a, b)| (a - b).abs() < 1e-9), "board {n}, {frames} frames: {sets:?}, not {want:?}");
+        }
+    }
+}
