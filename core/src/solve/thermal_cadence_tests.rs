@@ -488,16 +488,28 @@ fn a_rated_resistor_on_a_fast_drain_latches_once_within_r130_at_any_host_stop() 
 #[test]
 #[cfg_attr(debug_assertions, ignore = "0.8 s of a 555 against a 1 us run: release only")]
 fn a_555_switching_a_resistor_and_an_led_on_a_fast_drain_reads_within_r130_at_any_host_stop() {
-    // A 555 astable (RA 2438, RB 1014 ohm, C 68 nF: `T = 0.693 (RA + 2 RB) C`
-    // = 0.210 ms, 7,610 flips in 0.8 s) switching 150 ohm and a red LED on
-    // its output, both identified (340 K/W, 1 s; 560 K/W, 2 s), on an 8 uAh,
-    // 0.148 ohm Li cell (about 0.7 V/s). The held power steps every flip,
-    // and every flip solves the rail, so the cadence holds it little longer
-    // than the band does: THERM3 measured 2.5e-5 C (4.9e-6 of the rise), the
-    // band 4.5e-4 C; flips 7,570 at every cadence, 2.4e-9 s apart at worst.
+    // A 555 astable (RA 2438, RB 1014 ohm, C 68 nF) switching 150 ohm and a
+    // red LED on its output, both identified (340 K/W, 1 s; 560 K/W, 2 s), on
+    // an 8 uAh, 0.148 ohm Li cell (about 0.7 V/s). The held power steps every
+    // flip, and every flip solves the rail, so the cadence holds it little
+    // longer than the band does: THERM3 measured 2.5e-5 C (4.9e-6 of the
+    // rise), the band 4.5e-4 C; the flips 2.4e-9 s apart at worst.
     let fine = meets_r130(&astable());
-    let want = 0.8 / (0.693 * (2438.0 + 2.0 * 1014.0) * 6.8e-8) * 2.0;
-    assert!((fine.flips as f64 - want).abs() < 0.02 * want, "{} flips against {want} by hand", fine.flips);
+    // By hand, in shares of the supply, whose fall in a period is 4e-5 of it:
+    // up through RA + RB towards 1, down through RB towards what DIS's 10 ohm
+    // leaves of RA's divider. OUT and DIS follow a threshold after the 555's
+    // delays (NE555 point 4), the capacitor going on meanwhile: 0.5 us to
+    // LOW, 1.37 us to HIGH at this fall. 215.6 us a period, 7,421 flips;
+    // 210.5 us and 7,601 were there neither the delays nor DIS's 10 ohm.
+    let (ra, rb, dis) = (2438.0, 1014.0, 10.0);
+    let to = dis / (ra + dis);
+    let (up, down) = ((ra + rb) * 6.8e-8, (rb + ra * to) * 6.8e-8);
+    let set = crate::digital::ne555::set_delay(&crate::digital::ne555::LOOKS_S.map(|t| (t, (to - 1.0 / 3.0) * (-t / down).exp_m1())));
+    let low = to + (1.0 / 3.0 - to) * (-set / down).exp();
+    let high = 1.0 - (-500e-9 / up).exp() / 3.0;
+    let period = up * (3.0 * (1.0 - low)).ln() + set + down * ((high - to) / (1.0 / 3.0 - to)).ln() + 500e-9;
+    let want = 1.6 / period;
+    assert!((fine.flips as f64 - want).abs() < 5e-4 * want, "{} flips against {want} by hand", fine.flips);
 }
 
 /// THERM4's 555 board (its test above).
