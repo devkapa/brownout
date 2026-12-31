@@ -6988,6 +6988,20 @@ impl SteppedSolver {
         }
     }
 
+    /// `node`'s partition watches a chip supplied from it whose input is on
+    /// the source node `signal`: beside that signal as a wired CTL's
+    /// comparator is beside its own.
+    pub fn watch_signal(&mut self, node: usize, signal: usize) {
+        let Some(&(p, _)) = self.node_owner.get(&node) else { return };
+        if !self.is_control_signal(p) {
+            self.set_control_signal(p);
+        }
+        let part = self.partitions.get_mut(&p).expect("node_owner and partitions built together");
+        if !part.control_boundary.contains(&signal) {
+            part.control_boundary.push(signal);
+        }
+    }
+
     pub fn reads_rail(&self, p: usize) -> bool {
         self.partitions.get(&p).is_some_and(|part| part.hub || part.on_rail)
     }

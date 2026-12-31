@@ -4952,6 +4952,7 @@ impl PartitionedSolver {
             debug_assert_eq!(owned, listed, "the static solver owns exactly the devices `copy_in_static` copies");
         }
         solver.register_ic_read_pin_watches();
+        solver.register_supply_watches(&pb.ramp_node);
         // After the watches: they decide whether another partition supplies
         // the battery's (`SteppedSolver::set_defer`).
         if let Some(e) = solver.exact.as_ref() {
@@ -5269,6 +5270,75 @@ impl PartitionedSolver {
                 }
             }
         }
+    }
+
+    /// The node of a stepped partition that input `li` of `ic` is watched from:
+    /// the chip's own supply (or a 555's wired CTL) moves its threshold past a
+    /// pin that no moving partition holds, one on a source's node, on the rail
+    /// or in a static partition. `None` where the pin's own partition watches
+    /// it, or no threshold of its is in a stepped one.
+    pub(super) fn watched_from_supply(&self, ic: &digital::IcRecord, li: usize) -> Option<usize> {
+        let part = |n: usize| self.local_index[n].map(|(p, _)| p);
+        let pin = ic.logic[li].node;
+        let ne555 = digital::is_ne555(ic.kind);
+        if digital::power::is_board(ic) || !partition::is_watched_read_pin(ic, li) || (ne555 && li == digital::NE555_CV) || pin == ic.vcc.node || pin == ic.gnd.node || part(pin).is_some_and(|p| self.partition_kinds[p] != PartitionKind::Static) {
+            return None;
+        }
+        // A pin against a CTL in a stepped partition is `register_control_watch`'s.
+        if ne555 && ic.ctl && li != digital::NE555_RST && part(ic.logic[digital::NE555_CV].node).is_some_and(|p| self.partition_kinds[p] != PartitionKind::Static) {
+            return None;
+        }
+        let mut nodes: Vec<usize> = if ne555 { digital::ne555::threshold_nodes(ic, li).collect() } else { vec![ic.vcc.node, ic.gnd.node] };
+        nodes.reverse();
+        nodes.into_iter().find(|&n| part(n).is_some_and(|p| self.partition_kinds[p] == PartitionKind::Stepped))
+    }
+
+    /// Watches the inputs of [`Self::watched_from_supply`], each as the supply
+    /// node's own crossing: the threshold there is that node less the pin's
+    /// distance past its reference. The source that moves such a pin leaves it
+    /// to these (`Self::reader_thresholds`): solved once for the supply as it
+    /// last stood, its crossing was up to a step's drift of the supply off, and
+    /// a 555's RESET let go at it was back under its threshold once pin 1, on
+    /// 10 ohm and 1 nF, was read at the same instant (a livelock).
+    fn register_supply_watches(&mut self, ramp_node: &[bool]) {
+        let mut dependents = self.control_dependents.to_vec();
+        for i in 0..self.ics.len() {
+            let (device_index, ic) = self.ics[i].clone();
+            for li in 0..ic.logic.len() {
+                let Some(on) = self.watched_from_supply(&ic, li) else { continue };
+                let pin = ic.logic[li].node;
+                let ic = ic.clone();
+                let ne555 = digital::is_ne555(ic.kind);
+                // Whatever else the comparison reads and an event moves.
+                let part = |n: usize| self.local_index[n].map(|(p, _)| p);
+                let q = part(on).expect("a stepped partition's node");
+                for n in [pin, ic.vcc.node, ic.gnd.node] {
+                    if let Some(p) = part(n).filter(|&p| p != q && self.partition_kinds[p] != PartitionKind::ClosedForm) {
+                        if !dependents.contains(&(p as u32, q as u32)) {
+                            dependents.push((p as u32, q as u32));
+                        }
+                    }
+                }
+                for n in [ic.vcc.node, ic.gnd.node] {
+                    self.stepped.add_supply_dependency(on, n);
+                }
+                let thresholds: ThresholdFn = Box::new(move |v: &[f64]| {
+                    let mut at = if ne555 {
+                        digital::ne555::pin_thresholds(&ic, li, v, false, SWEPT_RAIL_MARGIN_V)
+                    } else {
+                        let power = digital::power::ic_power(&ic, v[ic.vcc.node], v[ic.gnd.node]);
+                        digital::levels::watch_thresholds(&ic, &power, &ic.logic[li]).iter().flat_map(|&value| [Threshold { value, rising: true }, Threshold { value, rising: false }]).collect()
+                    };
+                    at.iter_mut().for_each(|t| t.value = v[on] - (v[pin] - t.value));
+                    at
+                });
+                self.stepped.watch_node(on, DeviceId(device_index as u32), thresholds);
+                if ramp_node[pin] {
+                    self.stepped.watch_signal(on, pin);
+                }
+            }
+        }
+        self.control_dependents = dependents.into();
     }
 
     /// NE555 point 5: registers TRIG/RST/THR crossing watches, both

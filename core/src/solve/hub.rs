@@ -653,11 +653,13 @@ impl PartitionedSolver {
                 if !partition::is_watched_read_pin(ic, i) {
                     continue;
                 }
-                for supply in digital::ne555::threshold_nodes(ic, i) {
+                let from_supply = self.watched_from_supply(ic, i);
+                let watched = from_supply.unwrap_or(pin.node);
+                for supply in digital::ne555::threshold_nodes(ic, i).chain(from_supply.map(|_| pin.node)) {
                     if !live[supply] {
                         continue;
                     }
-                    if let Some((p, _)) = self.local_index[pin.node] {
+                    if let Some((p, _)) = self.local_index[watched] {
                         if matches!(self.partition_kinds[p], PartitionKind::ClosedForm | PartitionKind::Stepped) && !self.node_watch_parts[supply].contains(&(p as u32)) {
                             self.node_watch_parts[supply].push(p as u32);
                         }
@@ -4853,14 +4855,14 @@ impl PartitionedSolver {
             }
             if digital::is_ne555(ic.kind) {
                 for li in [digital::NE555_TRIG, digital::NE555_RST, digital::NE555_THR] {
-                    if ic.logic[li].node == node {
+                    if ic.logic[li].node == node && self.watched_from_supply(ic, li).is_none() {
                         thresholds.extend(digital::ne555::watch_thresholds(li, vv, vg).iter().map(|t| t.value));
                     }
                 }
             } else {
                 let power = digital::power::ic_power(ic, vv, vg);
                 for (li, pin) in ic.logic.iter().enumerate() {
-                    if pin.node == node && partition::is_watched_read_pin(ic, li) {
+                    if pin.node == node && partition::is_watched_read_pin(ic, li) && self.watched_from_supply(ic, li).is_none() {
                         thresholds.extend(digital::levels::watch_thresholds(ic, &power, pin));
                     }
                 }

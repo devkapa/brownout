@@ -7130,6 +7130,27 @@ Constants, all from P3:35-38 unless marked new:
        supply going 5 V to 9 V over 5 us set 1.25 us late, or 50 ns to 180
        ns, by the host's frames
        (`a_supply_ramp_sets_a_555_where_its_third_passes_a_still_trig`);
+     - a chip whose supply or pin 1 is in a stepped partition (behind a
+       resistor and capacitor) has the inputs no moving partition holds, on
+       a source's node, the rail or in a static partition, watched by that
+       partition's steps (`watched_from_supply`, `register_supply_watches`):
+       the watch is on the supply node, at its own voltage less the input's
+       distance past its reference, so each step reads both at one instant
+       and lands where they meet. The source leaves such a pin to it, and
+       beside a source that moves the partition steps as beside a wired
+       CTL's signal (`watch_signal`: cut at the source's corners and
+       extrema). A re-solve of a static partition that holds the input
+       re-plans it (`control_dependents`). Before, the source's crossing was
+       worked out from the supply as last published, some ns to 1 us old,
+       and an input that stood still was read at each step's end alone: of
+       700 random boards 326 set over 0.5 ns apart from their finely framed
+       run, up to 2 us, and 26 stopped with a livelock, RESET let go at a
+       crossing that pin 1, read again at that instant, put a few nV off
+       (`a_reset_on_a_source_lets_a_555_go_while_its_pin_1_moves`,
+       `a_555_behind_a_supply_filter_sets_where_its_third_meets_a_trig_on_a_source`).
+       Left: a supply on the hub rail, where the rail's own events are what
+       works the crossing out again, and a board (its pins are watched as
+       its firmware asks);
      - a capacitor or LED junction across the node and another fixed node
        (W1b rule 2a) follows the ramp (RAMP6, R178; it was `-3` before):
        a capacitor is re-aimed at each corner and follows the closed form

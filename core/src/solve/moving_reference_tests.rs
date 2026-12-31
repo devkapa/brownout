@@ -156,3 +156,42 @@ fn a_supply_ramp_switches_a_gate_where_its_threshold_passes_a_still_input() {
         assert!(at.is_some_and(|t| (t - want).abs() < 1e-9), "{frames} frames: high at {at:?}, not {want:e}");
     }
 }
+
+/// Pins 8 and 1 behind a resistor and capacitor each, `v` the source node 8
+/// has, OUT into 200 ohm, and `rest`.
+fn decoupled(v: Device, rest: Vec<Device>) -> Program {
+    let r = |ci: usize, a: usize, b: usize, ohms: f64| dev(kinds::RESISTOR, ci, &[a, b], vec![ohms], vec![]);
+    let c = |ci: usize, a: usize, farads: f64| dev(kinds::CAPACITOR, ci, &[a, 0], vec![farads, 0.0, 0.0], vec![]);
+    board([v, r(4, 8, 1, 100.0), c(5, 1, 2.2e-8), r(6, 2, 0, 10.0), c(7, 2, 1e-9), r(8, 4, 0, 200.0)].into_iter().chain(rest).collect())
+}
+
+/// RESET, on a source, passes its threshold while pin 1 still settles. Its
+/// crossing was worked out from pin 1 as it stood some ns before; read again
+/// at the same instant, pin 1 a few nV higher, RESET was still on it, and the
+/// run stopped with a livelock.
+#[test]
+fn a_reset_on_a_source_lets_a_555_go_while_its_pin_1_moves() {
+    // The supply climbs through its window at 2.4 us, and still charges.
+    for td in [1e-6, 1.7e-6, 2e-6] {
+        let p = decoupled(ramp(3, 8, 0, 3.0, 9.0, td, 1e-8, 9), vec![dev(kinds::VOLTAGE_SOURCE, 9, &[3, 0], vec![0.0], vec![])]);
+        sets_at(&format!("supply from {td:e}"), &p, None, 3.0001e-6);
+    }
+}
+
+/// TRIG on a source is met by a third of a supply that moves behind its
+/// resistor and capacitor: at that instant, not at the end of the supply's
+/// step nor where it last stood.
+#[test]
+fn a_555_behind_a_supply_filter_sets_where_its_third_meets_a_trig_on_a_source() {
+    let trigs = [("still", dev(kinds::VOLTAGE_SOURCE, 9, &[3, 0], vec![2.4], vec![])), ("sine", sine(9, 3, 0, 2.6, 0.5, 2.3e5)), ("ramp", ramp(9, 3, 0, 3.4, 1.0, 9e-6, 7e-6, 10))];
+    for (what, trig) in trigs {
+        let p = decoupled(ramp(3, 8, 0, 6.0, 9.0, 1e-5, 1e-6, 9), vec![trig]);
+        let at = first_set(&p, 1, None).expect("it sets");
+        sets_at(what, &p, None, at);
+        let mut e = Engine::load(&p).unwrap();
+        e.advance(at - 1e-12).unwrap();
+        let v = e.voltages();
+        let gap = v[3] - v[2] - (v[1] - v[2]) / 3.0;
+        assert!(at > 1.0e-5 && gap.abs() < 2e-3, "{what}: set at {at:e} with TRIG {gap} V from its reference");
+    }
+}
