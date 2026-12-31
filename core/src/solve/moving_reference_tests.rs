@@ -195,3 +195,54 @@ fn a_555_behind_a_supply_filter_sets_where_its_third_meets_a_trig_on_a_source() 
         assert!(at > 1.0e-5 && gap.abs() < 2e-3, "{what}: set at {at:e} with TRIG {gap} V from its reference");
     }
 }
+
+/// TRIG on a 3 MHz triangle through its reference, let go by RESET at `td`: a
+/// set's delay is the same however closely the host stops. Asked at each stop
+/// what lay ahead, the chip dropped an answer within 1 ns of its last, and went
+/// on along that one's lines, which had cut off a peak since: up to 16 ns late.
+#[test]
+fn a_set_under_a_fast_trig_takes_the_same_time_at_any_host_stop() {
+    use kinds::signal_gen_param as sg;
+    for phase in [4, 19, 22, 23] {
+        let td = 4e-6 + (f64::from(phase) + 0.3) / 24.0 / 3e6;
+        let mut trig = sine(3, 3, 0, 1.75, 0.5, 3e6);
+        trig.params[sg::WAVEFORM] = sg::SHAPE_TRIANGLE as f64;
+        let source = |ci: usize, node: usize, v: f64| dev(kinds::VOLTAGE_SOURCE, ci, &[node, 0], vec![v], vec![]);
+        let mut p = board(vec![trig, source(4, 1, 5.0), source(5, 2, 0.0)]);
+        p.devices[2] = ramp(2, 5, 0, 0.0, 4.0, td, 1e-9, 8);
+        let high = |stop: f64| {
+            let mut e = Engine::load(&p).unwrap();
+            let mut last = 0.0;
+            for k in 1.. {
+                let t = stop * f64::from(k);
+                e.advance(t).unwrap();
+                if e.voltages()[4] > 2.5 && t > td {
+                    return (last, t);
+                }
+                last = t;
+            }
+            unreachable!()
+        };
+        // The instant itself, to 0.1 ns, by where the run's last stop falls.
+        let exact = |stop: f64| {
+            let (mut a, mut b) = high(stop);
+            while b - a > 1e-10 {
+                let m = 0.5 * (a + b);
+                let mut e = Engine::load(&p).unwrap();
+                let mut k = 1;
+                while stop * f64::from(k) < m {
+                    e.advance(stop * f64::from(k)).unwrap();
+                    k += 1;
+                }
+                e.advance(m).unwrap();
+                if e.voltages()[4] > 2.5 { b = m } else { a = m }
+            }
+            b
+        };
+        let want = exact(1e-6);
+        for stop in [2e-8, 5e-9] {
+            let got = exact(stop);
+            assert!((got - want).abs() < 4e-9, "phase {phase}, stops {stop:e} apart: HIGH at {got:e}, not {want:e}");
+        }
+    }
+}

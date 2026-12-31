@@ -4318,7 +4318,9 @@ records").
    on CTL or the supply, another chip's DIS on the capacitor. The chip keeps the
    share it has done, along what it was told before, and moves its request where
    that is more than 1 ns off (`RETOLD_S`); otherwise the request and its token
-   stand.
+   stand, and the set goes on along the new answer all the same
+   (`a_set_under_a_fast_trig_takes_the_same_time_at_any_host_stop`: kept to the
+   old one, whose lines had cut a peak off, it was up to 16 ns late).
 
    With any of them in a stepped partition the set goes by the steps that
    partition commits (`SteppedSolver::stretches`: the voltages at each step's
@@ -4337,9 +4339,9 @@ records").
    only from one instant both have come to to the next.
 
    What comes out is the curve integrated over TRIG's exact path within 2 ns in
-   closed form (a generator of 1 MHz and up on TRIG read in frames of a few ns
-   can take it to 16 ns: a request is kept while it is within 1 ns, and a peak
-   between two of the 14 instants with it), and within 5 ns or so stepped plus what the
+   closed form (3 ns under a triangle of 1 to 3 MHz; a sine of 3 MHz can take
+   it to 17 ns where the host stops 100 ns or more apart, its peaks being no
+   event and falling between two of the 14 instants), and within 5 ns or so stepped plus what the
    solver's own voltages are off: 10 mV just after a step into an RC of tens of
    ns is another 10 to 40 ns near the reference, where the curve is steepest.
    A TRIG that comes back up counts for as far as it went. The curve is read
