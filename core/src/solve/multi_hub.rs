@@ -706,6 +706,15 @@ impl PartitionSolver for MultiHubSolver {
         Ok((parts, readers))
     }
 
+    fn catch_up_to_edit(&mut self, triples: &[(usize, usize, f64)], now: f64) -> Result<Vec<PartitionId>, String> {
+        let mut out = Vec::new();
+        for (s, t) in self.split(triples).into_iter().enumerate().filter(|(_, t)| !t.is_empty()) {
+            let ids = self.parts[s].catch_up_to_edit(&t, now)?;
+            out.extend(self.lift(s, ids));
+        }
+        Ok(out)
+    }
+
     fn arm_observer(&mut self, observer: Option<crate::observe::Observer>) {
         for p in &mut self.parts {
             p.arm_observer(observer.clone());

@@ -4404,6 +4404,81 @@ impl PartitionedSolver {
         self.hub.as_ref().is_some_and(|h| h.state.cap_seg.is_some() || h.state.cell_path.is_some()) || !self.rail_fixed_between_solves() || self.rail_on_line()
     }
 
+    /// [`PartitionSolver::catch_up_to_edit`]: the stepped partitions an edit
+    /// of `triples` is about to change, brought to `now` on the switches and
+    /// voltages they had (W1b rule 6, as [`Self::source_edge_at`] brings the
+    /// ones a waveform edge moves). Between two whole advances every one of
+    /// them stands at `now` already. Re-solved without this, a step in
+    /// flight ran from its start on the edited circuit: 5 V through 1k had
+    /// charged 1 uF to 1.6 V, and setting the source to 0 V there left 0 V.
+    pub(super) fn catch_up_to_edit_at(&mut self, triples: &[(usize, usize, f64)], now: f64) -> Result<Vec<PartitionId>, String> {
+        let mut moves = vec![false; self.voltages.len()];
+        let mut ids = BTreeSet::new();
+        for &(d, _, _) in triples {
+            if let Some(Owner::Stepped(p)) = self.switches.get(&d).map(|s| &s.owner) {
+                ids.insert(*p);
+            }
+        }
+        for r in &self.wave.resolved {
+            if moves[r.parent_node] || (self.device_kinds[r.device_index] == kinds::VOLTAGE_SOURCE && triples.iter().any(|&(d, _, _)| d == r.device_index)) {
+                moves[r.child_node] = true;
+            }
+        }
+        if moves.contains(&true) {
+            ids.extend((0..self.fixed_reads.len()).filter(|&p| self.fixed_reads[p].iter().any(|&n| moves[n as usize])));
+            ids.extend(self.watchers_of(&moves));
+        }
+        let ids: Vec<usize> = ids.into_iter().filter(|&p| self.partition_kinds[p] == PartitionKind::Stepped && self.stepped.committed(p).is_some_and(|(t, _)| t < now)).collect();
+        if !ids.is_empty() {
+            let drivers = Rc::clone(&self.driver_snapshot);
+            let on_cc = self.stepped.catch_up_on_cc_rail(&ids, now, &drivers, &self.live_params, &self.voltages);
+            self.on_error(on_cc)?;
+            let result = self.stepped.catch_up(&ids, now, &drivers, &self.live_params, &self.voltages);
+            self.on_error(result)?;
+            let held = self.take_stepped_holds();
+            self.on_error(held)?;
+        }
+        Ok(ids.into_iter().map(|p| PartitionId(p as u32)).collect())
+    }
+
+    /// The partitions watching a chip's read pin against a threshold that
+    /// follows one of the nodes `moved` marks.
+    fn watchers_of(&self, moved: &[bool]) -> Vec<usize> {
+        let mut out = Vec::new();
+        for (_, ic) in self.ics.iter() {
+            for (i, pin) in ic.logic.iter().enumerate() {
+                if let (true, Some((p, _))) = (partition::is_watched_read_pin(ic, i) && digital::ne555::threshold_nodes(ic, i).any(|n| moved[n]), self.local_index[pin.node]) {
+                    out.push(p);
+                }
+            }
+        }
+        out
+    }
+
+    /// Schedules the readers' crossings again on every running ramp or sine
+    /// whose node, or whose reader's supply, is among those `moved` marks:
+    /// the crossings scheduled so far are for the voltages before.
+    fn rewatch_ramps(&mut self, moved: &[bool], now: f64) {
+        for w in 0..self.wave.sources.len() {
+            if !self.wave.sources[w].moving() {
+                continue;
+            }
+            let stale = self.wave_entries[w].iter().any(|&k| {
+                let node = self.wave.resolved[k as usize].child_node;
+                self.node_ic_readers[node].iter().any(|&d| {
+                    moved[node] || self.ic_position.get(d as usize).filter(|&&p| p != u32::MAX).is_some_and(|&p| {
+                        let ic = &self.ics[p as usize].1;
+                        moved[ic.vcc.node] || moved[ic.gnd.node]
+                    })
+                })
+            });
+            if stale {
+                Rc::make_mut(&mut self.wave).sources[w].watch_gen += 1;
+                self.schedule_ramp_watches(w, now);
+            }
+        }
+    }
+
     /// W2c, live V (ruling R57 D12 (a)): a `voltage_source`'s new `V` as a
     /// source edge at `now`. Every node the source fixes, and every node a
     /// source stacked on it fixes, takes its new value in the published array
@@ -4426,6 +4501,10 @@ impl PartitionedSolver {
                 wave.constant[d] = v;
             }
         }
+        // The solvers read a node a generator moves off their own handle on
+        // the sources: without this they kept the old `V` in series with it
+        // until its next corner.
+        self.sync_ramps();
         let node_count = self.voltages.len();
         let mut moved = vec![false; node_count];
         let mut changed: Vec<usize> = Vec::new();
@@ -4484,15 +4563,9 @@ impl PartitionedSolver {
                     readers.extend(ics.into_iter().map(|d| DeviceId(d as u32)));
                 }
             }
-            for (_, ic) in self.ics.iter() {
-                for (i, pin) in ic.logic.iter().enumerate() {
-                    if let (true, Some((p, _))) = (partition::is_watched_read_pin(ic, i) && digital::ne555::threshold_nodes(ic, i).any(|n| moved[n]), self.local_index[pin.node]) {
-                        if matches!(self.partition_kinds[p], PartitionKind::ClosedForm | PartitionKind::Stepped) {
-                            dirty.push(PartitionId(p as u32));
-                        }
-                    }
-                }
-            }
+            let watchers = self.watchers_of(&moved);
+            dirty.extend(watchers.into_iter().filter(|&p| matches!(self.partition_kinds[p], PartitionKind::ClosedForm | PartitionKind::Stepped)).map(|p| PartitionId(p as u32)));
+            self.rewatch_ramps(&moved, now);
             if let Some(hub) = self.hub.as_mut() {
                 if changed.iter().any(|&n| hub.direct_nodes[n]) {
                     hub.dirty = true;

@@ -1762,6 +1762,16 @@ event like every set, which ends the host step in flight (R86).
   and the solution caches (static and closed-form) take a new epoch: no
   key holds a constant node. Every slow device is driven afresh at the
   settle, as at load.
+- **A generator in series.** A node that a running ramp or sine moves is read
+  off the sources themselves (Rails point 7), through a handle each solver
+  holds: a set hands them the new one (`sync_ramps`). Its readers' crossings
+  are worked out ahead along the line (Sources point 3), so they are worked
+  out again where the set moves the node or the reader's own supply
+  (`rewatch_ramps`).
+- **Inside a step.** After an `advance_for` that yielded, the engine's time
+  lies inside a stepped partition's step. Every live param, a switch's too,
+  first brings the stepped partitions it changes to that time on the circuit
+  as it was (`catch_up_to_edit`, W1b rule 6).
 - **IC power.** A set decides the power of each IC whose supply it moves
   as a reload onto the new `V` does. An IC on constant supplies takes its
   `output_sag` power afresh at the new values (and back at a rollback):

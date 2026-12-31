@@ -2391,7 +2391,15 @@ impl<S: PartitionSolver, E: DeviceEvaluator> Kernel<S, E> {
             .map(|&(d, p, _)| (d, p, self.solver.param_value(d, p).expect("validate_params must run and succeed before apply_params_as_event")))
             .collect();
 
+        let caught_up = match self.solver.catch_up_to_edit(triples, self.time) {
+            Ok(caught_up) => caught_up,
+            Err(e) => {
+                self.roll_back(window);
+                return Err(KernelError::SolveFailed(e));
+            }
+        };
         let mut dirty: Vec<PartitionId> = self.solver.apply_params(triples);
+        dirty.extend(caught_up);
         // W2c: a voltage source's V is a source edge now.
         let (edge_dirty, edge_readers) = match self.solver.apply_source_params(triples, self.time) {
             Ok(edge) => edge,

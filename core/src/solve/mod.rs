@@ -499,6 +499,16 @@ pub trait PartitionSolver {
         Ok((Vec::new(), Vec::new()))
     }
 
+    /// Brings what a batch [`Self::apply_params`] is about to change to
+    /// `now` as the circuit stood until then: after an `advance_for` that
+    /// yielded, `now` lies inside a stepped partition's step. Returns the
+    /// partitions it brought, which must be re-solved. Default nothing: no
+    /// other solver steps.
+    fn catch_up_to_edit(&mut self, triples: &[(usize, usize, f64)], now: f64) -> Result<Vec<PartitionId>, String> {
+        let _ = (triples, now);
+        Ok(Vec::new())
+    }
+
     // ---- W1b step 2: dynamic partitions (closed-form/stepped) -------------
     //
     // Every method below is default-provided and a no-op/empty for a solver
@@ -1185,6 +1195,10 @@ impl PartitionSolver for Box<dyn PartitionSolver> {
 
     fn apply_source_params(&mut self, triples: &[(usize, usize, f64)], now: f64) -> Result<(Vec<PartitionId>, Vec<DeviceId>), String> {
         (**self).apply_source_params(triples, now)
+    }
+
+    fn catch_up_to_edit(&mut self, triples: &[(usize, usize, f64)], now: f64) -> Result<Vec<PartitionId>, String> {
+        (**self).catch_up_to_edit(triples, now)
     }
 
     fn arm_observer(&mut self, observer: Option<crate::observe::Observer>) {
@@ -7553,6 +7567,11 @@ impl PartitionSolver for PartitionedSolver {
     fn apply_source_params(&mut self, triples: &[(usize, usize, f64)], now: f64) -> Result<(Vec<PartitionId>, Vec<DeviceId>), String> {
         let routed = self.floating_route(triples);
         self.source_params_at(&routed, now)
+    }
+
+    fn catch_up_to_edit(&mut self, triples: &[(usize, usize, f64)], now: f64) -> Result<Vec<PartitionId>, String> {
+        let routed = self.floating_route(triples).into_owned();
+        self.catch_up_to_edit_at(&routed, now)
     }
 
     fn arm_observer(&mut self, observer: Option<crate::observe::Observer>) {
