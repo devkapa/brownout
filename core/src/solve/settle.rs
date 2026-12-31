@@ -2514,7 +2514,7 @@ impl PartitionedSolver {
                     // A failed junction is skipped by every KCL walk this solver
                     // runs; the zero law keeps the hub's direct-device sums from
                     // carrying its old current (W1f's `direct_at`).
-                    self.junctions[k].law = if failed { led::JunctionLaw { is: 0.0, ..base } } else { base };
+                    self.junctions[k].law = if failed { base.dead() } else { base };
                 }
                 if let (Some(law), Some(e)) = (law, self.slow_model.devs[i].led) {
                     for j in &mut self.led_devices[e].junctions {

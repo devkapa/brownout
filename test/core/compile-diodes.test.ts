@@ -56,15 +56,15 @@ describe("compileDiode (W3-D1)", () => {
 
   it("a bare part takes its only catalog candidate's specs: vf 0.7 / 0.3 and if_max 1 A, n the literal 1", () => {
     // Section 2.1.1: "a bare diode without a uid resolves to its only candidate and therefore gets if_max = 1".
-    expect(record("diode", {}).params).toEqual([0.7, 1, 1, 0, 0, 0]);
+    expect(record("diode", {}).params).toEqual([0.7, 1, 1, 0, 0, 0, 0]);
     const s = record("schottky_diode", {});
     expect(s.kindCode).toBe(36);
-    expect(s.params).toEqual([0.3, 1, 1, 0, 0, 0]);
+    expect(s.params).toEqual([0.3, 1, 1, 0, 0, 0, 0]);
   });
 
   it("an explicit but unknown catalogUid resolves no specs, so the literals apply: vf 0.7, iRated 0.1", () => {
-    expect(record("diode", {}, "no-such-part").params).toEqual([0.7, 1, 0.1, 0, 0, 0]);
-    expect(record("schottky_diode", {}, "no-such-part").params).toEqual([0.7, 1, 0.1, 0, 0, 0]);
+    expect(record("diode", {}, "no-such-part").params).toEqual([0.7, 1, 0.1, 0, 0, 0, 0]);
+    expect(record("schottky_diode", {}, "no-such-part").params).toEqual([0.7, 1, 0.1, 0, 0, 0, 0]);
   });
 
   it("carries the Is override (SPICE models) and burnt by JS truthiness", () => {

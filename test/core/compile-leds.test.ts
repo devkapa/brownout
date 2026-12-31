@@ -103,17 +103,17 @@ describe("compileLed — param precedence (core/README.md's LED and display reco
     const specsOnly = part("led1", "led", ["a", "k"], { color: "blue" });
     const { b, openKeys } = built(circuit([specsOnly]));
     const bySpecs = compileLed(b, openKeys, specsOnly);
-    expect(bySpecs).toMatchObject({ ok: true, params: [3, 2, 0.02, 0, 0, 0] });
+    expect(bySpecs).toMatchObject({ ok: true, params: [3, 2, 0.02, 0, 0, 0, 10] });
 
     const byParam = part("led2", "led", ["a", "k"], { color: "blue", vf: 2.5 });
     const b2 = built(circuit([byParam]));
     const withParam = compileLed(b2.b, b2.openKeys, byParam);
-    expect(withParam).toMatchObject({ ok: true, params: [2.5, 2, 0.02, 0, 0, 0] });
+    expect(withParam).toMatchObject({ ok: true, params: [2.5, 2, 0.02, 0, 0, 0, 10] });
 
     const literalOnly = part("led3", "led", ["a", "k"]);
     const b3 = built(circuit([literalOnly]));
     const literal = compileLed(b3.b, b3.openKeys, literalOnly);
-    expect(literal).toMatchObject({ ok: true, params: [1.8, 2, 0.02, 0, 0, 0] });
+    expect(literal).toMatchObject({ ok: true, params: [1.8, 2, 0.02, 0, 0, 0, 1.6] });
   });
 
   it("iRated: params over specs' if_max over the literal 0.02", () => {
@@ -134,35 +134,35 @@ describe("compileLed — param precedence (core/README.md's LED and display reco
 
     const bySpecs = part("led1", "led", ["a", "k"]); // only-candidate inference, no catalogUid needed
     const b1 = built(circuit([bySpecs]));
-    expect(compileLed(b1.b, b1.openKeys, bySpecs)).toMatchObject({ params: [1.8, 2, 0.05, 0, 0, 0] });
+    expect(compileLed(b1.b, b1.openKeys, bySpecs)).toMatchObject({ params: [1.8, 2, 0.05, 0, 0, 0, 0] });
 
     const byParam = part("led2", "led", ["a", "k"], { iRated: 0.1 });
     const b2 = built(circuit([byParam]));
-    expect(compileLed(b2.b, b2.openKeys, byParam)).toMatchObject({ params: [1.8, 2, 0.1, 0, 0, 0] });
+    expect(compileLed(b2.b, b2.openKeys, byParam)).toMatchObject({ params: [1.8, 2, 0.1, 0, 0, 0, 0] });
   });
 
   it("n: defaults to 2, overridden by params.n", () => {
     const defaulted = part("led1", "led", ["a", "k"]);
     const b1 = built(circuit([defaulted]));
-    expect(compileLed(b1.b, b1.openKeys, defaulted)).toMatchObject({ params: [1.8, 2, 0.02, 0, 0, 0] });
+    expect(compileLed(b1.b, b1.openKeys, defaulted)).toMatchObject({ params: [1.8, 2, 0.02, 0, 0, 0, 1.6] });
 
     const overridden = part("led2", "led", ["a", "k"], { n: 1 });
     const b2 = built(circuit([overridden]));
-    expect(compileLed(b2.b, b2.openKeys, overridden)).toMatchObject({ params: [1.8, 1, 0.02, 0, 0, 0] });
+    expect(compileLed(b2.b, b2.openKeys, overridden)).toMatchObject({ params: [1.8, 1, 0.02, 0, 0, 0, 1.6] });
   });
 
   it("Is/isSet: absent gives isSet 0, is 0; Is: 0 gives isSet 1, is 0; an authored Is is carried", () => {
     const absent = part("led1", "led", ["a", "k"]);
     const b1 = built(circuit([absent]));
-    expect(compileLed(b1.b, b1.openKeys, absent)).toMatchObject({ params: [1.8, 2, 0.02, 0, 0, 0] });
+    expect(compileLed(b1.b, b1.openKeys, absent)).toMatchObject({ params: [1.8, 2, 0.02, 0, 0, 0, 1.6] });
 
     const zero = part("led2", "led", ["a", "k"], { Is: 0 });
     const b2 = built(circuit([zero]));
-    expect(compileLed(b2.b, b2.openKeys, zero)).toMatchObject({ params: [1.8, 2, 0.02, 1, 0, 0] });
+    expect(compileLed(b2.b, b2.openKeys, zero)).toMatchObject({ params: [1.8, 2, 0.02, 1, 0, 0, 1.6] });
 
     const authored = part("led3", "led", ["a", "k"], { Is: 5e-9 });
     const b3 = built(circuit([authored]));
-    expect(compileLed(b3.b, b3.openKeys, authored)).toMatchObject({ params: [1.8, 2, 0.02, 1, 5e-9, 0] });
+    expect(compileLed(b3.b, b3.openKeys, authored)).toMatchObject({ params: [1.8, 2, 0.02, 1, 5e-9, 0, 1.6] });
   });
 
   it("burnt: JS truthiness — 1, true and the string \"0\" are burnt; 0 and absent are not", () => {
@@ -174,11 +174,11 @@ describe("compileLed — param precedence (core/README.md's LED and display reco
     ] as const) {
       const comp = part("led1", "led", ["a", "k"], { burnt: value });
       const b = built(circuit([comp]));
-      expect(compileLed(b.b, b.openKeys, comp)).toMatchObject({ params: [1.8, 2, 0.02, 0, 0, expected] });
+      expect(compileLed(b.b, b.openKeys, comp)).toMatchObject({ params: [1.8, 2, 0.02, 0, 0, expected, 1.6] });
     }
     const absent = part("led2", "led", ["a", "k"]);
     const b = built(circuit([absent]));
-    expect(compileLed(b.b, b.openKeys, absent)).toMatchObject({ params: [1.8, 2, 0.02, 0, 0, 0] });
+    expect(compileLed(b.b, b.openKeys, absent)).toMatchObject({ params: [1.8, 2, 0.02, 0, 0, 0, 1.6] });
   });
 });
 
@@ -262,7 +262,7 @@ describe("compileRgbLed / compileBicolorLed — vf/iRated ignore specs, ifMax do
     const comp = part("u1", "rgb_led", ["r_a", "g_a", "b_a", "com_k"]);
     const b = built(circuit([comp]));
     const result = compileRgbLed(b.b, b.openKeys, comp);
-    expect(result).toMatchObject({ ok: true, params: [1.8, 2.0, 3.0, 0.02, 0.03, 0] });
+    expect(result).toMatchObject({ ok: true, params: [1.8, 2.0, 3.0, 0.02, 0.03, 0, 0, 0, 0] });
     // The split the README calls out explicitly: iRated (specs-blind, 0.02)
     // differs from ifMax (specs-aware, 0.03) whenever iRated is unauthored.
     if (result.ok) {
@@ -274,7 +274,7 @@ describe("compileRgbLed / compileBicolorLed — vf/iRated ignore specs, ifMax do
     const withIRated = part("u2", "rgb_led", ["r_a", "g_a", "b_a", "com_k"], { iRated: 0.05 });
     const b2 = built(circuit([withIRated]));
     expect(compileRgbLed(b2.b, b2.openKeys, withIRated)).toMatchObject({
-      params: [1.8, 2.0, 3.0, 0.05, 0.05, 0],
+      params: [1.8, 2.0, 3.0, 0.05, 0.05, 0, 0, 0, 0],
     });
   });
 
@@ -295,7 +295,7 @@ describe("compileRgbLed / compileBicolorLed — vf/iRated ignore specs, ifMax do
     const comp = part("u1", "bicolor_led", ["a1", "a2", "k"]);
     const b = built(circuit([comp]));
     const result = compileBicolorLed(b.b, b.openKeys, comp);
-    expect(result).toMatchObject({ ok: true, params: [1.8, 2.0, 0.02, 0.03, 0] });
+    expect(result).toMatchObject({ ok: true, params: [1.8, 2.0, 0.02, 0.03, 0, 0, 0] });
     if (result.ok) {
       expect(result.params[CORE_BICOLOR_LED_PARAM.iRated]).not.toBe(result.params[CORE_BICOLOR_LED_PARAM.ifMax]);
     }
@@ -350,13 +350,13 @@ describe("compileSeg7 — vf/iRated from specs, no pin-count gate", () => {
 
     const comp = part("u1", "seg7_cc", ["a", "b", "c", "d", "e", "f", "g", "dp", "com", "com2"]);
     const b = built(circuit([comp]));
-    expect(compileSeg7(b.b, b.openKeys, comp)).toMatchObject({ ok: true, params: [2.5, 0.03] });
+    expect(compileSeg7(b.b, b.openKeys, comp)).toMatchObject({ ok: true, params: [2.5, 0.03, 0] });
   });
 
   it("falls back to the literal 2.0/0.02 with no specs and no params", () => {
     const comp = part("u1", "seg7_ca", ["a", "b", "c", "d", "e", "f", "g", "dp", "com", "com2"]);
     const b = built(circuit([comp]));
-    expect(compileSeg7(b.b, b.openKeys, comp)).toMatchObject({ ok: true, params: [2.0, 0.02] });
+    expect(compileSeg7(b.b, b.openKeys, comp)).toMatchObject({ ok: true, params: [2.0, 0.02, 19] });
   });
 
   it("params still win over specs", () => {
@@ -376,7 +376,7 @@ describe("compileSeg7 — vf/iRated from specs, no pin-count gate", () => {
       iRated: 0.04,
     });
     const b = built(circuit([comp]));
-    expect(compileSeg7(b.b, b.openKeys, comp)).toMatchObject({ ok: true, params: [1.9, 0.04] });
+    expect(compileSeg7(b.b, b.openKeys, comp)).toMatchObject({ ok: true, params: [1.9, 0.04, 0] });
   });
 
   it("has no pin-count gate: even with zero declared pins it compiles (every pin defaults to node 0, OPEN)", () => {
@@ -504,40 +504,40 @@ describe("channel slot table", () => {
 // ─────────────────────────────────────────────────────────────────────────
 
 describe("program round trip through decodeProgram", () => {
-  it("led: 2 pins, 6 params, empty blob", () => {
+  it("led: 2 pins, 7 params, empty blob", () => {
     const c = circuit([part("u1", "led", ["a", "k"])]);
     const compiled = compileOk(c);
     expect(() => decodeProgram(compiled.program)).not.toThrow();
     const dev = decodeProgram(compiled.program).devices[0]!;
     expect(dev.kindCode).toBe(CORE_KIND_CODE.led);
     expect(dev.pins).toHaveLength(2);
-    expect(dev.params).toHaveLength(6);
+    expect(dev.params).toHaveLength(7);
     expect(dev.blob).toHaveLength(0);
   });
 
-  it("rgb_led: 4 pins, 6 params, blob [channelBase]", () => {
+  it("rgb_led: 4 pins, 9 params, blob [channelBase]", () => {
     const c = circuit([part("u1", "rgb_led", ["r_a", "g_a", "b_a", "com_k"])]);
     const compiled = compileOk(c);
     expect(() => decodeProgram(compiled.program)).not.toThrow();
     const dev = decodeProgram(compiled.program).devices[0]!;
     expect(dev.kindCode).toBe(CORE_KIND_CODE.rgb_led);
     expect(dev.pins).toHaveLength(4);
-    expect(dev.params).toHaveLength(6);
+    expect(dev.params).toHaveLength(9);
     expect(dev.blob).toEqual([0]);
   });
 
-  it("bicolor_led: 3 pins, 5 params, blob [channelBase]", () => {
+  it("bicolor_led: 3 pins, 7 params, blob [channelBase]", () => {
     const c = circuit([part("u1", "bicolor_led", ["a1", "a2", "k"])]);
     const compiled = compileOk(c);
     expect(() => decodeProgram(compiled.program)).not.toThrow();
     const dev = decodeProgram(compiled.program).devices[0]!;
     expect(dev.kindCode).toBe(CORE_KIND_CODE.bicolor_led);
     expect(dev.pins).toHaveLength(3);
-    expect(dev.params).toHaveLength(5);
+    expect(dev.params).toHaveLength(7);
     expect(dev.blob).toEqual([0]);
   });
 
-  it("seg7_cc / seg7_ca: 10 pins, 2 params, blob [channelBase]", () => {
+  it("seg7_cc / seg7_ca: 10 pins, 3 params, blob [channelBase]", () => {
     for (const kind of ["seg7_cc", "seg7_ca"] as const) {
       const c = circuit([part("u1", kind, ["a", "b", "c", "d", "e", "f", "g", "dp", "com", "com2"])]);
       const compiled = compileOk(c);
@@ -545,7 +545,7 @@ describe("program round trip through decodeProgram", () => {
       const dev = decodeProgram(compiled.program).devices[0]!;
       expect(dev.kindCode).toBe(CORE_KIND_CODE[kind]);
       expect(dev.pins).toHaveLength(10);
-      expect(dev.params).toHaveLength(2);
+      expect(dev.params).toHaveLength(3);
       expect(dev.blob).toEqual([0]);
     }
   });
@@ -558,9 +558,9 @@ describe("program round trip through decodeProgram", () => {
 
 describe("CORE_LED_PARAM et al. — index sanity", () => {
   it("matches core/README.md's per-kind param tables", () => {
-    expect(CORE_LED_PARAM).toEqual({ vf: 0, n: 1, iRated: 2, isSet: 3, is: 4, burnt: 5 });
-    expect(CORE_RGB_LED_PARAM).toEqual({ vfR: 0, vfG: 1, vfB: 2, iRated: 3, ifMax: 4, burnt: 5 });
-    expect(CORE_BICOLOR_LED_PARAM).toEqual({ vf1: 0, vf2: 1, iRated: 2, ifMax: 3, burnt: 4 });
-    expect(CORE_SEG7_PARAM).toEqual({ vf: 0, iRated: 1 });
+    expect(CORE_LED_PARAM).toEqual({ vf: 0, n: 1, iRated: 2, isSet: 3, is: 4, burnt: 5, rs: 6 });
+    expect(CORE_RGB_LED_PARAM).toEqual({ vfR: 0, vfG: 1, vfB: 2, iRated: 3, ifMax: 4, burnt: 5, rsR: 6, rsG: 7, rsB: 8 });
+    expect(CORE_BICOLOR_LED_PARAM).toEqual({ vf1: 0, vf2: 1, iRated: 2, ifMax: 3, burnt: 4, rs1: 5, rs2: 6 });
+    expect(CORE_SEG7_PARAM).toEqual({ vf: 0, iRated: 1, rs: 2 });
   });
 });

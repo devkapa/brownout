@@ -679,14 +679,14 @@ not a non-volatile image.
 
   | Kind | Index: name = compiler expression | Classic |
   |---|---|---|
-  | `led` | `0 vf = Number(p.vf ?? specs?.vf ?? 1.8)`; `1 n = Number(p.n ?? 2)`; `2 iRated = Number(p.iRated ?? specs?.if_max ?? 0.02)`; `3 isSet = p.Is !== undefined ? 1 : 0`; `4 is = isSet ? Number(p.Is) : 0`; `5 burnt = p.burnt ? 1 : 0` (JS truthiness: the string `"0"` is burnt) | SC:358, 369-378 |
-  | `rgb_led` | `0 vfR = Number(p.vf_r ?? 1.8)`; `1 vfG = Number(p.vf_g ?? 2.0)`; `2 vfB = Number(p.vf_b ?? 3.0)`; `3 iRated = Number(p.iRated ?? 0.02)`; `4 ifMax = Number(p.iRated ?? specs?.if_max ?? 0.02)`; `5 burnt` as `led` | SC:615-628, SC:481 |
-  | `bicolor_led` | `0 vf1 = Number(p.vf1 ?? 1.8)`; `1 vf2 = Number(p.vf2 ?? 2.0)`; `2 iRated = Number(p.iRated ?? 0.02)`; `3 ifMax = Number(p.iRated ?? specs?.if_max ?? 0.02)`; `4 burnt` as `led` | SC:548-557, SC:481 |
-  | `seg7_cc`, `seg7_ca` | `0 vf = Number(p.vf ?? specs?.vf ?? 2.0)`; `1 iRated = Number(p.iRated ?? specs?.if_max ?? 0.02)` | DI:1208-1210 |
+  | `led` | `0 vf = Number(p.vf ?? specs?.vf ?? 1.8)`; `1 n = Number(p.n ?? 2)`; `2 iRated = Number(p.iRated ?? specs?.if_max ?? 0.02)`; `3 isSet = p.Is !== undefined ? 1 : 0`; `4 is = isSet ? Number(p.Is) : 0`; `5 burnt = p.burnt ? 1 : 0` (JS truthiness: the string `"0"` is burnt); `6 rs` (LEDs point 18), 0 for a diode | SC:358, 369-378 |
+  | `rgb_led` | `0 vfR = Number(p.vf_r ?? 1.8)`; `1 vfG = Number(p.vf_g ?? 2.0)`; `2 vfB = Number(p.vf_b ?? 3.0)`; `3 iRated = Number(p.iRated ?? 0.02)`; `4 ifMax = Number(p.iRated ?? specs?.if_max ?? 0.02)`; `5 burnt` as `led`; `6 rsR`, `7 rsG`, `8 rsB` (LEDs point 18) | SC:615-628, SC:481 |
+  | `bicolor_led` | `0 vf1 = Number(p.vf1 ?? 1.8)`; `1 vf2 = Number(p.vf2 ?? 2.0)`; `2 iRated = Number(p.iRated ?? 0.02)`; `3 ifMax = Number(p.iRated ?? specs?.if_max ?? 0.02)`; `4 burnt` as `led`; `5 rs1`, `6 rs2` (LEDs point 18) | SC:548-557, SC:481 |
+  | `seg7_cc`, `seg7_ca` | `0 vf = Number(p.vf ?? specs?.vf ?? 2.0)`; `1 iRated = Number(p.iRated ?? specs?.if_max ?? 0.02)`; `2 rs` (LEDs point 18) | DI:1208-1210 |
 
   - Precedence is §6.5's: params over specs over the literal for `led` and
     `seg7`; params over the literal only for the `rgb_led` and
-    `bicolor_led` stamps, which never read specs. `n` and the `Is` override
+    `bicolor_led` stamps, which read no value of their own part from specs. `n` and the `Is` override
     exist only on `led` (§6.3); the other kinds use `n = 2` and derive `Is`
     from `(Vf, iRated)` always.
   - `ifMax` is the Q-O24 damage limit (SC:481): `params.iRated ??
@@ -703,7 +703,7 @@ not a non-volatile image.
     `malformed:<componentId>:non-positive-n` when `led` param 1 is `<= 0`
     (classic then divides by `n·Vt = 0` or inverts the junction, and fails
     its solve). The reader repeats both rules (`-1`), plus `isSet` and
-    `burnt` in `{0, 1}` and `is = 0` when `isSet = 0`. Any other finite
+    `burnt` in `{0, 1}`, every series resistance `>= 0` and `is = 0` when `isSet = 0`. Any other finite
     value is accepted, `iRated <= 0` included (it gives `Is <= 0`; classic
     stamps it as is). Through W1f a plain `led` with an exact thermal
     identity was declined too (LEDs point 3); W1g lifts that decline (LED
@@ -4308,6 +4308,52 @@ citations are at `3b22a3e` ("Kind codes and records").
     `_railSens` and re-solved a nonlinear partition past 25 mV of rail
     drift, `pec3.mjs:478`).
 
+18. **Series resistance.** A junction with `rs > 0` is point 2's exponential
+    behind a resistance (the die, its contacts and its leads):
+    `I = Is * (exp((v - I * rs) / vtn) - 1)`, in both engines. `Vf` is the
+    terminal voltage at `iRated`, at every temperature, so
+    `Is = iRated * exp(-(vf - iRated * rs) / vtn)`; an `Is` override is the
+    junction's own. `rs = 0` is point 2 to the bit.
+    - **Closed form, no internal node.** With `k = Is * rs / vtn` and `omega`
+      the Wright omega function (`w + ln w = l`, `devices/omega.rs`,
+      `src/sim/engine/omega.ts`), `w = omega(v / vtn + k + ln k)`,
+      `I = w * vtn / rs - Is` and `gd = w / (rs * (1 + w))`. Below `l = -7`
+      (`I * rs` under a thousandth of `vtn`) the exponential times the
+      Lambert series, so `I(0)` is 0 to rounding (1e-29 A). One `ln` or one
+      `exp` per evaluation, two `ln` past `l = 17` (`I * rs` about 14 `vtn`). There is no `vSat`: `gd < 1 / rs` everywhere.
+    - `gd` rises with `v` and `I'' = gd / (vtn (1 + rs * g0)^2) <= gd / vtn`
+      (`g0` the junction's own slope), so the curvature bounds of a plain
+      junction hold as they are (`JunctionLaw::monotone_slope`,
+      `curve_vtn`).
+    - **The value.** `params.rs` (`rs_r`, `rs_g`, `rs_b`; `rs1`, `rs2`) as
+      authored. Else the library's `specs.rs` for the die. The voltage tells
+      the material first: the choice is among the library `led`s within 0.5 V
+      of `vf`, by the nearest hue and then the nearest `vf` (the nearest `vf`
+      alone when none is in reach, or the colour is missing or not known).
+      Hue and not name, since one colour has many: "amber", `#ff8800` and a
+      drawing's tint of it. An `led`'s own part, named by `catalogUid`, is
+      kept while it is in reach and within 15 degrees of its hue, or either
+      colour is not known. An Inspector recolours an LED by its params alone, so its uid
+      does not say what it is. The channels of an `rgb_led` (red, green,
+      blue) and a `bicolor_led` (`color1`, `color2`) are looked up as `led`s,
+      and their own part's `rs` is not read; a `seg7` has its own part's.
+    - The library's value is times `if_max / iRated`: a part re-rated by
+      `iRated` is a die of another area, and `Is` scales with that area
+      already. At most half of `vf` is across it at `iRated`. A named part
+      without one has 0 while its colour and `vf` are its own. Both engines resolve it in
+      `src/sim/engine/led-resistance.ts`, and the record carries the result.
+    - **The catalog's values** are fits of `V(I) = V20 + vtn ln(I / 20 mA) +
+      rs (I - 20 mA)`, `n = 2`, to typical datasheet curves; for each part,
+      the sheet of its colour with the nearest `Vf` at 20 mA. Red (1.8 V) 1.6
+      ohm: AlGaAs, Broadcom HDSP-4603, 2.0 V at 100 mA. Yellow and amber (2.1
+      and 2.0 V) 3.7: AlInGaP, Broadcom HSMA-A4xx, 2.08 V to 2.285 V at 60 mA.
+      Green (2.0 V) 5.8: yellow-green, Jiuzhou JZD050105G, 2.54 V at 100 mA.
+      Blue and white (3.0 and 3.2 V) 10: InGaN, Avago ASMB-MTB0, 3.13 V to
+      3.955 V at 100 mA. 7-segment (2.0 V) 19: high-efficiency red, Broadcom
+      5082-761x, 2.10 V to 3.48 V at 90 mA. Older GaP and GaAsP dice (Vf 2.2
+      to 2.3 V) measure 14 to 23.
+    - **Not modelled**: the drift of `rs` with temperature.
+
 ## Kernel semantics: NE555 (W1e)
 
 References are to spec chapter 5, classic's `ne555Model` (DI:178-308) and
@@ -7901,7 +7947,7 @@ Constants:
      per step, so the core's trip times are the analytic ones. Probe F,
      classic on the harness host: the resistor at 2× latches at 1.0017965 s
      against 1.0 analytic; the fuse at 2× at 0.1017965 s against 0.1; the
-     LED overdrive at 2.7066605 s, a 64 µs step end, against 2.7066528 s. The
+     LED overdrive at 2.8366189 s, a step end, against 2.8366181 s. The
      core is held to the analytic time and classic's is recorded (Q-O31).
 
 6. **`resistor_overload`** (PA:95-159; §7.2.5).
@@ -7934,9 +7980,16 @@ Constants:
    - Record: `value = peakI` at the latch, `limit = ifMax`, `pin = −1`.
      `params.burnt` is never written (`failure-states.test.ts:192-226`).
    - Effect: point 12.
+   - Against datasheets: every rated pulse is far inside the rule. 1 A for 10
+     us (Vishay TLHR5400) uses 0.1 % of the threshold, 600 mA for 300 us
+     (Broadcom AlGaAs) 1.1 %, 155 mA for 100 us (Kingbright WP7113SRD) 0.02
+     %. The rule itself opens at 9.6 ms at 1 A and 2.4 ms at 2 A, an I2t of
+     about 0.01 A2s. Datasheets do not say when a die fails; heat flowing
+     into a 0.25 mm die puts a 300 K rise at about 2 ms at 1 A and 0.2 ms at
+     2 A, so above 1 A the rule is lenient by 5 to 10 times.
    - Probe F `ledOver`: a red LED (no uid, `vf` 1.8, `if_max` 0.02) on 50 Ω
-     from 5 V carries 62.824 mA, `r = 3.1412`, rate 8.8670/s, and latches at
-     2.7066528 s analytic.
+     from 5 V carries 61.517 mA, `r = 3.0758`, rate 8.4608/s, and latches at
+     2.8366181 s analytic (2.7066528 s with `rs = 0`).
 
 8. **`fuse_tripped`** (PA:690-750; §7.8; W1g Q3).
    - Rate `max(0, (I/iRating)² − 1)` with `I = |ΔV|/rNormal`, recovery
@@ -8354,7 +8407,7 @@ Constants:
        - fuse at 2× (1 A, `iRating` 0.5): analytic 0.1 s; classic 0.1018 s;
        - PTC at 2× hold (1 A, `iHold` 0.5): trip analytic 0.1 s, classic
          0.1018 s; at 0.5 V, recovery 2.0 s after the trip;
-       - LED overdrive: analytic 2.7066528 s; classic 2.7066605 s;
+       - LED overdrive: analytic 2.8366181 s; classic 2.8366189 s;
        - 74LS00 1Y into 100 Ω: classic and core both latch at 1e-8, value
          1.9512195 V, limit 2.0;
        - the capacitive edge (probe C at 100 pF): LOW edges latch, HIGH edges

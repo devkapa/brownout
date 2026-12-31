@@ -53,6 +53,7 @@ pub mod ics;
 pub(crate) mod jfet;
 pub(crate) mod kernel;
 pub mod led;
+pub mod omega;
 pub(crate) mod mosfet;
 pub(crate) mod opto;
 pub mod passives;

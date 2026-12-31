@@ -16,6 +16,7 @@
  * trajectories stay byte-identical.
  */
 
+import { lambertRatio, wrightOmega } from "./omega.js";
 import type { MnaStampSurface } from "./linear-system.js";
 
 export function stampResistor(mna: MnaStampSurface, i: number, j: number, R: number): void {
@@ -699,6 +700,7 @@ export function stampDiodeShockley(
   n = 1.0,
   Vt = 0.02585,
   vSatOverride?: number,
+  Rs = 0,
 ): number {
   const VtN = n * Vt;
 
@@ -709,9 +711,10 @@ export function stampDiodeShockley(
   // from converging past the forward-voltage knee.
   const vSat = vSatOverride ?? (40 * VtN);
   const v = vPrev > vSat ? vSat : vPrev;
-  const e = Math.exp(v / VtN);
-  const gd = (Is * e) / VtN; // = (id + Is) / VtN
-  const id = shockleyDiodeCurrent(vPrev, Is, n, Vt, vSat);
+  const [id, gd] = Rs > 0
+    ? resistiveJunction(vPrev, Is, VtN, Rs)
+    // gd = (id + Is) / VtN
+    : [shockleyDiodeCurrent(vPrev, Is, n, Vt, vSat), (Is * Math.exp(v / VtN)) / VtN];
 
   // Minimum conductance across the diode — without this, a deeply
   // reverse-biased diode has g_d ≈ 0 and creates a floating node.
@@ -751,14 +754,47 @@ export function stampDiodeShockley(
  * Used by SimEngine to turn catalog Vf/iRated values into a Shockley
  * saturation current so the Newton stamp stays self-consistent with
  * whatever the user typed in the Inspector.
+ *
+ * `Vf` is the terminal voltage, so behind a series resistance `Rs` the
+ * junction itself is anchored `iRated * Rs` below it.
  */
 export function shockleyIsFromVf(
   Vf: number,
   iRated = 0.02,
   n = 1.0,
   Vt = 0.02585,
+  Rs = 0,
 ): number {
-  return iRated * Math.exp(-Vf / (n * Vt));
+  return iRated * Math.exp(-(Vf - iRated * Rs) / (n * Vt));
+}
+
+/**
+ * `[i, di/dv]` of a Shockley junction behind a series resistance (an LED's
+ * die, contacts and leads; core/README.md, LEDs point 18), GMIN excluded:
+ *
+ *   i = Is * (exp((v - i * Rs) / VtN) - 1)
+ *   i + Is = (VtN / Rs) * omega((v + Is * Rs) / VtN + ln(Is * Rs / VtN))
+ *
+ * No exponential guard: the resistance holds the slope under `1 / Rs`. The
+ * core's `JunctionLaw::resistive_eval` is the same arithmetic.
+ */
+export function resistiveJunction(
+  v: number,
+  Is: number,
+  VtN: number,
+  Rs: number,
+): [number, number] {
+  const k = (Is * Rs) / VtN;
+  const a = (v + Is * Rs) / VtN;
+  const l = a + Math.log(k);
+  if (l >= -7) {
+    const w = wrightOmega(l);
+    return [(w * VtN) / Rs - Is, w / (Rs * (1 + w))];
+  }
+  const e = Math.exp(a);
+  const y = k * e;
+  const c = lambertRatio(y);
+  return [Is * (e * c - 1), (Is * e * c) / (VtN * (1 + y * c))];
 }
 
 /**
@@ -775,8 +811,10 @@ export function shockleyDiodeCurrent(
   n = 1,
   Vt = 0.02585,
   vSatOverride?: number,
+  Rs = 0,
 ): number {
   const thermalScale = n * Vt;
+  if (Rs > 0) return resistiveJunction(voltage, Is, thermalScale, Rs)[0];
   const vSat = vSatOverride ?? 40 * thermalScale;
   const clampedVoltage = Math.min(voltage, vSat);
   const exponential = Math.exp(clampedVoltage / thermalScale);

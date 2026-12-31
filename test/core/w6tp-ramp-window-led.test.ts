@@ -41,15 +41,15 @@ describe("a supply ramping through a 74LS04's power window lights the LED inside
   // chip's draw dropping 22 ohm x I, at about 6.0 V (3.667 ms).
   //
   // At the lower edge a powered chip draws about 6.9 mA, which pulls its own
-  // supply 0.15 V under the edge: for a source between 4.275 V and 4.4267 V
-  // (2.9 ms to 2.9672 ms) no state is consistent. Classic has none, fails every
+  // supply 0.15 V under the edge: for a source between 4.275 V and 4.4275 V
+  // (2.9 ms to 2.9678 ms) no state is consistent. Classic has none, fails every
   // host step that ends in that band, and lights only at the first accepted step
   // past it, so its instant is a function of the host's step grid (3.0975 ms
   // on the case's 295 us grid, 2.9674 ms as the step goes to zero). The core
   // slides along the edge (README, "The slide", R92): the chip is powered with
   // its drive scaled so that its supply sits at 4.275 V, and the LED's current
   // is the whole of the 22 ohm feed's:  I = (src - 4.275) / 22, rising from 0 at
-  // 2.9 ms to 6.88 mA at the band's top, where the powered branch takes over.
+  // 2.9 ms to 6.93 mA at the band's top, where the powered branch takes over.
   const ramp = (): SimCircuit => ({
     components: [
       part("source", "pulse_gen", ["pos", "neg"], { v1: 0, v2: 9, td: 1e-3, tr: 4e-3, tf: 4e-3, pw: 0.02, per: 0.05 }, "pulse-source"),
@@ -116,7 +116,7 @@ describe("a supply ramping through a 74LS04's power window lights the LED inside
     for (const s of samples.filter((x) => x.sup < LOW_EDGE - 1e-6 || x.src > 6.1)) expect(s.i).toBeLessThan(1e-9);
     // Well inside the window the LED is bright: 6 mA or more from 4.43 V of supply on.
     for (const s of samples.filter((x) => x.sup > 4.45 && x.sup < 5.7)) expect(s.i).toBeGreaterThan(6e-3);
-    // The brightest sample is the one just under the upper edge (9.76 mA at 3.66 ms).
+    // The brightest sample is the one just under the upper edge (9.81 mA at 3.66 ms).
     if (h <= 1e-5) expect(Math.max(...samples.map((s) => s.i))).toBeGreaterThan(9.7e-3);
   });
 
@@ -146,9 +146,10 @@ describe("a supply ramping through a 74LS04's power window lights the LED inside
 
   it("agrees with classic's readings at classic's own instants, 3.0975 ms and 3.3925 ms (the step grid is what differs)", () => {
     // Classic, 295 us steps with the step that ends in the band halved (probe
-    // L2 of W6TP): 7.467 mA at 3.0975 ms and 8.722 mA at 3.3925 ms.
+    // L2 of W6TP), and by hand: s = src - 22 I = I (s / 32 mA + 220) + V_led,
+    // V_led = 1.9 + 1.6 (I - 20 mA) + 2 Vt ln(I / 20 mA).
     const [a, b] = run(0, [2.655e-3, 2.8025e-3, 3.0975e-3, 3.3925e-3]).slice(2);
-    expect(Math.abs(a!.i - 7.467e-3)).toBeLessThanOrEqual(w0i(7.467e-3));
-    expect(Math.abs(b!.i - 8.722e-3)).toBeLessThanOrEqual(w0i(8.722e-3));
+    expect(Math.abs(a!.i - 7.519e-3)).toBeLessThanOrEqual(w0i(7.519e-3));
+    expect(Math.abs(b!.i - 8.767e-3)).toBeLessThanOrEqual(w0i(8.767e-3));
   });
 });

@@ -623,8 +623,8 @@ export const CORE_EEPROM_SIZE: Readonly<Record<string, number>> = { "28c16": 204
  * `rgb_param`, `bicolor_param`, `seg7_param`). `led` carries no `ifMax`: its damage limit resolves
  * exactly as `iRated` does. `seg7` has no `burnt` and no damage limit (Q-O22).
  */
-export const CORE_LED_PARAM = { vf: 0, n: 1, iRated: 2, isSet: 3, is: 4, burnt: 5 } as const;
-export const CORE_LED_PARAM_COUNT = 6;
+export const CORE_LED_PARAM = { vf: 0, n: 1, iRated: 2, isSet: 3, is: 4, burnt: 5, rs: 6 } as const;
+export const CORE_LED_PARAM_COUNT = 7;
 /** W3-D2: `zener_diode` and `tvs_diode` params (core/src/kinds.rs `zener_param`). */
 export const CORE_ZENER_PARAM = { vf: 0, n: 1, iRated: 2, vz: 3, izKnee: 4, bidirectional: 5, burnt: 6 } as const;
 export const CORE_ZENER_PARAM_COUNT = 7;
@@ -634,12 +634,12 @@ export const CORE_BJT_PARAM_COUNT = 7;
 /** MOS params (W3-T2; core/src/kinds.rs `mos_param`): pins D, G, S positional, no blob. `iCMax` 0: no rating. */
 export const CORE_MOS_PARAM = { vto: 0, k: 1, lambda: 2, cgs: 3, cgd: 4, bodyDiodeVf: 5, iCMax: 6 } as const;
 export const CORE_MOS_PARAM_COUNT = 7;
-export const CORE_RGB_LED_PARAM = { vfR: 0, vfG: 1, vfB: 2, iRated: 3, ifMax: 4, burnt: 5 } as const;
-export const CORE_RGB_LED_PARAM_COUNT = 6;
-export const CORE_BICOLOR_LED_PARAM = { vf1: 0, vf2: 1, iRated: 2, ifMax: 3, burnt: 4 } as const;
-export const CORE_BICOLOR_LED_PARAM_COUNT = 5;
-export const CORE_SEG7_PARAM = { vf: 0, iRated: 1 } as const;
-export const CORE_SEG7_PARAM_COUNT = 2;
+export const CORE_RGB_LED_PARAM = { vfR: 0, vfG: 1, vfB: 2, iRated: 3, ifMax: 4, burnt: 5, rsR: 6, rsG: 7, rsB: 8 } as const;
+export const CORE_RGB_LED_PARAM_COUNT = 9;
+export const CORE_BICOLOR_LED_PARAM = { vf1: 0, vf2: 1, iRated: 2, ifMax: 3, burnt: 4, rs1: 5, rs2: 6 } as const;
+export const CORE_BICOLOR_LED_PARAM_COUNT = 7;
+export const CORE_SEG7_PARAM = { vf: 0, iRated: 1, rs: 2 } as const;
+export const CORE_SEG7_PARAM_COUNT = 3;
 
 /**
  * The battery record's params, in order (core/README.md, "Battery record"; core/src/kinds.rs `battery_param`).

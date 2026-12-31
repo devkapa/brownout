@@ -1966,6 +1966,11 @@ impl StaticPartitionSolver {
                     key.extend_from_slice(&x.to_bits().to_le_bytes());
                 }
             }
+            // A series resistance (LEDs point 18); `k` follows from it.
+            if let led::LawForm::Resistive(s) = j.law.form {
+                key.push(3);
+                key.extend_from_slice(&s.r.to_bits().to_le_bytes());
+            }
         }
     }
 

@@ -940,6 +940,7 @@
       "electrical_specs": {
         "vf": 1.8,
         "if_max": 0.02,
+        "rs": 1.6,
         "p_max": 0.075,
         "thermal": {
           "r_theta_ja_c_per_w": 560,
@@ -1022,6 +1023,7 @@
       "electrical_specs": {
         "vf": 2,
         "if_max": 0.02,
+        "rs": 5.8,
         "p_max": 0.075,
         "thermal": {
           "r_theta_ja_c_per_w": 560,
@@ -1104,6 +1106,7 @@
       "electrical_specs": {
         "vf": 3,
         "if_max": 0.02,
+        "rs": 10,
         "p_max": 0.075,
         "thermal": {
           "r_theta_ja_c_per_w": 560,
@@ -1190,6 +1193,7 @@
       "electrical_specs": {
         "vf": 3.2,
         "if_max": 0.02,
+        "rs": 10,
         "p_max": 0.075,
         "thermal": {
           "r_theta_ja_c_per_w": 560,
@@ -1275,6 +1279,7 @@
       "electrical_specs": {
         "vf": 2.1,
         "if_max": 0.02,
+        "rs": 3.7,
         "p_max": 0.075,
         "thermal": {
           "r_theta_ja_c_per_w": 560,
@@ -1360,6 +1365,7 @@
       "electrical_specs": {
         "vf": 2,
         "if_max": 0.02,
+        "rs": 3.7,
         "p_max": 0.075,
         "thermal": {
           "r_theta_ja_c_per_w": 560,
@@ -6455,6 +6461,7 @@
       "electrical_specs": {
         "vf": 2,
         "if_max": 0.02,
+        "rs": 19,
         "vf_tol": 0.05
       },
       "bom": {
@@ -6574,6 +6581,7 @@
       "electrical_specs": {
         "vf": 2,
         "if_max": 0.02,
+        "rs": 19,
         "vf_tol": 0.05
       },
       "bom": {

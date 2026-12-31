@@ -3727,6 +3727,11 @@ fn junction_current_bounded(law: &led::JunctionLaw) -> bool {
     if !(law.vtn > 0.0 && law.vtn.is_finite() && law.is.is_finite() && law.vsat.is_finite()) {
         return false;
     }
+    // Behind a series resistance the whole voltage would have to be across it
+    // (LEDs point 18).
+    if let led::LawForm::Resistive(s) = law.form {
+        return s.k.is_finite() && 2.0 * LAZY_V_LIMIT / s.r + law.is.abs() + led::GMIN_D * 2.0 * LAZY_V_LIMIT <= LAZY_I_LIMIT;
+    }
     let e_sat = (law.vsat / law.vtn).exp();
     let span = 2.0 * LAZY_V_LIMIT + law.vsat.abs();
     let mut bound = law.is.abs() * (e_sat + 1.0) + (law.is.abs() * e_sat / law.vtn) * span + led::GMIN_D * 2.0 * LAZY_V_LIMIT;

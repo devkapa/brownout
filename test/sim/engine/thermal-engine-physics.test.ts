@@ -143,7 +143,8 @@ function ledCircuit(exactIdentity: boolean): SimCircuit {
 function failedOpenLedCircuit(): SimCircuit {
   return {
     components: [
-      source("supply", 2),
+      // 5 V straight across it: 1.9 A, limited by the LED's own 1.6 ohm.
+      source("supply", 5),
       {
         id: "led",
         kind: "led",
@@ -311,7 +312,7 @@ describe("engine package thermal coupling", () => {
     expect(failed.targetTemperatureC).toBe(25);
     expect(failed.temperatureC).toBeLessThan(temperatureAtFailure);
 
-    engine.step(20);
+    engine.step(40);
     expect(engine.getThermalState("led")!.temperatureC).toBeCloseTo(25, 3);
   });
 });

@@ -19,6 +19,7 @@
 
 use crate::kinds::{self, bicolor_param, led_param, rgb_param};
 use crate::program::{Device, PIN_FLAG_OPEN};
+use super::omega::{lambert_ratio, omega};
 
 /// Boltzmann constant over electron charge, V/K (classic's `K_B_OVER_Q`,
 /// SE:109).
@@ -92,6 +93,22 @@ pub enum LawForm {
     /// The bidirectional TVS (SC:235-270): two knees, at `+vz` and `-vz`, with
     /// no forward Shockley term (`is` is 0 and unused).
     Symmetric(Knee),
+    /// A Shockley junction behind a series resistance (LEDs point 18): an
+    /// LED's die, contacts and leads. No guard: the resistance itself holds
+    /// the slope under `1 / r`, so `vsat` is unused by the law.
+    Resistive(Series),
+}
+
+/// A junction's series resistance and what its closed form reads:
+/// `I + Is = (vtn / r) omega(v / vtn + l0)`, `k = Is r / vtn`,
+/// `l0 = k + ln k`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Series {
+    pub r: f64,
+    pub k: f64,
+    pub l0: f64,
+    /// `vtn / r`: the current that drops `vtn` across `r`.
+    pub i_vtn: f64,
 }
 
 /// A breakdown knee: `iz_knee * exp(min(arg, vsatz) / vtnz)` plus the
@@ -130,6 +147,50 @@ impl JunctionLaw {
         };
         let vsat = (40.0 * vtn).max(vf + 5.0 * vtn).min(80.0 * vtn);
         JunctionLaw { vtn, is, vsat, form: LawForm::Shockley }
+    }
+
+    /// An LED's law with the series resistance `r` (LEDs point 18), 0 for
+    /// none. `Vf` stays the terminal voltage at `i_rated`, so the junction
+    /// itself is anchored `i_rated r` below it; an `Is` override is the
+    /// junction's own, as in SPICE.
+    pub fn at_with_r(vf25: f64, i_rated: f64, n: f64, is_override: Option<f64>, r: f64, t_c: f64) -> JunctionLaw {
+        let base = JunctionLaw::at(vf25, i_rated, n, is_override, t_c);
+        if !(r > 0.0) {
+            return base;
+        }
+        let is = match is_override {
+            Some(_) => base.is,
+            None => i_rated * (-(junction_forward_voltage(vf25, t_c) - i_rated * r) / base.vtn).exp(),
+        };
+        let k = is * r / base.vtn;
+        JunctionLaw { is, form: LawForm::Resistive(Series { r, k, l0: k + k.ln(), i_vtn: base.vtn / r }), ..base }
+    }
+
+    /// The law of a junction that has failed open: no current at any voltage.
+    pub fn dead(&self) -> JunctionLaw {
+        match self.form {
+            LawForm::Resistive(_) => JunctionLaw::shockley(self.vtn, 0.0, self.vsat),
+            _ => JunctionLaw { is: 0.0, ..*self },
+        }
+    }
+
+    /// `(i, g)` of the resistive form, GMIN excluded.
+    #[inline]
+    fn resistive_eval(&self, s: &Series, v: f64) -> (f64, f64) {
+        let x = v / self.vtn;
+        let l = x + s.l0;
+        if l >= -7.0 {
+            let w = omega(l);
+            (w * s.i_vtn - self.is, w / (s.r + s.r * w))
+        } else {
+            // The resistance drops under a thousandth of `vtn`: the
+            // exponential and its correction, so `I(0)` is 0 to rounding and
+            // a dark LED costs one `exp`.
+            let e = (x + s.k).exp();
+            let y = s.k * e;
+            let c = lambert_ratio(y);
+            (self.is * (e * c - 1.0), self.is * e * c / (self.vtn * (1.0 + y * c)))
+        }
     }
 
     /// A Shockley law from its three constants (test kernels and probes).
@@ -182,6 +243,7 @@ impl JunctionLaw {
                 let (i_n, g_n) = k.eval(-(v + k.vz));
                 (i_p - i_n, g_p + g_n)
             }
+            LawForm::Resistive(s) => self.resistive_eval(&s, v),
             LawForm::Shockley => unreachable!(),
         }
     }
@@ -222,12 +284,23 @@ impl JunctionLaw {
                 let (gn_lo, gn_hi) = (k.eval(-(hi + k.vz)).1, k.eval(-(lo + k.vz)).1);
                 (gp_lo + gn_lo, gp_hi + gn_hi)
             }
+            LawForm::Resistive(_) => (self.breakdown_slope(lo), self.breakdown_slope(hi)),
             LawForm::Shockley => unreachable!(),
         }
     }
 
     #[inline(never)]
     fn breakdown_current_floor(&self, lo: f64, hi: f64) -> f64 {
+        if let LawForm::Resistive(_) = self.form {
+            // Zero at 0 V: one end's current is enough.
+            return if lo >= 0.0 {
+                self.breakdown_current(lo)
+            } else if hi <= 0.0 {
+                -self.breakdown_current(hi)
+            } else {
+                0.0
+            };
+        }
         let (i_lo, i_hi) = (self.current(lo), self.current(hi));
         if i_lo >= 0.0 {
             i_lo
@@ -239,6 +312,24 @@ impl JunctionLaw {
     }
 
     #[inline(never)]
+    fn breakdown_slope_range_floor(&self, lo: f64, hi: f64) -> (f64, f64, f64) {
+        if let LawForm::Resistive(s) = &self.form {
+            // Each end's current comes with its slope.
+            let ((i_lo, g_lo), (i_hi, g_hi)) = (self.resistive_eval(s, lo), self.resistive_eval(s, hi));
+            let i_min = if lo >= 0.0 {
+                i_lo
+            } else if hi <= 0.0 {
+                -i_hi
+            } else {
+                0.0
+            };
+            return (g_lo, g_hi, i_min);
+        }
+        let (g_lo, g_hi) = self.breakdown_slope_range(lo, hi);
+        (g_lo, g_hi, self.breakdown_current_floor(lo, hi))
+    }
+
+    #[inline(never)]
     fn breakdown_companion(&self, v_prev: f64) -> (f64, f64, f64) {
         // Classic's `g = gFwd + gRev + GMIN_D`, `ieq = id - (gFwd + gRev) v`.
         // INT3: the current rides along for W3-T2f's KCL check.
@@ -246,10 +337,11 @@ impl JunctionLaw {
         (gd + GMIN_D, id - gd * v_prev, id)
     }
 
-    /// Whether the slope rises with `v` everywhere (the Shockley law); a
+    /// Whether the slope rises with `v` everywhere (the Shockley law, with
+    /// or without a series resistance); a
     /// breakdown law's slope falls through its reverse knee.
     pub fn monotone_slope(&self) -> bool {
-        matches!(self.form, LawForm::Shockley)
+        matches!(self.form, LawForm::Shockley | LawForm::Resistive(_))
     }
 
     /// Bounds on the slope over `[lo, hi]` (`lo <= hi`). The forward and the
@@ -284,8 +376,7 @@ impl JunctionLaw {
     #[inline(always)]
     pub fn slope_range_floor(&self, lo: f64, hi: f64) -> (f64, f64, f64) {
         if !matches!(self.form, LawForm::Shockley) {
-            let (g_lo, g_hi) = self.breakdown_slope_range(lo, hi);
-            return (g_lo, g_hi, self.breakdown_current_floor(lo, hi));
+            return self.breakdown_slope_range_floor(lo, hi);
         }
         let (g_lo, g_hi) = (self.slope(lo), self.slope(hi));
         let i_min = if lo >= 0.0 {
@@ -300,20 +391,23 @@ impl JunctionLaw {
 
     /// The voltage scale of the law's curvature: `|I''| <= |I'| / curve_vtn`
     /// everywhere (each exponential's own `I'' = I' / VtN`, and 0 on its
-    /// tangent). `vtn` for the Shockley law.
+    /// tangent). `vtn` for the Shockley law; behind a resistance
+    /// `I'' = I' / (vtn (1 + r gd)^2)`, less still.
     pub fn curve_vtn(&self) -> f64 {
         match self.form {
-            LawForm::Shockley => self.vtn,
+            LawForm::Shockley | LawForm::Resistive(_) => self.vtn,
             LawForm::Breakdown(k) => self.vtn.min(k.vtnz),
             LawForm::Symmetric(k) => k.vtnz,
         }
     }
 
     /// The voltage scale of the law's rounding (`ulps * g * (scale + |v|)`):
-    /// `vtn` for the Shockley law; a knee's argument `v -+ vz` adds `vz`.
+    /// `vtn` for the Shockley law; a knee's argument `v -+ vz` adds `vz`, and
+    /// the resistive form's adds `l0`.
     pub fn eval_scale(&self) -> f64 {
         match self.form {
             LawForm::Shockley => self.vtn,
+            LawForm::Resistive(s) => self.vtn * (1.0 + if s.l0.is_finite() { s.l0.abs() } else { 0.0 }),
             LawForm::Breakdown(k) | LawForm::Symmetric(k) => self.vtn.max(k.vtnz) + k.vz.abs(),
         }
     }
@@ -341,7 +435,21 @@ impl JunctionLaw {
     ///
     /// A breakdown form (W3-D2) is differenced as `current` gives it: the
     /// closed forms above are the Shockley form's alone (INT2).
+    ///
+    /// The resistive form's difference is its own equation's root,
+    /// `vtn ln(1 + d / (I(b) + Is)) + r d = a - b`: one Newton step from the
+    /// plain difference, which is already within rounding of `I`.
     pub fn current_change(&self, a: f64, b: f64) -> f64 {
+        if let LawForm::Resistive(s) = self.form {
+            let ib = self.current(b);
+            let j = ib + self.is;
+            let d = self.current(a) - ib;
+            if !(j > 0.0 && d.abs() < 0.5 * j) {
+                return d;
+            }
+            let f = self.vtn * (d / j).ln_1p() + s.r * d - (a - b);
+            return d - f / (self.vtn / (j + d) + s.r);
+        }
         if !matches!(self.form, LawForm::Shockley) {
             return self.current(a) - self.current(b);
         }
@@ -438,12 +546,20 @@ pub(crate) fn is_open(device: &Device, pin_index: usize) -> bool {
     device.pins[pin_index].flags & PIN_FLAG_OPEN != 0
 }
 
+/// The series resistance at `index`, 0 for a record that stops before it.
+pub(crate) fn series_r(params: &[f64], index: usize) -> f64 {
+    params.get(index).copied().unwrap_or(0.0)
+}
+
 /// A plain `led`'s law at `t_c` from its resolved params (LEDs point 2). One
 /// body for the load-time law in [`junctions`] and W1g's held-temperature law
 /// in [`led_law_at`], so the two cannot drift apart.
+///
+/// The record's `RS` is its last param, and 0 where a record has none: a test
+/// that builds a device by hand keeps the plain law.
 fn led_law(params: &[f64], t_c: f64) -> JunctionLaw {
     let is_override = if params[led_param::IS_SET] != 0.0 { Some(params[led_param::IS]) } else { None };
-    JunctionLaw::at(params[led_param::VF], params[led_param::I_RATED], params[led_param::N], is_override, t_c)
+    JunctionLaw::at_with_r(params[led_param::VF], params[led_param::I_RATED], params[led_param::N], is_override, series_r(params, led_param::RS), t_c)
 }
 
 /// The law of a plain `led` at a held junction temperature `t_c` (W1g point 4:
@@ -474,10 +590,10 @@ pub fn junctions(device_index: usize, device: &Device, ambient_c: f64) -> Vec<Ju
             }
             // Pins by id, record-layout table: r_a(0), g_a(1), b_a(2), com_k(3).
             let com_k = device.pins[3].node;
-            [(0usize, rgb_param::VF_R), (1, rgb_param::VF_G), (2, rgb_param::VF_B)]
+            [(0usize, rgb_param::VF_R, rgb_param::RS_R), (1, rgb_param::VF_G, rgb_param::RS_G), (2, rgb_param::VF_B, rgb_param::RS_B)]
                 .into_iter()
-                .map(|(channel, vf_idx)| {
-                    let law = JunctionLaw::at(p[vf_idx], p[rgb_param::I_RATED], N_LED, None, ambient_c);
+                .map(|(channel, vf_idx, rs_idx)| {
+                    let law = JunctionLaw::at_with_r(p[vf_idx], p[rgb_param::I_RATED], N_LED, None, series_r(p, rs_idx), ambient_c);
                     Junction { device: device_index, channel, anode: device.pins[channel].node, cathode: com_k, law }
                 })
                 .collect()
@@ -489,10 +605,10 @@ pub fn junctions(device_index: usize, device: &Device, ambient_c: f64) -> Vec<Ju
             }
             // Pins by id, record-layout table: a1(0), a2(1), k(2).
             let k = device.pins[2].node;
-            [(0usize, bicolor_param::VF1), (1, bicolor_param::VF2)]
+            [(0usize, bicolor_param::VF1, bicolor_param::RS1), (1, bicolor_param::VF2, bicolor_param::RS2)]
                 .into_iter()
-                .map(|(channel, vf_idx)| {
-                    let law = JunctionLaw::at(p[vf_idx], p[bicolor_param::I_RATED], N_LED, None, ambient_c);
+                .map(|(channel, vf_idx, rs_idx)| {
+                    let law = JunctionLaw::at_with_r(p[vf_idx], p[bicolor_param::I_RATED], N_LED, None, series_r(p, rs_idx), ambient_c);
                     Junction { device: device_index, channel, anode: device.pins[channel].node, cathode: k, law }
                 })
                 .collect()
@@ -1217,6 +1333,117 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod series_r_tests {
+    use super::*;
+
+    /// The catalogue's fits (LEDs point 18): `(vf, r)`.
+    const FITS: [(f64, f64); 6] = [(1.8, 1.6), (2.0, 5.8), (2.1, 3.7), (3.0, 10.0), (3.2, 10.0), (2.0, 19.0)];
+
+    fn law(vf: f64, r: f64) -> JunctionLaw {
+        JunctionLaw::at_with_r(vf, 0.02, 2.0, None, r, 25.0)
+    }
+
+    /// `v` from `i` is explicit, so it judges the solved current: the error
+    /// in volts, over a volt's worth of rounding.
+    #[test]
+    fn the_current_solves_the_junction_and_its_resistance_together() {
+        for (vf, r) in FITS {
+            let l = law(vf, r);
+            for k in 1..4000 {
+                let v = k as f64 * 0.01;
+                let i = l.current(v);
+                let back = l.vtn * (i / l.is).ln_1p() + r * i;
+                assert!((back - v).abs() <= 2e-14 * (1.0 + v), "vf {vf} r {r} v {v}: i {i}, back {back}");
+            }
+        }
+    }
+
+    #[test]
+    fn forward_voltage_at_the_test_current_is_the_datasheets_and_0_v_is_0_a() {
+        for (vf, r) in FITS {
+            let l = law(vf, r);
+            assert!((l.current(vf) / 0.02 - 1.0).abs() < 1e-13, "vf {vf}: {}", l.current(vf));
+            assert_eq!(l.current(0.0), 0.0);
+            // Hot, too: `Vf(T)` is the terminal voltage. (The law's `- 1`
+            // is 2.5e-12 of the rated current at 1.65 V and 85 C.)
+            let hot = JunctionLaw::at_with_r(vf, 0.02, 2.0, None, r, 85.0);
+            assert!((hot.current(vf - 0.12) / 0.02 - 1.0).abs() < 1e-11, "vf {vf} r {r}");
+        }
+    }
+
+    /// The AlGaAs red of Broadcom HDSP-4603: 1.8 V at 20 mA, 2.0 V at 100 mA
+    /// (table), 2.12 V at 160 mA (figure 3). Without a resistance the law
+    /// carries 0.96 A at 2.0 V.
+    #[test]
+    fn a_red_led_follows_its_datasheet_past_the_test_current() {
+        let l = law(1.8, 1.6);
+        assert!((l.current(2.0) - 0.1).abs() < 0.007, "{}", l.current(2.0));
+        assert!((l.current(2.12) - 0.16).abs() < 0.015, "{}", l.current(2.12));
+        assert!(JunctionLaw::at(1.8, 0.02, 2.0, None, 25.0).current(2.0) > 0.9);
+    }
+
+    #[test]
+    fn the_slope_is_the_currents_derivative_and_bounds_the_curvature() {
+        for (vf, r) in FITS {
+            let l = law(vf, r);
+            let mut last = 0.0;
+            for k in 0..800 {
+                let v = k as f64 * 0.01;
+                let h = 1e-5;
+                let g = l.slope(v);
+                let fd = l.current_change(v + h, v - h) / (2.0 * h);
+                assert!((g / fd - 1.0).abs() < 1e-6, "vf {vf} v {v}: {g} against {fd}");
+                let bend = (l.slope(v + h) - l.slope(v - h)) / (2.0 * h);
+                assert!(g > last && bend <= g / l.curve_vtn() * (1.0 + 1e-3), "vf {vf} v {v}: {bend}");
+                assert!(g < 1.0 / r);
+                last = g;
+            }
+            let (g, ieq, i) = l.companion_and_current(vf);
+            assert_eq!((g, ieq, i), (l.slope(vf) + GMIN_D, l.current(vf) - l.slope(vf) * vf, l.current(vf)));
+            assert_eq!(l.companion_one_exp(vf), (g, ieq));
+        }
+    }
+
+    /// `current_change` keeps a small change that a plain difference loses.
+    #[test]
+    fn a_small_change_is_not_lost_in_the_currents_rounding() {
+        for (vf, r) in FITS {
+            let l = law(vf, r);
+            for v in [0.5, vf - 0.3, vf, vf + 1.0] {
+                let b = v + 1e-13;
+                let d = b - v;
+                assert!((l.current_change(b, v) / (l.slope(v) * d) - 1.0).abs() < 1e-9, "vf {vf} v {v}");
+            }
+            assert_eq!(l.current_change(-1.0, 3.0), l.current(-1.0) - l.current(3.0));
+        }
+    }
+
+    /// The TypeScript engine's own law, row for row. Both solve in closed
+    /// form through one `ln` or one `exp`, whose arguments (up to about 60)
+    /// round the current at 60 units of 1.1e-16.
+    #[test]
+    fn matches_the_typescript_engines_resistive_junction() {
+        for &(vf, r, t, v, current, g, ieq) in super::led_golden::RESISTIVE_ROWS {
+            let l = JunctionLaw::at_with_r(vf, 0.02, 2.0, None, r, t);
+            let (gg, gi) = l.companion(v);
+            let close = |a: f64, b: f64, scale: f64| (a - b).abs() <= 3e-14 * scale.abs();
+            assert!(close(l.current(v), current, current), "vf {vf} r {r} t {t} v {v}: {} against {current}", l.current(v));
+            assert!(close(gg, g, g), "vf {vf} r {r} t {t} v {v}: {gg} against {g}");
+            assert!(close(gi, ieq, current.abs() + g * v.abs()), "vf {vf} r {r} t {t} v {v}: {gi} against {ieq}");
+        }
+    }
+
+    #[test]
+    fn no_resistance_is_the_plain_law_and_a_failed_one_carries_nothing() {
+        assert_eq!(law(1.8, 0.0), JunctionLaw::at(1.8, 0.02, 2.0, None, 25.0));
+        let dead = law(3.0, 10.0).dead();
+        assert_eq!((dead.current(500.0), dead.current(-5.0), dead.slope(500.0)), (0.0, 0.0, 0.0));
+        assert!(law(1.8, 1.6).current(1e7).is_finite());
+        assert_eq!(law(1.8, 1.6).current(-20.0), -law(1.8, 1.6).is);
+    }
+}
+
 // ---- W2a: heap bytes (generated by core/scripts/gen_heap_bytes.py; regenerate, do not edit) ----
 
 impl crate::snapshot::HeapBytes for JunctionLaw {
@@ -1238,7 +1465,20 @@ impl crate::snapshot::HeapBytes for LawForm {
             LawForm::Shockley => 0,
             LawForm::Breakdown(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
             LawForm::Symmetric(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
+            LawForm::Resistive(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
         }
+    }
+}
+
+impl crate::snapshot::HeapBytes for Series {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.r, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.k, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.l0, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.i_vtn, w); }
+        n
     }
 }
 

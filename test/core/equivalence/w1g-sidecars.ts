@@ -51,7 +51,7 @@ import {
 } from "../../../src/sim/engine/sim-engine.js";
 import type { SimCircuit, SimFailure, SimFailureKind } from "../../../src/sim/engine/sim-engine.js";
 import { thermalTimeConstantS } from "../../../src/sim/thermal-physics.js";
-import { ledLaw, ledSeriesNode, NODE_SHUNT_SIEMENS, type LedLaw } from "./analytic.js";
+import { ledLaw, ledRsOhms, ledSeriesNode, NODE_SHUNT_SIEMENS, type LedLaw } from "./analytic.js";
 import { pieceValueAt, pulseModelPieces, pulseParamsOf, pulsePieces, psuRailGate } from "./w1f-sidecars.js";
 import { explainCommittedTarget, W1G_SAG_COMMITTED_TARGET, type PendingDelayWindow } from "./known-divergences.js";
 import { AMP_ABS_TOL, AMP_REL_TOL, withinTolerance } from "./tolerance.js";
@@ -192,7 +192,8 @@ function ledSeries(circuit: SimCircuit, check: Extract<SlowCheck, { check: "led-
   const vf25 = param(led, "vf");
   const iRated = param(led, "iRated");
   const n = param(led, "n");
-  return { led, vs, rOhms: param(res, "resistance"), lawAt: (tempC) => ledLaw({ vf25, iRated, n, tempC }) };
+  const rsOhms = ledRsOhms(led, "vf", vf25, iRated);
+  return { led, vs, rOhms: param(res, "resistance"), lawAt: (tempC) => ledLaw({ vf25, iRated, n, tempC, rsOhms }) };
 }
 
 /**

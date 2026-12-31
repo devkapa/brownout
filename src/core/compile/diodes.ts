@@ -67,7 +67,7 @@ export function compileDiode(built: CoreNodeBuild, openKeys: ReadonlySet<string>
       buildPinRecord(built, openKeys, component.kind, component.id, component.pins[0]!.id),
       buildPinRecord(built, openKeys, component.kind, component.id, component.pins[1]!.id),
     ],
-    params: [vf, n, iRated, isSet, is, burnt],
+    params: [vf, n, iRated, isSet, is, burnt, 0],
   };
 }
 
