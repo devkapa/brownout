@@ -33,6 +33,11 @@ thread_local! {
 /// most half an epsilon, in either order.
 const ORDER_SLACK: f64 = LAZY_TERM_LIMIT as f64 * f64::EPSILON;
 
+/// The largest saturation current of a junction with a series resistance taken
+/// as passive: its rounding at 0 V, 1e-16 of this, is nothing beside
+/// `BACK_DRIVE_SINK_A`. An LED's own is 1e-10 A or less at room temperature.
+const RESISTIVE_IS_MAX_A: f64 = 1.0;
+
 /// A capacitor or an inductor on a supply's node, its published current
 /// signed `+1` where it leaves the node.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -182,7 +187,13 @@ impl PartitionedSolver {
                 // `-Iz e^(-Vz / Vt)` at 0 V, over the threshold at a low Vz.
                 // Nor is a saturation current below 0, from a negative rated
                 // current: it conducts from cathode to anode.
-                let passive = matches!(j.law.form, LawForm::Shockley | LawForm::Resistive(_)) && j.law.is >= 0.0;
+                // Behind a series resistance 0 V reads 0 A to a few roundings
+                // of `Is`, so an absurd one is left to the KCL.
+                let passive = match j.law.form {
+                    LawForm::Shockley => j.law.is >= 0.0,
+                    LawForm::Resistive(_) => (0.0..=RESISTIVE_IS_MAX_A).contains(&j.law.is),
+                    LawForm::Breakdown(_) | LawForm::Symmetric(_) => false,
+                };
                 if !passive {
                     return None;
                 }

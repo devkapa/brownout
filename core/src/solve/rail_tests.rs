@@ -20618,6 +20618,20 @@ fn a_diode_with_a_negative_rated_current_on_a_supply_can_push_into_it() {
 }
 
 #[test]
+fn an_led_with_an_absurd_saturation_current_is_judged_by_the_kcl() {
+    // Behind its series resistance an LED reads 0 V as a few roundings of its
+    // saturation current, 1.7e11 A here (its resistance at the compiler's
+    // cap, half its voltage): 30 uA either way, past what the supply's
+    // check allows.
+    let led = Device { kind: kinds::LED, component_index: 1, pins: vec![pin(1), pin(2)], params: vec![1.8, 20.0, 1e12, 0.0, 0.0, 0.0, 9e-13], blob: vec![] };
+    let p = program(3, vec![psu(0, 1, 0, 5.0, 0.0), led, pulse(2, 2, 0, [4.9, 5.0, 2e-3, 1e-6, 1e-6, 1.0, 2.0], 0)]);
+    let mut e = Engine::load(&p).unwrap();
+    crate::solve::supply_terms::FULL_CHECKS.with(|c| c.set(0));
+    let _ = e.advance(1e-2);
+    assert!(crate::solve::supply_terms::FULL_CHECKS.with(|c| c.get()) > 0, "judged by its KCL");
+}
+
+#[test]
 fn a_settle_on_a_steady_rail_observes_only_the_outputs_that_changed() {
     // Two more 74LS00s stand idle beside the clocked one, their eight outputs
     // on its rail. With the supply at its setpoint a clock edge moves the four

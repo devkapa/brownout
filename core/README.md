@@ -937,7 +937,8 @@ also call, bit-identical.
   margin is chosen: rounded addition is monotone, so the KCL's rounded sum
   cannot read a sink past the sum of the incoming terms alone. A row with a
   term the proof does not cover (a device kernel, a zener or TVS, whose
-  reverse knee carries current at 0 V, a coupled or a fixed-pair
+  reverse knee carries current at 0 V, a junction whose saturation current is
+  negative or absurd, a coupled or a fixed-pair
   inductor, a closed form's capacitor, a source hanging off the supply, a
   sliding chip anywhere) is always summed. Then:
   - a limited supply (a hub rail) only in CV (in CC it delivers its limit),
