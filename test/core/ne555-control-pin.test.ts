@@ -11,6 +11,7 @@ import type { SimCircuit } from "../../src/sim/engine/sim-engine.js";
 import { CoreEngine } from "../../src/core/engine.js";
 import { coreCall, initCore } from "../../src/core/wasm.js";
 import { fallingSetS, NE555_DELAYS } from "./equivalence/ne555-delays.js";
+import { ne555Out, ne555StageDraw } from "./equivalence/ne555-output.js";
 
 type Component = SimCircuit["components"][number];
 const part = (id: string, kind: string, pins: string[], params: Record<string, number | string> = {}): Component => ({ id, kind, pins: pins.map((p) => ({ id: p })), params });
@@ -97,10 +98,7 @@ describe("NE555 CTL: what the pin reads", () => {
 
   it("draws the divider's VCC / 15 kohm from the supply", () => {
     const { e } = run({ components: [part("v", "voltage_source", ["pos", "neg"], { voltage: 9 }), part("t", "ne555", P8)], wires: [w("t", "8", "v", "pos"), w("t", "1", "v", "neg"), w("t", "2", "v", "neg"), w("t", "6", "v", "neg"), w("t", "4", "v", "pos")] }, 1e-3);
-    // OUT's own idle current is 0.1 V / 20 ohm of headroom split against 9 V (NE555 point 7).
-    const f = 1 - 0.1 / 9;
-    const idle = (9 * f * (1 - f)) / 20;
-    expect(Math.abs(e.getElementI().v!)).toBeCloseTo(idle + 9 / 15_000, 9);
+    expect(Math.abs(e.getElementI().v!)).toBeCloseTo(ne555StageDraw(true, 9) + 9 / 15_000, 9);
     expect(e.getElementI().t, "elementI stays the current out of pin 3").toBeCloseTo(0, 9);
   });
 });
@@ -373,7 +371,7 @@ describe("NE555 CTL against a signal", () => {
     const tri = triangle(2.5, 2.4, 2);
     const probe = run(c, 0.1, { frame: 0.1 }).e;
     expect(volts(probe, "t", "6"), "the triangle this test draws is the generator's").toBeCloseTo(tri(0.1, true), 6);
-    check(c, edges(behind(22_020, (_t, high) => (high ? 4.9 : 0.1)), { pin: tri }, 1, 1e-4), 1, 1e-6);
+    check(c, edges((t, high) => behind(22_000 + ne555Out(high, 5).ohm, () => ne555Out(high, 5).v)(t, high), { pin: tri }, 1, 1e-4), 1, 1e-6);
   });
 
   /** A monostable: 10 k and 100 nF on THR and DIS, TRIG on its own 100 Hz generator, 10 nF on CTL. */
@@ -724,11 +722,11 @@ describe("NE555 CTL joined with what drives TRIG and THR", () => {
 
   it.each(["bench_psu", "battery_pack"] as Supply[])("two chips on one CTL switch alike whichever is listed first, on a %s", (supply) => {
     // `u` stands on the rail itself (pin 1 on 5 V, 12 V on pin 8), which has CTL stepped; `t` is an astable whose own pair, both sides
-    // reading the rail, was judged exact before that. (With `u`'s pin 1 on a free node its divider has CTL stepped from the start.)
+    // reading the rail, was judged exact before that. `rv` takes what `u` puts on the rail, more than `t` draws. (With `u`'s pin 1 on a free node its divider has CTL stepped from the start.)
     const c = (v: Supply, first: "t" | "u"): SimCircuit => ({
-      components: [supplyOf(v), part("v12", "voltage_source", ["pos", "neg"], { voltage: 12 }), ...(first === "t" ? ["t", "u"] : ["u", "t"]).map((id) => part(id, "ne555", P8)), C("cc", 100e-9), R("ra", RA), R("rb", RB), C("ct", 100e-9), R("rk", 1000), R("rl", 2200)],
+      components: [supplyOf(v), part("v12", "voltage_source", ["pos", "neg"], { voltage: 12 }), ...(first === "t" ? ["t", "u"] : ["u", "t"]).map((id) => part(id, "ne555", P8)), C("cc", 100e-9), R("ra", RA), R("rb", RB), C("ct", 100e-9), R("rk", 1000), R("rl", 2200), R("rv", 1000)],
       wires: [w("v12", "neg", "v", "neg"), w("t", "8", "v", "pos"), w("t", "4", "v", "pos"), w("t", "1", "v", "neg"), w("ra", "a", "v", "pos"), w("ra", "b", "t", "7"), w("rb", "a", "t", "7"), w("rb", "b", "t", "6"), w("t", "2", "t", "6"), w("ct", "a", "t", "6"), w("ct", "b", "v", "neg"),
-        w("u", "8", "v12", "pos"), w("u", "4", "v12", "pos"), w("u", "1", "v", "pos"), w("u", "5", "t", "5"), w("cc", "a", "t", "5"), w("cc", "b", "v", "neg"), w("rk", "a", "t", "5"), w("rk", "b", "u", "2"), w("u", "6", "u", "2"), w("rl", "a", "t", "5"), w("rl", "b", "v", "neg")],
+        w("u", "8", "v12", "pos"), w("u", "4", "v12", "pos"), w("u", "1", "v", "pos"), w("u", "5", "t", "5"), w("cc", "a", "t", "5"), w("cc", "b", "v", "neg"), w("rk", "a", "t", "5"), w("rk", "b", "u", "2"), w("u", "6", "u", "2"), w("rl", "a", "t", "5"), w("rl", "b", "v", "neg"), w("rv", "a", "v", "pos"), w("rv", "b", "v", "neg")],
     });
     const want = edgesOf(c("voltage_source", "t"), T);
     expect(want).toHaveLength(23);
@@ -786,13 +784,17 @@ describe("NE555 CTL with pin 1 off ground", () => {
     for (const ohms of [0.05, 0.5, 2, 10]) {
       const { e, rises, falls } = run(board(ohms), T, { frame: T / 600 });
       expect(e.lastAdvanceFailure, `${ohms} ohm`).toBeFalsy();
-      expect(rises, `${ohms} ohm`).toHaveLength(9);
-      expect(falls, `${ohms} ohm`).toHaveLength(9);
-      // TRIG stands at (CTL + pin 1) / 2 there, which gives pin 1; its height over the generator is the chip's 5.1 to 5.3 mA.
-      for (const t of rises) {
+      // THR is over CTL there too. OUT high draws 1 mA less, which takes pin 1 and TRIG's reference back down: with ohms enough
+      // the chip resets and sets again, a delay each way, until CTL has carried the reference clear of that.
+      const last = (t: number) => Math.max(0, ...rises.filter((x) => x < t), ...falls.filter((x) => x < t));
+      const first = rises.filter((t) => t - last(t) > 1e-4);
+      expect(first, `${ohms} ohm`).toHaveLength(9);
+      expect(falls, `${ohms} ohm`).toHaveLength(rises.length);
+      // TRIG stands at (CTL + pin 1) / 2 there, which gives pin 1; its height over the generator is what the chip, OUT low, draws there.
+      for (const t of first) {
         const drop = 2 * 1.55 - sine(3, 0.8, 311, t) - sine(0.1, 0.4, 97, t);
-        expect(drop / ohms).toBeGreaterThan(5.0e-3);
-        expect(drop / ohms).toBeLessThan(5.35e-3);
+        const [ctl, low] = [sine(3, 0.8, 311, t), sine(0.1, 0.4, 97, t)];
+        expect(rel(drop / ohms, ne555StageDraw(false, 5 - low) + (ctl - low) / 10_000), `${ohms} ohm`).toBeLessThan(0.02);
       }
     }
   });
@@ -926,7 +928,7 @@ describe("NE555 CTL under 0.2 V, where a reset waits", () => {
   });
 
   it("sets a second 555 again whose TRIG the first pulls to half of the CTL they share", () => {
-    // OUT LOW is 0.1 V, half of 0.2 V: both reset as CTL gets there, and TRIG is under its reference once the first's OUT has followed.
+    // OUT LOW is under half of 0.2 V: both reset as CTL gets there, and TRIG is under its reference once the first's OUT has followed.
     const c: SimCircuit = {
       components: [source("voltage_source"), part("t0", "ne555", P8), part("t", "ne555", P8), C("cc", 100e-9), R("r", 10_000), C("c", 21e-9)],
       wires: [...to("v.pos", "t0.8", "t0.4", "t0.2", "t.8", "t.4", "r.a"), ...to("v.neg", "t0.1", "t.1", "cc.b", "c.b"), ...to("t.5", "t0.5", "cc.a"), ...to("t0.3", "t.2"), ...to("t.6", "t0.6", "r.b", "c.a")],
@@ -971,7 +973,9 @@ describe("NE555 CTL under 0.2 V, where a reset waits", () => {
     };
     const { changes } = flips(c, 1e-3, { frame });
     expect(changes[0]![1]).toBe(0);
-    expect(rel(changes[0]![0], 23.708e-6)).toBeLessThan(5e-3);
+    // CTL charges from 0 V to 0.2 V over pin 1, where one chip's OUT is high and the other's low.
+    const pin1 = 3 * (ne555StageDraw(true, 5) + ne555StageDraw(false, 5));
+    expect(rel(changes[0]![0], -R_CTL * 100e-9 * Math.log(1 - (0.2 + pin1) / ((10 + pin1) / 3)))).toBeLessThan(5e-3);
   });
 });
 

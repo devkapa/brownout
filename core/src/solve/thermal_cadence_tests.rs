@@ -782,6 +782,7 @@ fn fold_rows(rows: &[(f64, Vec<f64>)]) -> u64 {
 
 #[test]
 fn the_law_keyed_cache_switched_off_right_after_a_load_is_the_build_without_it_bit_for_bit() {
+    let _flat = crate::digital::ne555::FlatStage::arm();
     // The off switch's proof, on one platform in one process: the board
     // loaded with the cache never on (the build before it was on by default,
     // `NeverOn`: the load's settle and everything after run without it)

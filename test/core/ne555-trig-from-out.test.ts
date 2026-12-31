@@ -3,6 +3,7 @@ import type { Circuit } from "../../src/circuit/types.js";
 import { CoreEngine } from "../../src/core/engine.js";
 import { initCore } from "../../src/core/wasm.js";
 import { fallingSetS, NE555_DELAYS } from "./equivalence/ne555-delays.js";
+import { ne555Out } from "./equivalence/ne555-output.js";
 
 beforeAll(async () => {
   await initCore();
@@ -55,7 +56,7 @@ function sameAsStepped(c: Circuit, tEnd: number, splits: number[], count: number
 }
 
 /** The first `count` instants the flip-flop changes at, from the four exponentials and
- * the two delays alone: OUT at 4.9 V or 0.1 V behind 20 ohm, DIS 10 ohm to
+ * the two delays alone: OUT as `ne555Out` has it, DIS 10 ohm to
  * ground, both that long after it, and the comparators at `upper` and `lower`. */
 function closedForm(v: Values, count: number, upper = (2 / 3) * VS, lower = (1 / 3) * VS): number[] {
   const out: number[] = [];
@@ -63,21 +64,24 @@ function closedForm(v: Values, count: number, upper = (2 / 3) * VS, lower = (1 /
   const charge = { v: VS, tau: (v.ra + v.rb) * v.ct };
   const move = (from: number, to: number, tau: number, dt: number) => to + (from - to) * Math.exp(-dt / tau);
   const reach = (from: number, to: number, tau: number, at: number) => tau * Math.log((from - to) / (at - to));
-  const tauTrig = (v.rt + 20) * v.ctr;
+  const [up, down] = [true, false].map((high) => {
+    const { v: to, ohm } = ne555Out(high, VS);
+    return { to, tau: (v.rt + ohm) * v.ctr };
+  }) as [{ to: number; tau: number }, { to: number; tau: number }];
   let [t, thr, trig, lag] = [0, 0, 0, 0];
   while (out.length < count) {
     // OUT goes HIGH `lag` from now, and stays so until THR reaches `upper`.
-    [thr, trig] = [move(thr, discharge.v, discharge.tau, lag), move(trig, 0.1, tauTrig, lag)];
+    [thr, trig] = [move(thr, discharge.v, discharge.tau, lag), move(trig, down.to, down.tau, lag)];
     let dt = reach(thr, charge.v, charge.tau, upper);
-    [t, thr, trig] = [t + lag + dt, upper, move(trig, VS - 0.1, tauTrig, dt)];
+    [t, thr, trig] = [t + lag + dt, upper, move(trig, up.to, up.tau, dt)];
     expect(trig, "TRIG is over its reference when THR arrives").toBeGreaterThan(lower);
     out.push(t);
     lag = NE555_DELAYS.resetS;
-    [thr, trig] = [move(thr, charge.v, charge.tau, lag), move(trig, VS - 0.1, tauTrig, lag)];
-    dt = reach(trig, 0.1, tauTrig, lower);
+    [thr, trig] = [move(thr, charge.v, charge.tau, lag), move(trig, up.to, up.tau, lag)];
+    dt = reach(trig, down.to, down.tau, lower);
     [t, thr, trig] = [t + lag + dt, move(thr, discharge.v, discharge.tau, dt), lower];
     out.push(t);
-    lag = NE555_DELAYS.setS({ from: lower, to: 0.1, tauS: tauTrig, vs: VS });
+    lag = NE555_DELAYS.setS({ from: lower, to: down.to, tauS: down.tau, vs: VS });
   }
   return out;
 }
@@ -156,8 +160,9 @@ describe("a 555 with TRIG fed from OUT through its own RC, THR on another capaci
     // Each fall of TRIG sets it, a third of the way down its 1 ns edge from
     // the bottom, at 5 V/ns until the chip's first look at it, 2 ns on. Its OUT
     // rises a delay later, the inverter's falls another after that; RST then
-    // goes from 4.9 V to 0.5 V, OUT behind 20 ohm.
-    const width = fallingSetS((t) => Math.max(0, 1 / 3 - t / 1e-9)) + NE555_DELAYS.resetS + 320 * 1e-9 * Math.log((4.9 - 0.1) / (0.5 - 0.1));
+    // goes from OUT's HIGH to 0.5 V.
+    const [up, down] = [ne555Out(true, VS).v, ne555Out(false, VS)];
+    const width = fallingSetS((t) => Math.max(0, 1 / 3 - t / 1e-9)) + NE555_DELAYS.resetS + (300 + down.ohm) * 1e-9 * Math.log((up - down.v) / (0.5 - down.v));
     for (const n of [1, 41, 2050]) {
       const got = edges(c, 2.05e-3, 2.05e-3 / n);
       expect(got.length, `${n} frames`).toBe(40);

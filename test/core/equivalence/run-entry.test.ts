@@ -54,6 +54,7 @@ import { ledRcVoltages } from "./analytic.js";
 import { VOLT_ABS_TOL, VOLT_REL_TOL } from "./tolerance.js";
 import { collectClassicDigitalTrace, collectCoreDigitalTrace } from "./trace.js";
 import type { CorpusEntry, Mismatch } from "./types.js";
+import { ne555Out } from "./ne555-output.js";
 
 type SimComponent = SimCircuit["components"][number];
 
@@ -1008,13 +1009,14 @@ describe("LEDs point 7 and 13 — the sidecar and the cache detectors", () => {
 describe("NE555 point 3 and 12 — an unwired RST (Q-O16), fixture 37", () => {
   const { circuit } = syntheticEntry("37-ne555-open-rst");
 
-  it("RST reads 0 V, so OUT is LOW from load on: 0.0980392157 V across 1 kohm, 9.80392157e-5 A out of pin 3, the slot 0 and no edge in 20 ms", () => {
+  it("RST reads 0 V, so OUT is LOW from load on, 1 kohm across it: its voltage, its current out of pin 3, the slot 0 and no edge in 20 ms", () => {
     const engine = new CoreEngine();
     try {
       engine.load(circuit);
       engine.advance(5e-3);
-      expect(engine.getNetV()[engine.getNetIdForPin("u1", "3")!]).toBeCloseTo(0.0980392157, 9);
-      expect(engine.getElementI().u1).toBeCloseTo(9.80392157e-5, 12);
+      const { v, ohm } = ne555Out(false, 5);
+      expect(engine.getNetV()[engine.getNetIdForPin("u1", "3")!]).toBeCloseTo((v * 1000) / (1000 + ohm), 9);
+      expect(engine.getElementI().u1).toBeCloseTo(v / (1000 + ohm), 12);
       expect(engine.digitalState.u1).toBe(0);
     } finally {
       engine.dispose();
@@ -1022,9 +1024,10 @@ describe("NE555 point 3 and 12 — an unwired RST (Q-O16), fixture 37", () => {
     expect(levelChanges(collectCoreDigitalTrace(circuit, 0.02), "u1")).toEqual([{ t: 0, high: false }]);
   });
 
-  it("classic publishes 4.803922 V on OUT at the load frame (its stamp lags the latch by one solve): the difference NE555 point 12 declares, which is why this fixture is sampled at quiet instants only", () => {
+  it("classic publishes OUT HIGH at the load frame (its stamp lags the latch by one solve): the difference NE555 point 12 declares, which is why this fixture is sampled at quiet instants only", () => {
     const [frame] = collectClassicSamples(circuit, [0]);
-    expect(frame!.netV[Object.keys(frame!.netV).find((k) => Math.abs(frame!.netV[k]! - 4.803922) < 1e-5)!]).toBeCloseTo(4.803922, 5);
+    const { v, ohm } = ne555Out(true, 5);
+    expect(Object.values(frame!.netV).some((x) => Math.abs(x - (v * 1000) / (1000 + ohm)) < 1e-5)).toBe(true);
   });
 });
 
@@ -1162,11 +1165,10 @@ describe("fixture 40 - a 555 whose watched pin and free supply are in different 
    * P has a closed form. The supply S is cs 2 mF from the rail to S (uncharged: S starts at 12 V), rs 240 from the rail,
    * rb 720 to the datum, the chip's CTL divider 15k to the datum (TI SLFS022K section 6.2; 5k each, Philips NE555 1994
    * page 347), ra 10k to a released DIS (no current while OUT is HIGH), and OUT HIGH as
-   * core/src/digital/ne555.rs states it (OUTPUT_R_OHM 20 and OUTPUT_HEADROOM_V 0.1, lines 18-21; `out_fraction`
-   * f = 1 - 0.1/S and `branches`, f/20 S to pin 8 and (1 - f)/20 S to pin 1) into rl 600 to vb 3.5 V:
-   *   cs dS/dt = (12 - S)/240 - S/720 - S/15000 - g (S - Vout),  g = f/20,  Vout = (g S + 3.5/600) / (1/20 + 1/600),
+   * `ne555Out` has it (V with no load, behind r: f = V/S of its 1/r S to pin 8, the rest to pin 1) into rl 600 to vb 3.5 V:
+   *   cs dS/dt = (12 - S)/240 - S/720 - S/15000 - g (S - Vout),  g = f/r,  Vout = (V/r + 3.5/600) / (1/r + 1/600),
    * one equation, integrated by RK4 at 1 us (h/2 agrees to 1e-12 s). The reset is
-   * the first instant P > 2/3 S (`ne555::resolve`), bisected inside the RK4 step: 0.169611314439 s, S 9.72696551378 V.
+   * the first instant P > 2/3 S (`ne555::resolve`), bisected inside the RK4 step.
    */
   function referenceReset(): { t: number; supply: number } {
     const vth = 10, rth = 5000 / 6, rq = 1000, tauP = 360e-6 * (rth + rq);
@@ -1175,8 +1177,9 @@ describe("fixture 40 - a 555 whose watched pin and free supply are in different 
       return vc + ((vth - vc) * rq) / (rth + rq);
     };
     const dS = (s: number) => {
-      const g = (1 - 0.1 / s) / 20;
-      const vout = (g * s + 3.5 / 600) / (1 / 20 + 1 / 600);
+      const { v, ohm } = ne555Out(true, s);
+      const g = v / s / ohm;
+      const vout = (v / ohm + 3.5 / 600) / (1 / ohm + 1 / 600);
       return ((12 - s) / 240 - s / 720 - s / 15_000 - g * (s - vout)) / 2e-3;
     };
     const rk4 = (s: number, h: number) => {

@@ -164,15 +164,15 @@ describe("optimization equivalence baselines", () => {
     );
 
     expectCaptures(captures, [
-      { time: 0.001, clockV: 4.9, timingV: 0.03378378367, count: 1, qa: 1, qb: 0, qc: 0, qd: 0, converged: true },
-      { time: 0.25, clockV: 4.9, timingV: 2.047659918, count: 2, qa: 0, qb: 1, qc: 0, qd: 0, converged: true },
-      { time: 0.5, clockV: 4.9, timingV: 3.256720352, count: 3, qa: 1, qb: 1, qc: 0, qd: 0, converged: true },
-      { time: 0.75, clockV: 4.9, timingV: 1.689777433, count: 5, qa: 1, qb: 0, qc: 1, qd: 0, converged: true },
-      { time: 1, clockV: 4.9, timingV: 3.045405645, count: 6, qa: 0, qb: 1, qc: 1, qd: 0, converged: true },
-      { time: 1.5, clockV: 4.9, timingV: 2.808468191, count: 9, qa: 1, qb: 0, qc: 0, qd: 1, converged: true },
-      { time: 2, clockV: 4.9, timingV: 2.542787775, count: 12, qa: 0, qb: 0, qc: 1, qd: 1, converged: true },
-      { time: 2.5, clockV: 4.9, timingV: 2.244913279, count: 15, qa: 1, qb: 1, qc: 1, qd: 1, converged: true },
-      { time: 3, clockV: 4.9, timingV: 1.910923261, count: 2, qa: 0, qb: 1, qc: 0, qd: 0, converged: true },
+      { time: 0.001, clockV: 4.966439, timingV: 0.03378378367, count: 1, qa: 1, qb: 0, qc: 0, qd: 0, converged: true },
+      { time: 0.25, clockV: 4.966439, timingV: 2.047659918, count: 2, qa: 0, qb: 1, qc: 0, qd: 0, converged: true },
+      { time: 0.5, clockV: 4.966439, timingV: 3.256720352, count: 3, qa: 1, qb: 1, qc: 0, qd: 0, converged: true },
+      { time: 0.75, clockV: 4.966439, timingV: 1.689777433, count: 5, qa: 1, qb: 0, qc: 1, qd: 0, converged: true },
+      { time: 1, clockV: 4.966439, timingV: 3.045405645, count: 6, qa: 0, qb: 1, qc: 1, qd: 0, converged: true },
+      { time: 1.5, clockV: 4.966439, timingV: 2.808468191, count: 9, qa: 1, qb: 0, qc: 0, qd: 1, converged: true },
+      { time: 2, clockV: 4.966439, timingV: 2.542787775, count: 12, qa: 0, qb: 0, qc: 1, qd: 1, converged: true },
+      { time: 2.5, clockV: 4.966439, timingV: 2.244913279, count: 15, qa: 1, qb: 1, qc: 1, qd: 1, converged: true },
+      { time: 3, clockV: 4.966439, timingV: 1.910923261, count: 2, qa: 0, qb: 1, qc: 0, qd: 0, converged: true },
     ]);
   });
 });

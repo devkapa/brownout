@@ -789,14 +789,14 @@ describe("small-signal AC — committed output stages and open-collector release
    * Validity envelope: NE555 powered from an AC-zeroed 5 V source, OUT
    * (pin 3) probed through 1k from the designated input. The committed
    * rail-referenced push-pull stage presents complementary conductances
-   * summing to 1/20 ohm toward AC-grounded rails regardless of the committed
-   * SR level, so the probe sees the divider
-   *   |H| = 20 / (1000 + 20).
+   * summing to the committed level's 1/7 ohm (LOW) toward AC-grounded rails,
+   * so the probe sees the divider
+   *   |H| = 7 / (1000 + 7).
    * Review finding F1: without the ne555 acStamp hook the node read back
    * unloaded (|H| = 1, a ~34 dB error). Budget 1e-6 (node shunt ~1e-9
    * relative plus LU rounding).
    */
-  it("ne555 committed OUT stage loads a probed net with its 20 ohm Thevenin", () => {
+  it("ne555 committed OUT stage loads a probed net with its LOW level's 7 ohm Thevenin", () => {
     const circuit: SimCircuit = {
       components: [
         voltageSource("vcc", 5),
@@ -823,7 +823,7 @@ describe("small-signal AC — committed output stages and open-collector release
     const engine = loadEngine(circuit);
     const outputNet = netIdFor(engine, "timer", "3");
     const point = acPointAt(engine, "vin", outputNet, 0.1);
-    expectRelativeError(point.mag, 20 / 1_020, 1e-6, "ne555 OUT stage divider");
+    expectRelativeError(point.mag, 7 / 1_007, 1e-6, "ne555 OUT stage divider");
   });
 
   /**

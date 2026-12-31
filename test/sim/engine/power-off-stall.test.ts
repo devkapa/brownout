@@ -256,9 +256,10 @@ function coldPowerUp(): SimCircuit {
  * onto a rail held by a 100 uF electrolytic. Each holds its reset low with a
  * 10 uF capacitor charged through 10 kohm, so its output latch flips as the
  * chip powers up, and the engine splits the step at the flip. A 220 ohm R1
- * makes the discharge transistor that the flip switches on a heavy load.
+ * makes the discharge transistor that the flip switches on a heavy load. `pullUp`
+ * adds a resistor from the rail to each output, a load while it is low.
  */
-function twinTimerPowerUp(): SimCircuit {
+function twinTimerPowerUp(pullUp?: number): SimCircuit {
   const circuit: SimCircuit = {
     components: [
       part("battery", "battery_pack", "battery-9v", ["pos", "neg"], {
@@ -286,6 +287,7 @@ function twinTimerPowerUp(): SimCircuit {
       }),
       part(id("r3"), "resistor", "resistor", ["a", "b"], { resistance: 330 }),
       part(id("led"), "led", "led-red", ["a", "k"], { color: "red", vf: 1.8 }),
+      ...(pullUp === undefined ? [] : [part(id("pull"), "resistor", "resistor", ["a", "b"], { resistance: pullUp })]),
       part(id("reset_r"), "resistor", "resistor", ["a", "b"], { resistance: 10000 }),
       part(id("reset_c"), "capacitor", "cap-ceramic", ["a", "b"], {
         capacitance: 10e-6, esr: 0.05, leakageResistance: 1e9,
@@ -296,6 +298,7 @@ function twinTimerPowerUp(): SimCircuit {
       wire(id("reset_r"), "b", id("timer"), "4"),
       wire(id("reset_c"), "a", id("timer"), "4"),
       wire(id("reset_c"), "b", "battery", "neg"),
+      ...(pullUp === undefined ? [] : [wire(id("pull"), "a", "feed", "b"), wire(id("pull"), "b", id("timer"), "3")]),
       wire(id("timer"), "8", "feed", "b"),
       wire(id("timer"), "1", "battery", "neg"),
       wire(id("r1"), "a", "feed", "b"),
@@ -796,7 +799,7 @@ describe("a chip powering up on a capacitor-held rail", () => {
       host.onAccepted = () => {
         samples.push([engine.simTime, ...Object.values(engine.getNetV()), ...Object.values(engine.getElementI())]);
       };
-      host.load(twinTimerPowerUp());
+      host.load(twinTimerPowerUp(2700));
       const batch = host.advance(BATCH_S);
       return { batch, samples, insideSplit, counts: holdOffCounts(engine) };
     };

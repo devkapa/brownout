@@ -3890,10 +3890,9 @@ mod tests {
         // resets), RST on the rail, CV and DIS on gnd. DIS on a free node
         // would join vcc's partition, and its own commit (LOW with the reset)
         // would re-solve vcc and hide a missing dirty mark on OUT's.
-        // OUT stamps f/20 S to vcc and (1-f)/20 S to gnd with
-        // f = 1 - min(0.5, 0.1/vS) HIGH and min(0.5, 0.1/vS) LOW (NE555 point
-        // 7), and vS is vcc itself, so each vcc is the fixed point of
-        // vcc = (S/Rv + g F) / (1/Rv + g + 1e-12), g = f/20.
+        // OUT stamps f/r S to vcc and (1-f)/r S to gnd (NE555 point 7), and vS
+        // is vcc itself, so each vcc is the fixed point of
+        // vcc = (S/Rv + g F) / (1/Rv + g + 1e-12), g = f/r.
         let p = program(5, 1, vec![
             source(0, 1, 0, 5.0),
             source(1, 2, 0, 4.5),
@@ -3904,8 +3903,7 @@ mod tests {
         let vcc_with_out = |high: bool| {
             let mut n = 4.5f64;
             for _ in 0..200 {
-                let f = if high { 1.0 - (0.1 / n).min(0.5) } else { (0.1 / n).min(0.5) };
-                let g = f / 20.0;
+                let g = digital::ne555::out_fraction(high, n) / digital::ne555::output_r_ohm(high);
                 n = (5.0 / 1000.0 + g * 4.5) / (1.0 / 1000.0 + g + 1e-12);
             }
             n

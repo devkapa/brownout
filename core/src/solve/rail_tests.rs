@@ -10285,6 +10285,7 @@ fn a_g2bv_gate_starving_its_cell_at_load_is_held_off_and_again_after_a_toggle() 
 
 #[test]
 fn a_rail_newton_alternating_a_555s_power_gate_holds_it_off_until_the_rail_passes_its_release() {
+    let _flat = crate::digital::ne555::FlatStage::arm();
     // The cold fuzz's seed 237 tpl 3 (F5D: "1a in the rail Newton"), which
     // declined at 47.4 us: a {5.03 V, 62 mA} PSU ramping 1.6 uF (esr 24
     // mohm), a 555 on the rail with its output (node 6) driving an LED to
@@ -10321,6 +10322,7 @@ fn a_rail_newton_alternating_a_555s_power_gate_holds_it_off_until_the_rail_passe
 
 #[test]
 fn an_iterated_partition_alternating_a_555s_power_gate_holds_it_off_while_its_load_is_there() {
+    let _flat = crate::digital::ne555::FlatStage::arm();
     // The cold fuzz's seed 12 tpl 4 (F5D: "probably 1a, iterated static
     // partition with a resistor-fed IC supply"), which declined at 14.7 ms:
     // a 555 whose vcc (node 2) is fed from a {12.43 V, 0.46 A} PSU through
@@ -10420,6 +10422,7 @@ fn a_555_whose_output_feeds_its_own_supply_converges_at_a_low_supply() {
 
 #[test]
 fn a_555_whose_supply_switch_opens_converges_without_a_hold() {
+    let _flat = crate::digital::ne555::FlatStage::arm();
     // The cold fuzz's seed 1325 tpl 0 (F5d's D7 search), declined `-4` at
     // the switch toggle at 0.613 s: opening it leaves the 555's vcc (node 6)
     // fed through 510 ohm from DIS's node. Solved with the OUT and DIS
@@ -11326,6 +11329,7 @@ fn cold_22_tpl4() -> Vec<Device> {
 
 #[test]
 fn a_555_with_no_consistent_latch_on_a_cc_rail_switches_at_its_delays_in_both_modes() {
+    let _flat = crate::digital::ne555::FlatStage::arm();
     // The cold fuzz's seed 1356 tpl 6 (F5e; ruling R49 (d)): a 555 astable
     // on a {13.5 V, 43 mA} PSU whose output load (47 ohm and an LED) drags
     // the CC rail to 5.1 V while OUT is high. The capacitor at 3.40 V sits
@@ -11646,6 +11650,7 @@ fn a_failed_hold_instant_rolls_back(p: &Program, until: f64, d: usize) -> u32 {
 
 #[test]
 fn a_rail_hold_taken_in_an_instant_that_then_fails_is_undone_with_it() {
+    let _flat = crate::digital::ne555::FlatStage::arm();
     // The owner's table (`PartitionedSolver::set_power_hold`), journaled at
     // first touch in the instant's window: cold 237 tpl 3's 555, held off by
     // the rail loop at 47.4 us. A later solve of the same instant failing
@@ -12733,6 +12738,7 @@ fn cold_34_tpl0() -> Program {
 
 #[test]
 fn a_held_chip_is_retried_once_per_host_step() {
+    let _flat = crate::digital::ne555::FlatStage::arm();
     // Ruling R51 (b) at classic's cadence. Cold 34 tpl 0's switch closes at
     // 27.8 ms and the 555 starves the PSU's CC rail: powered it drags it to
     // 0.53 V, held off it climbs from 2.56 V by 10 uV a `Rail` event, every
@@ -15448,6 +15454,7 @@ fn exact_mode_holds_a_gate_sourcing_into_a_clock_low_on_a_stepped_rail_partition
 
 #[test]
 fn exact_mode_holds_a_landing_whose_powered_probe_has_no_cc_solution() {
+    let _flat = crate::digital::ne555::FlatStage::arm();
     // REF (2), cold 794 tpl 4. PSU 11.965 V, 455 mA; a 555 on the rail with
     // TRIG and THR on a -9.05 V node and DIS, OUT on a clock's node (-2.04 /
     // 7.87 V, 16.76 Hz, high for 44.1 ms of 59.7); 59.6 ohm and 611 ohm from
@@ -16022,6 +16029,7 @@ fn a_rail_ic_whose_draw_reaches_its_rail_through_a_capacitor_slides_at_its_floor
 
 #[test]
 fn a_rail_ic_whose_draw_reaches_its_rail_through_a_capacitor_slides_within_the_relative_degree_2_band() {
+    let _flat = crate::digital::ne555::FlatStage::arm();
     // The pin while the relative-degree-2 aim stands (above): the rail runs
     // on past W0 only as the slide enters, by 1.114 W0 at the test's stops
     // (0.17746 s), 1.304 at 1 ms stops (0.175 s), 1.363 at 0.5 ms stops
@@ -16316,6 +16324,7 @@ fn a_slides_trial_steps_leave_no_trace() {
 
 #[test]
 fn a_sliding_555_publishes_its_out_current_at_its_duty() {
+    let _flat = crate::digital::ne555::FlatStage::arm();
     // Ruling R92 (Filippov's average): a sliding chip's OUT stamps at its
     // duty, so the current it publishes is the duty's share of the powered
     // one, as KCL at node 2 counts it. Cold 757 tpl 0 at 0.25 s, sliding at
@@ -16635,6 +16644,7 @@ fn cold_3254_tpl0() -> (Program, Vec<(f64, usize)>, Vec<f64>) {
 
 #[test]
 fn a_catch_up_whose_crossing_lands_at_its_start_still_reaches_its_horizon() {
+    let _flat = crate::digital::ne555::FlatStage::arm();
     // REFV's hang, cold 3254 tpl 0 in default mode (on 8785c63 and both REF
     // commits). A stepped hub partition caught up to an event on a CC rail
     // reads each watch's threshold from the published rail, which the
@@ -17001,6 +17011,7 @@ pub(super) const STOPS_2575: [f64; 144] = [0.006272885454268746, 0.0067223588453
 
 #[test]
 fn a_cc_rail_freed_by_a_switch_slides_its_555_at_the_power_edge_and_re_enters_after_each_fallback() {
+    let _flat = crate::digital::ne555::FlatStage::arm();
     // Rulings R89 (a) and R91 (a), cold 2575 tpl 2: a {4.984 V, 106.6 mA}
     // PSU in CC, its rail tied to a pulse source at -2.776 V through switch
     // 14 until the switch opens at 30.08 ms. Then the limit charges the 11.9
@@ -17110,6 +17121,7 @@ fn a_cc_rail_freed_by_a_switch_slides_its_555_at_the_power_edge_and_re_enters_af
 
 #[test]
 fn a_capacitor_free_stepped_partition_beside_a_sliding_555_sits_at_its_powered_or_unpowered_solve_weighted_by_the_duty() {
+    let _flat = crate::digital::ne555::FlatStage::arm();
     // Ruling R103 (b) in a stepped partition. Cold 2575 tpl 2's node 2 holds
     // no capacitor: 105.7 ohm from the rail, 820.5 kohm to ground, switches
     // 12 and 21, and the sliding 555's OUT. It is stepped only because
@@ -17416,6 +17428,7 @@ fn resistor_latches(p: &Program, stops: &[f64]) -> Vec<(usize, f64)> {
 
 #[test]
 fn a_stepped_resistors_stress_is_the_mean_of_its_steps_start_and_end_states() {
+    let _flat = crate::digital::ne555::FlatStage::arm();
     // Rulings R80 (a), R84 (B): a stepped device's stress over a committed
     // step is the mean of the drive at the step's own start state and at its
     // end state (the logarithmic mean of the ratio the rate is taken from).
@@ -18343,6 +18356,7 @@ fn a_published_capacitor_current_is_the_branch_formulations_at_its_step() {
 
 #[test]
 fn a_run_split_by_budget_yields_is_bit_identical_to_the_same_run_unsplit() {
+    let _flat = crate::digital::ne555::FlatStage::arm();
     // Ruling R86 (a): a budgeted advance yields only between completed
     // instants and resumes the same host step, so on boards that exercise
     // the host step's span (757 tpl 0's hold guard, declining through it),
@@ -19056,6 +19070,7 @@ fn a_pulse_ramp_through_a_resistor_onto_a_cc_rail_capacitor_moves_its_segment_wi
 
 #[test]
 fn a_cc_rail_a_pulse_ramp_drives_reads_within_w0_of_the_truth_wherever_the_host_stops() {
+    let _flat = crate::digital::ne555::FlatStage::arm();
     // R99 (3), the open item "default-mode CC-rail accuracy". Cold 2575 tpl
     // 2 in CC: the pulse source on node 3 ramps -2.776 -> 10.62 V and back
     // over 1.11 ms each way, through switch 14's 1 mohm onto the 4.98 V,
@@ -19290,6 +19305,7 @@ fn a_slide_that_falls_back_costs_one_hold_procedure_a_host_step_at_most() {
 
 #[test]
 fn a_555_sliding_on_a_cc_rail_through_a_capacitor_s_transient_slides_alike_at_any_host_cadence() {
+    let _flat = crate::digital::ne555::FlatStage::arm();
     // R53-P10's find (the R101/R86 principle: an outcome that depends on
     // where the host stops is a defect). Cold 2575 tpl 2 after switch 14
     // opens at 30.08 ms: the 106.6 mA limit ramps the 11.9 nF rail to its

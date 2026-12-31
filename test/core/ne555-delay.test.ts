@@ -3,6 +3,7 @@ import type { Circuit } from "../../src/circuit/types.js";
 import { CoreEngine } from "../../src/core/engine.js";
 import { initCore } from "../../src/core/wasm.js";
 import { NE555_DELAYS, figure8S } from "./equivalence/ne555-delays.js";
+import { ne555Out } from "./equivalence/ne555-output.js";
 
 beforeAll(async () => {
   await initCore();
@@ -79,8 +80,11 @@ function model(thr: Pin, trig: Pin, count: number): number[] {
 
 /** `c` behind `r` from `v`, with the engine's shunt of 1e-12 S on every node. */
 const behind = (v: number, r: number, c: number): [number, number] => [v / (1 + 1e-12 * r), (r * c) / (1 + 1e-12 * r)];
-/** Off OUT through `r`: 4.9 V or 0.1 V behind 20 ohm. */
-const fromOut = (r: number, c: number): Pin => ({ high: behind(VS - 0.1, r + 20, c), low: behind(0.1, r + 20, c) });
+/** Off OUT through `r`. */
+const fromOut = (r: number, c: number): Pin => {
+  const [up, down] = [ne555Out(true, VS), ne555Out(false, VS)];
+  return { high: behind(up.v, r + up.ohm, c), low: behind(down.v, r + down.ohm, c) };
+};
 /** The timing capacitor of an astable: DIS is 10 ohm to ground. */
 const timing = (ra: number, rb: number, c: number): Pin => ({ high: behind(VS, ra + rb, c), low: behind((VS * 10) / (ra + 10), rb + (ra * 10) / (ra + 10), c) });
 
@@ -150,7 +154,7 @@ describe("the NE555's switching delay", () => {
       [supply, chip("t"), R("r", 1000), P("g", "pulse_gen", ["pos", "neg"], { v1: 0, v2: 5, td: 1e-6, tr: 1e-9, tf: 1e-9, pw: 1, per: 2 })],
       [W("v.pos", "t.8"), W("v.neg", "t.1", "g.neg"), W("g.pos", "t.4"), W("t.3", "r.a"), W("r.b", "t.2", "t.6")],
     );
-    // OUT LOW leaves the pins at 0.1 V, 0.02 of the supply: the curve's flat end.
+    // OUT LOW leaves the pins under 0.02 of the supply: the curve's flat end.
     const got = flips(c, 1e-6 + 10.05 * (setS() + T_RESET));
     expect(got.length).toBe(21);
     for (let i = 2; i < got.length; i++) expect(got[i]! - got[i - 2]!).toBeCloseTo(setS() + T_RESET, 14);
@@ -486,15 +490,15 @@ describe("the NE555's switching delay", () => {
   });
 
   it("tries a chip held off on a current-limited supply again as its capacitor passes TRIG's reference", () => {
-    // Powered, the chip pulls its 8 mA supply down through RA and DIS and is
-    // held off, and the capacitor goes on charging through both resistors.
+    // Powered, the chip and the empty capacitor take 5.38 mA at the 4.05 V it
+    // works from, more than its supply gives, so it is held off, and the capacitor goes on charging through both resistors.
     // It is tried again once in each advance, at the first event it is read
     // at: in one long one, where the capacitor passes TRIG's reference, at
     // RC ln 1.5, though that switches nothing. THR resets it at RC ln 3.
-    const c = circuit([P("v", "bench_psu", ["pos", "neg"], { voltage: 5, iLimit: 8e-3 }), chip("t"), R("ra", 330), R("rb", 1000), C("c", 1e-6)], [W("v.pos", "t.8", "t.4", "ra.a"), W("v.neg", "t.1", "c.b"), W("t.7", "ra.b", "rb.a"), W("rb.b", "t.2", "t.6", "c.a")]);
+    const c = circuit([P("v", "bench_psu", ["pos", "neg"], { voltage: 5, iLimit: 5.36e-3 }), chip("t"), R("ra", 250), R("rb", 750), C("c", 1e-6)], [W("v.pos", "t.8", "t.4", "ra.a"), W("v.neg", "t.1", "c.b"), W("t.7", "ra.b", "rb.a"), W("rb.b", "t.2", "t.6", "c.a")]);
     const [first, second] = flips(c, 1e-2);
-    expect(first! / (1330e-6 * Math.log(1.5))).toBeCloseTo(1, 7);
-    expect(second! / (1330e-6 * Math.log(3))).toBeCloseTo(1, 7);
+    expect(first! / (1000e-6 * Math.log(1.5))).toBeCloseTo(1, 7);
+    expect(second! / (1000e-6 * Math.log(3))).toBeCloseTo(1, 7);
   });
 });
 

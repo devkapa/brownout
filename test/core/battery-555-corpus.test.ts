@@ -28,7 +28,6 @@
  * it is the engine that differs (a step-limited crossing search, and a count
  * that depends on the stop).
  */
-import { NE555_DELAYS } from "./equivalence/ne555-delays.js";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -287,19 +286,16 @@ describe.each([
  * `ct`) low by 9.1e-6 V at 252 ms even with 100 us stops across the rise (1.1e-4 V with 1 ms stops), and three
  * thousand times that at the stop 1.9 tau after the next fall.
  *
- * The reference is the converged exact trapezoid (noSolutionCache, noRailShortcut; host steps of 1.25 us, 25 ns inside
- * 0-1, 109-110 and 309-310 ms): 2.0157923916 V at 252 ms, the 2.5 us run within 7.3e-11 V of it. The 555's CTL divider
- * (15 kohm across the cell's 2 ohm, and 10 nF on CTL) put it 0.268 mV under the 2.0160601577 V of the model without
- * one; the board's equations integrated apart from any engine (RK4 at 0.5 us) move by the same, to 4e-8 V. The bound, 2e-6 V,
+ * The reference is the converged exact trapezoid (noSolutionCache, noRailShortcut; host steps of 5 us, 100 ns inside
+ * 0-1 and 109-110 ms): 2.0183077848 V at 252 ms, the 10 us run within 4e-12 V of it. It is 2.519 mV over the one of
+ * a 555 that draws 4.9 mA at either level: 3.2 mA less through the cell's 2 ohm while OUT is high. That one's was
+ * checked against the board's equations integrated apart from any engine (RK4 at 0.5 us, to 4e-8 V). The bound, 2e-6 V,
  * is a fiftieth of W0 there; it holds the partition to the segment and leaves aside the step control's allowance at
  * a 1 ms stop that spans the rise (L2, an open item), so the stops run every 100 us from 250 to 251 ms.
  */
 describe("79-battery-555-monostable-button forceStepped: the stepped 555 reads the cell's R124 rail segment", () => {
   it("holds the timing capacitor at 252 ms within 2e-6 V of the converged reference", () => {
-    // Converged for a chip that switches at once. DIS lets go a delay after the press at 200 ms, so the 0.1 s
-    // charge is that much younger: 3.4 uV at its 29.8 V/s (5 V through 100 kohm into 1 uF).
-    const undelayed = 2.0157923915951694;
-    const ref252 = undelayed - NE555_DELAYS.setS() * ((5 - undelayed) / (100_000 * 1e-6));
+    const ref252 = 2.018307784758358;
     const at252 = (extra: readonly number[]): number => {
       const engine = new CoreEngine();
       try {

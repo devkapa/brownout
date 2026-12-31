@@ -44,16 +44,17 @@ fn board(i: f64, cs: f64, rg: f64, c_ctl: f64) -> Program {
 /// The rail, pin 1 and CTL of [`board`] at each of `ts`, by RK4 at 0.2 ns on
 /// its own equations: `i` into the rail's capacitor, the ladder, and, once
 /// its span would stay at 4.05 V with the chip on (the power hold), OUT held
-/// low (THR on the supply), its stage `out_fraction` of 20 ohm to pin 8 and
+/// low (THR on the supply), its stage `out_fraction` of its conductance to pin 8 and
 /// the rest to pin 1. It stays on from there: the rail only rises.
 fn truth(i: f64, cs: f64, rg: f64, c_ctl: f64, ts: &[f64]) -> Vec<[f64; 3]> {
+    let r_out = crate::digital::ne555::output_r_ohm(false);
     // `[dV/dt, dCTL/dt, pin 1]` at the rail `v` and CTL `c`.
     let rates = |v: f64, c: f64, on: bool| {
         let mut g = 0.0;
         for _ in 0..60 {
             let (up, down) = if on {
                 let f = crate::digital::ne555::out_fraction(false, v - g);
-                (f / 20.0, (1.0 - f) / 20.0)
+                (f / r_out, (1.0 - f) / r_out)
             } else {
                 (0.0, 0.0)
             };
@@ -61,8 +62,8 @@ fn truth(i: f64, cs: f64, rg: f64, c_ctl: f64, ts: &[f64]) -> Vec<[f64; 3]> {
             let next = (rg * (down * (out - g) + (c - g) / 1e4) + g * 9.0) / 10.0;
             if on { g = next } else { g = c * rg / (rg + 1e4) }
         }
-        let up = if on { crate::digital::ne555::out_fraction(false, v - g) / 20.0 } else { 0.0 };
-        let down = if on { 0.05 - up } else { 0.0 };
+        let up = if on { crate::digital::ne555::out_fraction(false, v - g) / r_out } else { 0.0 };
+        let down = if on { 1.0 / r_out - up } else { 0.0 };
         let out = if on { (up * v + down * g) / (up + down + 1e-4) } else { 0.0 };
         let dv = if v >= 5.0 { 0.0 } else { (i - (v - c) / 5e3 - up * (v - out)) / cs };
         [dv, ((v - c) / 5e3 - (c - g) / 1e4) / c_ctl, g]
@@ -167,7 +168,7 @@ fn starved(v: f64, i: f64, cs: f64, c_ctl: Option<f64>, sine: (f64, f64, f64), r
     Program { carry: Vec::new(), node_count: 13, options: Options::default(), digital_slot_count: 12, channel_slot_count: 0, devices }
 }
 
-/// A supply limited to 4.2 or 4.4 mA charges its capacitor to the 555's 4.05
+/// A supply limited to 0.95 or 1.4 mA charges its capacitor to the 555's 4.05
 /// V, and the chip then draws more than the limit: it slides along that edge.
 /// Its set comes at one instant and its supply stays within W0 of the edge
 /// however the host cuts the run. The rail used to run back and forth across
@@ -177,8 +178,8 @@ fn starved(v: f64, i: f64, cs: f64, c_ctl: Option<f64>, sine: (f64, f64, f64), r
 #[test]
 fn a_555_on_a_supply_limited_under_its_draw_slides_at_its_power_edge() {
     let boards = [
-        ("CTL from a source", starved(9.0, 0.004218531779944897, 7.876441277378232e-9, None, (4.5, 3.2923466873355207, 101636.6601000677), None)),
-        ("CTL on a capacitor", starved(5.0, 0.004447693087160588, 3.2130232779363166e-9, Some(8.095884637130973e-10), (2.5, 2.228164215385914, 442325.6779666084), Some((1e3, 2.445162757903562e-10)))),
+        ("CTL from a source", starved(9.0, 0.00095, 1.8e-9, None, (4.5, 3.2923466873355207, 101636.6601000677), None)),
+        ("CTL on a capacitor", starved(5.0, 0.00139, 1.004e-9, Some(8.095884637130973e-10), (2.5, 2.228164215385914, 442325.6779666084), Some((1e3, 2.445162757903562e-10)))),
     ];
     for (what, p) in &boards {
         let mut first: Option<(f64, f64)> = None;
@@ -298,4 +299,90 @@ fn a_555_with_a_ground_lead_powers_on_at_one_instant_at_any_frame_length() {
             assert!(sets.len() == want.len() && sets.iter().zip(&*want).all(|(a, b)| (a - b).abs() < 1e-9), "board {n}, {frames} frames: {sets:?}, not {want:?}");
         }
     }
+}
+
+/// A 555 on node 1 with its ladder (CTL on 3), RESET on VCC, DIS open on 4,
+/// THR and TRIG on `inputs` (0 or 1: OUT, on 2, goes high or low), and the
+/// `rest` of the board.
+fn chip(inputs: usize, mut rest: Vec<Device>) -> Program {
+    let mut p = vec![0.0; ic_param::COUNT];
+    p[ic_param::VCC_MIN] = 4.5;
+    p[ic_param::VCC_MAX] = 16.0;
+    p[ic_param::NOMINAL] = 5.0;
+    let mut devices = vec![
+        dev(kinds::NE555, 0, &[1, 0, inputs, 2, 1, 3, inputs, 4], p, vec![0.0; 7]),
+        dev(kinds::RESISTOR, 1, &[1, 3], vec![5e3], vec![]),
+        dev(kinds::RESISTOR, 2, &[3, 0], vec![1e4], vec![]),
+    ];
+    devices.append(&mut rest);
+    Program { carry: Vec::new(), node_count: 5, options: Options::default(), digital_slot_count: 5, channel_slot_count: 0, devices }
+}
+
+/// The power hold at the supply current the chip has, against the datasheet's
+/// line: with OUT low and nothing on it a 555 draws 0.7 mA a volt less 0.5 mA
+/// (3 mA at 5 V, 10 mA at 15 V), 2.335 mA at its 4.05 V edge. A 5 V supply
+/// limited to more than that settles where the line meets the limit. Limited
+/// to less it has no such point in the window, and it slides at the edge, OUT
+/// low on for the share of the time that draws the limit.
+#[test]
+fn a_555_on_a_limited_supply_settles_on_the_datasheets_line_or_slides_at_its_edge() {
+    for (i, want) in [(0.0015, 4.05), (0.002, 4.05), (0.0025, 3.0 / 0.7), (0.0029, 3.4 / 0.7)] {
+        let rest = vec![dev(kinds::BENCH_PSU, 3, &[1, 0], vec![5.0, i], vec![]), dev(kinds::CAPACITOR, 4, &[1, 0], vec![1e-7, 0.0, 0.0], vec![])];
+        for frames in [1usize, 40] {
+            let mut e = Engine::load(&chip(1, rest.clone())).unwrap();
+            for k in 1..=frames {
+                e.advance(5e-3 * k as f64 / frames as f64).unwrap_or_else(|x| panic!("{i} A, {frames} frames: {x:?}"));
+            }
+            let v = e.voltages();
+            assert!((v[1] - want).abs() <= 1e-4 + 1e-3 * want, "{i} A, {frames} frames: the rail {} V, not {want}", v[1]);
+            // OUT, unloaded: 4.453e-3 of the supply less 3.5 mV while the
+            // chip is on, the share of the time it takes the limit less its
+            // ladder's part of its 2.335 mA.
+            let on = ((i - 4.05 / 15e3) / (2.335e-3 - 4.05 / 15e3)).min(1.0);
+            assert!((v[2] - on * (4.453e-3 * want - 3.528e-3)).abs() < 1e-4, "{i} A, {frames} frames: OUT {} V", v[2]);
+        }
+    }
+}
+
+/// A 555 through 1k from 9 V, OUT high into 330 ohm. Powered, it takes its own
+/// supply to 2.3 V; unpowered, that stands at 8.44 V behind the ladder. By
+/// hand at the 4.05 V edge: the feed brings 4.95 mA and the ladder takes 0.27
+/// mA, so 4.68 mA is left for the chip, which would take 12.5 (OUT 20 ohm,
+/// 21.4 mV short of the supply). It slides, on for 37.4 % of the time. Not
+/// allowed to slide it is held off, and comes back once the load is gone.
+#[test]
+fn a_555_its_load_starves_slides_or_is_held_off_until_the_load_goes() {
+    let rest = vec![
+        dev(kinds::VOLTAGE_SOURCE, 3, &[5, 0], vec![9.0], vec![]),
+        dev(kinds::RESISTOR, 4, &[5, 1], vec![1e3], vec![]),
+        dev(kinds::SWITCH, 5, &[2, 6], vec![1.0], vec![]),
+        dev(kinds::RESISTOR, 6, &[6, 0], vec![330.0], vec![]),
+        dev(kinds::RESISTOR, 7, &[4, 1], vec![1e4], vec![]),
+    ];
+    let mut p = chip(0, rest);
+    p.node_count = 7;
+    let near = |what: &str, got: f64, want: f64, by: f64| assert!((got - want).abs() <= by, "{what}: {got}, not {want}");
+
+    // On, OUT stands at 4.05 f behind 20 ohm, f = 1 - drop / 4.05, and the chip
+    // takes f / 20 (4.05 - out); the load and OUT see the share it is on for.
+    let f = 1.0 - (1.2819e-2 * 4.05 - 3.0534e-2) / 4.05;
+    let on = 4.05 * f * 330.0 / 350.0;
+    let out = on * (4.95e-3 - 4.05 / 15e3) / (f / 20.0 * (4.05 - on));
+    let mut e = Engine::load(&p).unwrap();
+    e.advance(1e-3).unwrap();
+    near("sliding, the supply", e.voltages()[1], 4.05, 1e-6);
+    near("sliding, OUT", e.voltages()[2], out, 1e-4);
+
+    let _no_slide = super::hold::NoSlide::arm();
+    let mut e = Engine::load(&p).unwrap();
+    e.advance(1e-3).unwrap();
+    near("held off, the supply", e.voltages()[1], 9.0 * 15.0 / 16.0, 1e-6);
+    near("held off, OUT", e.voltages()[2], 0.0, 1e-6);
+    assert_eq!(e.stat(25), 1.0, "by one hold");
+    e.set_params(&[(5, 0, 0.0)]).unwrap();
+    e.advance(2e-3).unwrap();
+    // The line for OUT high: 0.7 mA a volt less 1.5 mA, so 9 V less 1k of it.
+    let v = 10.5 / 1.7;
+    near("the load gone, the supply", e.voltages()[1], v, 1e-3 * v);
+    near("the load gone, OUT", e.voltages()[2], v - (1.2819e-2 * v - 3.0534e-2), 1e-3 * v);
 }

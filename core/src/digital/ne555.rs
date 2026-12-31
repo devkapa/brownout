@@ -16,10 +16,62 @@ use crate::solve::Threshold;
 /// Logic indices into `IcRecord::logic` (core/README.md, "NE555 record").
 pub use super::{NE555_CV as CV, NE555_DIS as DIS, NE555_OUT as OUT, NE555_RST as RST, NE555_THR as THR, NE555_TRIG as TRIG};
 
-/// `NE555_OUTPUT_R_OHM`/`NE555_OUTPUT_HEADROOM_V` (DI:86-87): the OUT stage's
-/// fixed 20 ohm output resistance and 0.1 V no-load headroom.
-const OUTPUT_R_OHM: f64 = 20.0;
-const OUTPUT_HEADROOM_V: f64 = 0.1;
+/// The OUT stage at one level (NE555 point 7): behind `r_ohm`, `drop_share` of
+/// the supply plus `drop_v` short of its rail with no load, never past it.
+/// That drop over `r_ohm` is what the stage draws with no load.
+struct OutputStage {
+    r_ohm: f64,
+    drop_share: f64,
+    drop_v: f64,
+}
+
+/// TI NE555, SLFS022I (rev. September 2014), section 7.4, typical, 25 C. The
+/// drops give the no-load supply current with CTL's own 15 k divider in it: 3
+/// mA at 5 V and 10 mA at 15 V with the output low, 2 mA and 9 mA high, and
+/// the straight line between them (figure 5). LOW's resistance is the least
+/// squares fit to the low-level output voltage of the rows up to 50 mA (0.1
+/// and 0.4 V at 10 and 50 mA on 15 V, 0.1 and 0.15 V at 5 and 8 mA on 5 V).
+/// HIGH's 20 ohm puts 100 mA 2.0 to 2.2 V under the supply, TI 1.7 V. Its
+/// lighter loads are the model's limit: figure 4 has 1.4 V at 1 mA.
+const OUTPUT_LOW: OutputStage = OutputStage { r_ohm: 7.0, drop_share: 4.453e-3, drop_v: -3.528e-3 };
+const OUTPUT_HIGH: OutputStage = OutputStage { r_ohm: 20.0, drop_share: 1.2819e-2, drop_v: -3.0534e-2 };
+
+impl OutputStage {
+    fn at(high: bool) -> &'static OutputStage {
+        #[cfg(test)]
+        if FLAT_STAGE.get() {
+            return &OutputStage { r_ohm: 20.0, drop_share: 0.0, drop_v: 0.1 };
+        }
+        if high { &OUTPUT_HIGH } else { &OUTPUT_LOW }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static FLAT_STAGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Test seam: OUT 0.1 V short of its rail behind 20 ohm at any supply, which
+/// draws 4.9 mA. The power hold's and the slide's boards were found and solved
+/// by hand with that stage. What they pin is the hold, not the 555: under the
+/// datasheet's draw most of them no longer reach it.
+#[cfg(test)]
+pub(crate) struct FlatStage;
+
+#[cfg(test)]
+impl FlatStage {
+    pub(crate) fn arm() -> FlatStage {
+        FLAT_STAGE.set(true);
+        FlatStage
+    }
+}
+
+#[cfg(test)]
+impl Drop for FlatStage {
+    fn drop(&mut self) {
+        FLAT_STAGE.set(false);
+    }
+}
 /// The DIS stage's committed-LOW resistance, pin 7 to pin 1 (DI:216-218:
 /// `stampResistor(ctx.mna, pDis, pGnd, 10)`).
 const DIS_R_OHM: f64 = 10.0;
@@ -648,15 +700,21 @@ pub fn out_fraction(high: bool, vs: f64) -> f64 {
     if vs <= 0.0 {
         return 0.0;
     }
-    let raw = if high { 1.0 - (OUTPUT_HEADROOM_V / vs).min(0.5) } else { (OUTPUT_HEADROOM_V / vs).min(0.5) };
-    raw.clamp(0.0, 1.0)
+    let stage = OutputStage::at(high);
+    let drop = (stage.drop_share + stage.drop_v / vs).max(0.0);
+    if high { 1.0 - drop } else { drop }
+}
+
+/// OUT's Thevenin resistance at its committed level (NE555 point 7).
+pub fn output_r_ohm(high: bool) -> f64 {
+    OutputStage::at(high).r_ohm
 }
 
 /// The `(target node, conductance)` branches a 555 driver stamps from its
-/// pin (NE555 point 7): OUT can stamp up to two (pin 3 to pin 8 at `f/20` S,
-/// pin 3 to pin 1 at `(1-f)/20` S — classic's complementary-conductance
-/// Thevenin split, so an unloaded pin still draws the idle cross-current
-/// between the rails); DIS stamps at most one (pin 7 to pin 1 at `1/10` S
+/// pin (NE555 point 7): OUT can stamp up to two (pin 3 to pin 8 at `f/r` S,
+/// pin 3 to pin 1 at `(1-f)/r` S, `r` the level's resistance: a Thevenin
+/// split, so an unloaded pin still draws the idle cross-current between the
+/// rails); DIS stamps at most one (pin 7 to pin 1 at `1/10` S
 /// while committed LOW; released, stamping nothing, while committed HIGH).
 /// `committed` is `driver.committed()`, threaded through explicitly (the
 /// orchestrator's locked signature) rather than read off `driver` here, so
@@ -677,14 +735,14 @@ pub fn branches(stage: DriverStage, committed: Option<Mode>, power: &IcPower, _d
                 // `_ => None` fallback).
                 _ => return [None, None],
             };
-            let f = out_fraction(high, power.vs);
+            let (f, r) = (out_fraction(high, power.vs), output_r_ohm(high));
             let mut out = [None, None];
             // A sliding chip drives at its duty (ruling R92); 1 otherwise.
             if f > STAMP_EPS {
-                out[0] = Some((ic.vcc.node, f / OUTPUT_R_OHM * power.weight));
+                out[0] = Some((ic.vcc.node, f / r * power.weight));
             }
             if f < 1.0 - STAMP_EPS {
-                out[1] = Some((ic.gnd.node, (1.0 - f) / OUTPUT_R_OHM * power.weight));
+                out[1] = Some((ic.gnd.node, (1.0 - f) / r * power.weight));
             }
             out
         }
@@ -703,21 +761,26 @@ pub fn branches(stage: DriverStage, committed: Option<Mode>, power: &IcPower, _d
 }
 
 /// The conductances [`branches`] stamps, as curves in the supply difference
-/// (in the same slots, whether or not `STAMP_EPS` stamps them): OUT's
-/// `f / 20` to pin 8 and `(1 - f) / 20` to pin 1, `f` the headroom split
-/// [`out_fraction`] clamps at `vs = 2 * headroom`; DIS's constant `1 / 10`.
+/// (in the same slots, whether or not `STAMP_EPS` stamps them): OUT's `f / r`
+/// to pin 8 and `(1 - f) / r` to pin 1, `f` the split [`out_fraction`] holds on
+/// the rail under the supply its drop starts at; DIS's constant `1 / 10`.
 pub fn branch_curves(stage: DriverStage, committed: Option<Mode>) -> [Option<super::power::SupplyCurve>; 2] {
     use super::power::SupplyCurve;
-    let (h, r) = (OUTPUT_HEADROOM_V, OUTPUT_R_OHM);
-    // `H / vs` over `r`, and its complement, each held at `1 / 2r` below the
-    // clamp.
-    let split = |beta_sign: f64| SupplyCurve {
-        kinks: [2.0 * h, f64::INFINITY],
-        pieces: [(0.5 / r, 0.0), (if beta_sign < 0.0 { 1.0 / r } else { 0.0 }, beta_sign * h / r), (if beta_sign < 0.0 { 1.0 / r } else { 0.0 }, beta_sign * h / r)],
+    // The branch to the rail OUT is not at, and the one to the rail it is at.
+    let split = |high: bool| {
+        let OutputStage { r_ohm: r, drop_share: share, drop_v: v } = *OutputStage::at(high);
+        let curve = |under: f64, over: (f64, f64)| SupplyCurve { kinks: [-v / share, f64::INFINITY], pieces: [(under, 0.0), over, over] };
+        (Some(curve(0.0, (share / r, v / r))), Some(curve(1.0 / r, ((1.0 - share) / r, -v / r))))
     };
     match (stage, committed) {
-        (DriverStage::Ne555Out, Some(Mode::High)) => [Some(split(-1.0)), Some(split(1.0))],
-        (DriverStage::Ne555Out, Some(Mode::Low)) => [Some(split(1.0)), Some(split(-1.0))],
+        (DriverStage::Ne555Out, Some(Mode::High)) => {
+            let (off, on) = split(true);
+            [on, off]
+        }
+        (DriverStage::Ne555Out, Some(Mode::Low)) => {
+            let (off, on) = split(false);
+            [off, on]
+        }
         (DriverStage::Ne555Dis, Some(Mode::Low)) => [Some(SupplyCurve::constant(1.0 / DIS_R_OHM)), None],
         _ => [None, None],
     }
@@ -730,8 +793,9 @@ pub fn branch_curves(stage: DriverStage, committed: Option<Mode>) -> [Option<sup
 /// decides whether a branch is worth stamping at all.
 pub fn element_current(high: bool, vs: f64, v_out: f64, v_gnd: f64, v_vcc: f64) -> f64 {
     let f = out_fraction(high, vs);
-    let g_hi = f / OUTPUT_R_OHM;
-    let g_lo = (1.0 - f) / OUTPUT_R_OHM;
+    let r = output_r_ohm(high);
+    let g_hi = f / r;
+    let g_lo = (1.0 - f) / r;
     -(g_lo * (v_out - v_gnd) + g_hi * (v_out - v_vcc))
 }
 
@@ -974,46 +1038,57 @@ mod tests {
     // ---- item 2: the output stage, loaded and unloaded (the probe's own
     // values) --------------------------------------------------------------
 
+    /// OUT's voltage above pin 1 and what pin 8 takes, the 15 k divider on
+    /// CTL included, with `load` amperes drawn out of the pin.
+    fn stage_at(high: bool, vs: f64, load: f64) -> (f64, f64) {
+        let ic = test_ic();
+        let committed = Some(if high { Mode::High } else { Mode::Low });
+        let out = branches(DriverStage::Ne555Out, committed, &ic_power(&ic, vs, 0.0), &Driver::new_ic_output(3, 1, 0, 0, false), &ic);
+        let (mut g, mut i, mut up) = (0.0, -load, 0.0);
+        for (node, c) in out.into_iter().flatten() {
+            g += c;
+            if node == ic.vcc.node {
+                i += c * vs;
+                up = c;
+            }
+        }
+        let v = i / g;
+        assert!((element_current(high, vs, v, 0.0, vs) - load).abs() < 1e-14, "pin 3 reports its load");
+        (v, up * (vs - v) + vs / 15e3)
+    }
+
+    /// TI SLFS022I section 7.4, "Supply current", "Output low, No load" and
+    /// "Output high, No load", typical; figure 5 is the straight line between.
     #[test]
-    fn output_stage_matches_the_probes_values_loaded_and_unloaded() {
-        let vs = 5.0;
-        let load_g = 1.0 / 1000.0;
+    fn an_unloaded_555_draws_the_datasheets_supply_current() {
+        for (high, vs, ma) in [(false, 5.0, 3.0), (false, 10.0, 6.5), (false, 15.0, 10.0), (true, 5.0, 2.0), (true, 15.0, 9.0)] {
+            let i = stage_at(high, vs, 0.0).1 * 1e3;
+            assert!((i - ma).abs() < 0.01, "high {high} at {vs} V: {i} mA, TI {ma}");
+        }
+    }
 
-        // HIGH into 1k: V(out) = 4.9*1000/1020, elementI = 4.803921568627451e-3.
-        let f_hi = out_fraction(true, vs);
-        assert!((f_hi - 0.98).abs() < 1e-15, "f_hi={f_hi}");
-        let g_hi_vcc = f_hi / OUTPUT_R_OHM;
-        let g_hi_gnd = (1.0 - f_hi) / OUTPUT_R_OHM;
-        let v_hi = (g_hi_vcc * vs) / (g_hi_vcc + g_hi_gnd + load_g);
-        assert!((v_hi - 4.803_921_568_627_451).abs() < 1e-12, "v_hi={v_hi}");
-        let i_hi = element_current(true, vs, v_hi, 0.0, vs);
-        assert!((i_hi - 4.803_921_568_627_451e-3).abs() < 1e-15, "i_hi={i_hi}");
-
-        // LOW into 1k: V(out) = 0.09803921568627451, elementI = 9.803921568627451e-5.
-        let f_lo = out_fraction(false, vs);
-        assert!((f_lo - 0.02).abs() < 1e-15, "f_lo={f_lo}");
-        let g_lo_vcc = f_lo / OUTPUT_R_OHM;
-        let g_lo_gnd = (1.0 - f_lo) / OUTPUT_R_OHM;
-        let v_lo = (g_lo_vcc * vs) / (g_lo_vcc + g_lo_gnd + load_g);
-        assert!((v_lo - 0.098_039_215_686_274_51).abs() < 1e-12, "v_lo={v_lo}");
-        let i_lo = element_current(false, vs, v_lo, 0.0, vs);
-        assert!((i_lo - 9.803_921_568_627_45e-5).abs() < 1e-15, "i_lo={i_lo}");
-
-        // No load: 4.9V/0.1V, with the source current -4.9e-3 A in both
-        // states (the idle cross-current, DI:197-202).
-        let v_hi_unloaded = (g_hi_vcc * vs) / (g_hi_vcc + g_hi_gnd);
-        assert!((v_hi_unloaded - 4.9).abs() < 1e-12);
-        let v_lo_unloaded = (g_lo_vcc * vs) / (g_lo_vcc + g_lo_gnd);
-        assert!((v_lo_unloaded - 0.1).abs() < 1e-12);
-        assert!((g_hi_vcc * (vs - v_hi_unloaded) - 4.9e-3).abs() < 1e-12);
-        assert!((g_lo_vcc * (vs - v_lo_unloaded) - 4.9e-3).abs() < 1e-12);
+    /// The same section's "Low-level output voltage" and "High-level output
+    /// voltage", typical, and how far the one resistance is from each row.
+    #[test]
+    fn a_loaded_output_is_near_the_datasheets_voltage() {
+        for (high, vs, ma, v, within) in [
+            (false, 15.0, 10.0, 0.1, 0.04),
+            (false, 15.0, 50.0, 0.4, 0.02),
+            (false, 5.0, 5.0, 0.1, 0.05),
+            (false, 5.0, 8.0, 0.15, 0.08),
+            (true, 15.0, 100.0, 13.3, 0.5),
+            (true, 5.0, 100.0, 3.3, 0.35),
+        ] {
+            let out = stage_at(high, vs, if high { ma } else { -ma } * 1e-3).0;
+            assert!((out - v).abs() < within, "high {high} at {vs} V and {ma} mA: {out} V, TI {v}");
+        }
     }
 
     #[test]
     fn the_branch_curves_are_the_conductances_branches_stamps() {
         // The curvature band reads the OUT and DIS conductances' derivatives
         // off these curves: slot for slot they are what `branches` stamps,
-        // across the headroom clamp at 2 * 0.1 V.
+        // across the supply its drop starts at.
         let ic = test_ic();
         let drv = Driver::new_ic_output(3, 1, 0, 0, false);
         for stage in [DriverStage::Ne555Out, DriverStage::Ne555Dis] {
@@ -1373,11 +1448,11 @@ mod tests {
         assert_eq!(engine.digital_slots()[0], 1.0, "TRIG on GND sets OUT HIGH");
 
         let v_out = engine.voltages()[2];
-        let expected_v_out = 4.803_921_568_627_451;
+        let f = out_fraction(true, 5.0);
+        let expected_v_out = 5.0 * f * 1000.0 / 1020.0;
         assert!((v_out - expected_v_out).abs() < 1e-9, "V(out)={v_out}");
 
-        let expected_source_i = -(5.0 - expected_v_out) * 0.98 / 20.0;
-        assert!((expected_source_i - (-9.607_843_137e-3)).abs() < 1e-9, "sanity check against the draft's own stated value");
+        let expected_source_i = -(5.0 - expected_v_out) * f / 20.0;
         let source_i = engine.currents()[0];
         assert!((source_i - expected_source_i).abs() < 1e-9, "source I={source_i}, want {expected_source_i}");
 
@@ -1714,7 +1789,7 @@ mod tests {
         let engine = Engine::load(&p).unwrap();
         assert_eq!(engine.digital_slots()[0], 0.0, "an unwired RST reads 0V through the shunt: reset, OUT LOW");
         let v_out = engine.voltages()[2];
-        assert!((v_out - 0.098_039_215_686_274_51).abs() < 1e-9, "V(out)={v_out}, the LOW-loaded value -- no one-solve HIGH frame");
+        assert!((v_out - 5.0 * out_fraction(false, 5.0) * 1000.0 / 1007.0).abs() < 1e-9, "V(out)={v_out}, the LOW-loaded value -- no one-solve HIGH frame");
         assert_eq!(engine.stat(9), 0.0, "an isolated RST node never crosses anything");
     }
 
@@ -1846,7 +1921,7 @@ mod tests {
         assert_eq!(engine.digital_slots()[0], 1.0, "TRIG on GND sets OUT HIGH");
 
         let expected_i = element_current(true, 5.0, 0.0, 0.0, 5.0);
-        assert!((expected_i - 0.245).abs() < 1e-12, "sanity: E question 4's own stated phantom value");
+        assert!((expected_i - 0.25 * out_fraction(true, 5.0)).abs() < 1e-12, "5 V behind 20 ohm, less the drop");
         assert!((engine.currents()[1] - expected_i).abs() < 1e-12, "elementI must still publish the formula even though nothing was stamped");
         assert!(engine.currents()[0].abs() < 1e-9, "the source must draw nothing: OUT-on-datum stamps into no real branch at all");
     }

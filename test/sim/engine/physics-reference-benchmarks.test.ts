@@ -14,6 +14,7 @@
 
 import { describe, expect, it } from "vitest";
 import { SimEngine, type SimCircuit } from "../../../src/sim/engine/sim-engine.js";
+import { ne555Out } from "../../core/equivalence/ne555-output.js";
 
 const K_B_OVER_Q_V_PER_K = 8.617_333_262_145e-5;
 const RSHUNT_G_SIEMENS = 1e-12;
@@ -679,15 +680,15 @@ describe("reference physics — active-device rail current and power", () => {
 
   /**
    * Validity envelope: a 5 V NE555 held HIGH by TRIG=0 drives 1 kohm. The
-   * compact output is a 20 ohm two-rail Thevenin stage with 0.1 V no-load
-   * headroom; its complementary conductances also approximate bipolar idle
-   * draw. Acceptance: source current equals both internal rail paths, the
+   * compact output is a two-rail Thevenin stage behind 20 ohm (HIGH) whose
+   * no-load drop makes its complementary conductances draw TI's no-load
+   * supply current, 2 mA here with the CTL divider (SLFS022I section 7.4). Acceptance: source current equals both internal rail paths, the
    * public output current equals the external load, and signed power balances.
    */
   it("NE555 output and compact idle current are withdrawn from its package rails", () => {
     const loadR = 1_000;
-    const outputR = 20;
-    const highFraction = 1 - 0.1 / 5;
+    const { v: unloadedV, ohm: outputR } = ne555Out(true, 5);
+    const highFraction = unloadedV / 5;
     const highPathR = outputR / highFraction;
     const lowPathR = outputR / (1 - highFraction);
     const circuit: SimCircuit = {

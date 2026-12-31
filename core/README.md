@@ -766,7 +766,7 @@ not a non-volatile image.
     formula.
   - `10 nominal` is carried and not read.
   - The zeros record what classic computes and ignores for this kind: an
-    `outputResistance` from `io_max` (the OUT stage is a fixed 20 Ω) and a
+    `outputResistance` from `io_max` (the OUT stage is the 555's own, NE555 point 7) and a
     package delay (the 555's own are the core's: NE555 point 4). Forcing them to 0
     keeps a later reader from mistaking them for the OUT stage.
 - **Blob.** `[slotBase, pinFlags x 6]`, every flag 0 but CV's, which is
@@ -1233,8 +1233,8 @@ the absent pin to its reference node and stamps a shorted battery.
     `0` when no common pin is stamped (DI:1247-1268).
 - The W1c and W1d ICs: `0`, as classic (no current model).
 - `ne555`: the current delivered out of pin 3 to its load,
-  `-(gLo (V3 - V1) + gHi (V3 - V8))` with `gHi = f/20`, `gLo = (1-f)/20` and
-  `f` the fraction of the committed OUT level (NE555 point 7); 0 while
+  `-(gLo (V3 - V1) + gHi (V3 - V8))` with `gHi = f/R`, `gLo = (1-f)/R` and
+  `f` and `R` those of the committed OUT level (NE555 point 7); 0 while
   unpowered (§5.2 "Element current"). The DIS current is not reported.
 - `battery_pack`, `bench_psu`, `clock`, `clock_gen`, `pulse_source`,
   `pulse_gen`: classic's branch value `x[k]`, the current entering the
@@ -4500,15 +4500,35 @@ records").
    `_stampRailReferencedOutput`, SE:5369-5380). OUT and DIS are drivers with
    their own stages (W1a point 2). While the 555 is powered, each stamps
    from its committed level and the live `vS`:
-   - OUT: `f = vS > 0 ? (HIGH ? 1 - min(0.5, 0.1/vS) : min(0.5, 0.1/vS)) : 0`,
-     clamped to [0, 1]. It stamps `f/20` S from pin 3 to pin 8 when
-     `f > 1e-12`, and `(1-f)/20` S from pin 3 to pin 1 when
-     `f < 1 - 1e-12`. Unloaded, OUT sits at `V(8) - 0.1` HIGH and
-     `V(1) + 0.1` LOW, and `f(1-f)vS/20` flows from pin 8 to pin 1 in either
-     state (4.9 mA at 5 V): classic's stand-in for bipolar idle draw
-     (DI:197-202); R = 20 Ω and the 0.1 V headroom are DI:86-87.
-     Classic stamps the resistances `20/f` and `20/(1-f)`; the core stamps
+   - OUT: `drop = max(0, share * vS + v)` and `f = vS > 0 ? (HIGH ? 1 -
+     drop/vS : drop/vS) : 0`, with
+     HIGH `share = 1.2819e-2`, `v = -30.534 mV`, `R = 20` Ω and LOW `share =
+     4.453e-3`, `v = -3.528 mV`, `R = 7` Ω. It stamps `f/R` S from pin 3 to
+     pin 8 when `f > 1e-12`, and `(1-f)/R` S from pin 3 to pin 1 when
+     `f < 1 - 1e-12`. Unloaded, OUT sits `drop` from its rail, and
+     `f(1-f)vS/R` flows from pin 8 to pin 1.
+     Classic stamps the resistances `R/f` and `R/(1-f)`; the core stamps
      the conductances, a difference of an ulp (D13).
+   - **The figures** are TI's typical ones (NE555, SLFS022I, section 7.4,
+     25 C). With CTL's divider (`vS/15k`) the no-load draw is 3 mA at 5 V
+     and 10 mA at 15 V with OUT low, 2 mA and 9 mA high, a straight line
+     between and beyond while the chip is powered (figure 5). Until the two levels had stages of their
+     own both drew 4.9 mA at any supply, 0.1 V behind 20 Ω, plus the divider.
+
+     | OUT | Load | Model | TI typical |
+     |---|---|---|---|
+     | LOW, 5 V | 5 mA, 8 mA | 0.054 V, 0.075 V | 0.1 V, 0.15 V |
+     | LOW, 15 V | 10 mA, 50 mA | 0.133 V, 0.413 V | 0.1 V, 0.4 V |
+     | LOW, 15 V | 100 mA, 200 mA | 0.76 V, 1.46 V | 2 V, 2.5 V |
+     | HIGH, 5 V | 100 mA | 2.97 V | 3.3 V |
+     | HIGH, 15 V | 100 mA | 12.84 V | 13.3 V |
+
+     LOW's 7 Ω is the least squares fit to the four rows up to 50 mA. Limits
+     of a two-resistor stage: HIGH sits too near its supply into a light
+     load (figure 4 has it 1.4 V under at 1 mA, the model 0.05 to 0.18 V),
+     and LOW does not saturate above 50 mA. Pins:
+     `an_unloaded_555_draws_the_datasheets_supply_current`,
+     `a_loaded_output_is_near_the_datasheets_voltage`.
    - DIS: committed LOW stamps `1/10` S from pin 7 to pin 1; committed HIGH
      stamps nothing (released).
    - A pin on node 0 stamps nothing (classic returns for `node < 0`, and
@@ -4524,14 +4544,14 @@ records").
      a partition holding a free supply node bypasses the cache.
 8. **Element current** (§5.2, DI:252-273). A 555's `elementI` is the
    current delivered out of pin 3: `-(gLo (V3 - V1) + gHi (V3 - V8))`, with
-   `gHi = f/20`, `gLo = (1-f)/20` and `f` from the committed OUT level at the
-   published `vS`; 0 while unpowered. The DIS current is not reported. It is
+   `gHi = f/R`, `gLo = (1-f)/R` and `f` and `R` from the committed OUT level at
+   the published `vS`; 0 while unpowered. The DIS current is not reported. It is
    recomputed wherever the source currents are (every resolve, crossing,
    step and horizon clamp), so it follows a moving supply or load:
    `PartitionedSolver` writes it in its global post-pass, beside
    `recompute_source_currents`. The 555 is the first IC with a nonzero
    current. With OUT on node 0 it is still this formula, as classic
-   publishes it, although nothing is stamped: a phantom `f·vS/20` (0.245 A
+   publishes it, although nothing is stamped: a phantom `f·vS/R` (0.248 A
    HIGH at 5 V). No fixture wires OUT to ground.
 9. **Load settling** (W1a point 6 and decision 8, amended for the 555).
    1. Every 555 starts at `outHigh = 1`. Classic's carry by id is W2. In each
@@ -4547,7 +4567,7 @@ records").
 
    This departs from classic's seed, whose stamp shows the default latch
    whatever the comparators say (the one-solve lag, §5.2 "Stamp: committed
-   latch only"; classic publishes 4.803922 V on OUT at load with RST open,
+   latch only"; classic publishes 4.869058 V on OUT at load with RST open,
    into 1 kΩ at 5 V). Decision 7 removes that lag, and the W1-0 post-spike
    owner ruling accepted the consequence: a register clocked by a 555 whose
    comparators resolve 0 at load (RST held low, or THR above `vUpper` with
@@ -4621,9 +4641,9 @@ records").
       solve after each switch (the 10 ns guard in the worker, the rest of
       the step in headless, a whole step when the split finds no fraction),
       and at the load frame when the comparators resolve 0 at load. With RST
-      open, into 1 kΩ at 5 V, classic publishes V(out) 4.803922 V and
-      `elementI` -0.2352 A beside `digitalState` 0; the core publishes
-      0.098039 V and 9.8039e-5 A.
+      open, into 1 kΩ at 5 V, classic publishes V(out) 4.869058 V and
+      `elementI` 4.8691e-3 A beside `digitalState` 0; the core publishes
+      0.018607 V and 1.8607e-5 A.
     - Stat 12 counts 555 evaluations, stat 9 its crossings, stat 13 its
       commits. There are no step breakpoints in W1 (decision 7: W2 derives
       them from event times). W1g's output-sag scan reads the committed OUT
@@ -4717,7 +4737,7 @@ lands in a free supply's partition, are W1c points 3 and 4; fixtures 38 and
 with TRIG above 1/3 VCC and THR above 2/3 VCC (TRIG and THR tied at 3.997 V of
 5 V, or a sine at 37 degrees), the 555 starts with OUT low, discharge on: TI
 SLFS022K (March 2026), section 6.4, Table 6-1, page 13. The core does. Classic
-seeds OUT high (4.9 V) at its load and falls one step later, so a counter on
+seeds OUT high (4.97 V) at its load and falls one step later, so a counter on
 OUT reads one rising edge that the part never makes. Not followed;
 test/core/sine-read-by-chips.test.ts holds the core to the table.
 14. **CTL (pin 5).** Classic leaves the pin alone; the core models it, so the

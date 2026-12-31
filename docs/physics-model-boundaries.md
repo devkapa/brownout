@@ -124,6 +124,14 @@ Included:
   no data sheet states. On a real chip the times also vary with the temperature
   and the part, and THR's with how far it goes over. The output's own rise and
   fall take no time.
+- The NE555 draws TI's typical supply current with no load: 3 mA at 5 V and
+  10 mA at 15 V with its output low, 1 mA less with it high, on a straight
+  line between and beyond. Its LOW output is within 0.08 V of TI's typical
+  figures up to 50 mA and stays under them above that (0.76 V at 100 mA and
+  15 V, TI 2 V). Its HIGH output is 0.3 to 0.5 V under TI's at 100 mA, and too
+  close to the supply into a light load: about 0.2 V under 15 V at 1 mA, where
+  a bipolar 555 sits 1.4 V under. The figures are for 25 C and do not move with
+  the temperature.
 - The NE555's CTL pin on the Rust/WASM core sits on the chip's own divider,
   5 kohm to VCC and 10 kohm to GND, and sets both thresholds: THR resets above
   it and TRIG sets below half of it, so a resistor, capacitor or source on the

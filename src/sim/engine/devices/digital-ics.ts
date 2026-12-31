@@ -28,7 +28,7 @@
  * comp.kind internally where the original shared body did.
  *
  * Moved WITH this cohort (their only consumers are here now):
- * NE555_OUTPUT_R_OHM / NE555_OUTPUT_HEADROOM_V, the EEPROM write-cycle
+ * ne555OutputStage, the EEPROM write-cycle
  * time T_WC, and the SDP unlock-sequence machinery (SDP_ENABLE +
  * consumeEepromWrite). _stampCombinationalIC became the local
  * stampCombinationalIC helper.
@@ -84,11 +84,18 @@ import {
   type IcPowerInfo,
 } from "../sim-engine.js";
 
-// 555 output stage: finite Thevenin drive strength and the compact no-load
-// headroom below VCC (moved with the ne555 stamp/current handlers — the
-// crossing-split machinery in the engine never reads them).
-const NE555_OUTPUT_R_OHM = 20;
-const NE555_OUTPUT_HEADROOM_V = 0.1;
+// 555 output stage, as the Rust core's (core/src/digital/ne555.rs,
+// `OUTPUT_LOW` and `OUTPUT_HIGH`, which cite TI's rows): behind `rOhm`, OUT
+// stands `dropShare` of the supply plus `dropV` short of its rail with no load.
+const NE555_OUTPUT_LOW = { rOhm: 7, dropShare: 4.453e-3, dropV: -3.528e-3 };
+const NE555_OUTPUT_HIGH = { rOhm: 20, dropShare: 1.2819e-2, dropV: -3.0534e-2 };
+
+/** OUT's fraction toward pin 8 at supply `vs`, and its resistance. */
+function ne555OutputStage(high: boolean, vs: number): { fraction: number; rOhm: number } {
+  const { rOhm, dropShare, dropV } = high ? NE555_OUTPUT_HIGH : NE555_OUTPUT_LOW;
+  const drop = vs > 0 ? Math.max(0, dropShare + dropV / vs) : 0;
+  return { fraction: vs > 0 && high ? 1 - drop : drop, rOhm };
+}
 
 // EEPROM write-cycle time (datasheet t_WC) — a started byte write completes
 // this long after the latching edge. Per part: the AT28C16 table gives a
@@ -429,21 +436,17 @@ export const ne555Model: DeviceModel = {
 
     // OUT (pin 3): finite Thevenin drive referenced to the package's
     // physical VCC/GND rails. Complementary conductances preserve the
-    // compact ~0.1 V no-load headroom while debiting sourced/sunk load
+    // compact no-load drop while debiting sourced/sunk load
     // current from the rails instead of creating energy at a hidden
     // absolute-voltage Norton source. The small unloaded cross-current
-    // is also a reasonable compact stand-in for bipolar-555 idle draw.
-    const outputFraction = power.vSupply > 0
-      ? outHigh
-        ? 1 - Math.min(0.5, NE555_OUTPUT_HEADROOM_V / power.vSupply)
-        : Math.min(0.5, NE555_OUTPUT_HEADROOM_V / power.vSupply)
-      : 0;
+    // is the 555's own supply current.
+    const { fraction: outputFraction, rOhm } = ne555OutputStage(outHigh, power.vSupply);
     ctx.stampRailReferencedOutput(
       pOut,
       pGnd,
       pVcc,
       outputFraction,
-      NE555_OUTPUT_R_OHM,
+      rOhm,
     );
 
     // DIS (pin 7): discharge transistor — low-Z to GND when output is LOW.
@@ -495,13 +498,9 @@ export const ne555Model: DeviceModel = {
     const lowNode = ctx.pinNode(comp.id, power555.gndPin);
     const highNode = ctx.pinNode(comp.id, power555.vccPin);
     const outputHigh = (ctx.state.ne555s.get(comp.id) ?? { outHigh: true }).outHigh;
-    const fraction = power555.vSupply > 0
-      ? outputHigh
-        ? 1 - Math.min(0.5, NE555_OUTPUT_HEADROOM_V / power555.vSupply)
-        : Math.min(0.5, NE555_OUTPUT_HEADROOM_V / power555.vSupply)
-      : 0;
-    const lowConductance = (1 - fraction) / NE555_OUTPUT_R_OHM;
-    const highConductance = fraction / NE555_OUTPUT_R_OHM;
+    const { fraction, rOhm } = ne555OutputStage(outputHigh, power555.vSupply);
+    const lowConductance = (1 - fraction) / rOhm;
+    const highConductance = fraction / rOhm;
     const internalCurrentLeavingOutput =
       lowConductance * (ctx.vAt(x, outputNode) - ctx.vAt(x, lowNode))
       + highConductance * (ctx.vAt(x, outputNode) - ctx.vAt(x, highNode));
@@ -523,19 +522,15 @@ export const ne555Model: DeviceModel = {
     const pDis = ctx.pinNode(comp.id, "7");
     const pVcc = ctx.pinNode(comp.id, "8");
     const { outHigh } = ctx.state.ne555s.get(comp.id) ?? { outHigh: true };
-    const outputFraction = power.vSupply > 0
-      ? outHigh
-        ? 1 - Math.min(0.5, NE555_OUTPUT_HEADROOM_V / power.vSupply)
-        : Math.min(0.5, NE555_OUTPUT_HEADROOM_V / power.vSupply)
-      : 0;
+    const { fraction: outputFraction, rOhm } = ne555OutputStage(outHigh, power.vSupply);
     // Same shape and guards as _stampRailReferencedOutput.
     if (pOut >= 0) {
       const f = Math.max(0, Math.min(1, outputFraction));
       if (f > 1e-12) {
-        stampAcAdmittance(ac, pOut, pVcc, f / NE555_OUTPUT_R_OHM, 0);
+        stampAcAdmittance(ac, pOut, pVcc, f / rOhm, 0);
       }
       if (f < 1 - 1e-12) {
-        stampAcAdmittance(ac, pOut, pGnd, (1 - f) / NE555_OUTPUT_R_OHM, 0);
+        stampAcAdmittance(ac, pOut, pGnd, (1 - f) / rOhm, 0);
       }
     }
     if (!outHigh && pDis >= 0) {

@@ -24,7 +24,7 @@ hardware measurement.
 | RC discrete conservation | Ideal series RC, backward Euler, `h=τ/100` | KCL residual no more than 10 nA; energy residual no more than `1e-6` of step source work after including `½C(ΔV)²` numerical damping |
 | RL discrete conservation | Ideal series RL, backward Euler, `h=τ/100` | KVL residual no more than 1 µV; energy residual no more than `1e-6` of step source work after including `½L(ΔI)²` numerical damping |
 | Digital output rail power | One 74HC14 inverter sourcing a 1 kΩ load at 5 V; catalog-derived finite output resistance; package static current excluded | VCC debit matches load current within 10 nA; signed source/load/output-stage power residual no more than 50 nW |
-| NE555 rail power | One timer held HIGH into 1 kΩ at 5 V; compact 20 Ω two-rail output with 0.1 V headroom and divider idle draw | Rail debit and public output current each close within 20 nA; signed source/load/output-stage power residual no more than 50 nW |
+| NE555 rail power | One timer held HIGH into 1 kΩ at 5 V; compact two-rail output (20 Ω HIGH, 7 Ω LOW) whose no-load draw is TI's typical supply current | Rail debit and public output current each close within 20 nA; signed source/load/output-stage power residual no more than 50 nW |
 | MCU board and GPIO current | micro:bit at 3.3 V with the model's declared 15 mA idle load and one HIGH GPIO driving 1 kΩ; firmware/peripheral-dependent draw excluded | USB branch debit equals idle plus GPIO load current within 10 nA |
 | Op-amp rail current | LM358 follower at 5 V sourcing 1 kΩ; model's 0.7 mA whole-package typical quiescent draw; input bias and frequency effects excluded | Positive-supply debit equals quiescent plus delivered load current within 20 nA |
 

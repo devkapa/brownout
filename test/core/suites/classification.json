@@ -7257,7 +7257,7 @@
         },
         {
           "describe": "small-signal AC — committed output stages and open-collector release",
-          "name": "ne555 committed OUT stage loads a probed net with its 20 ohm Thevenin",
+          "name": "ne555 committed OUT stage loads a probed net with its LOW level's 7 ohm Thevenin",
           "status": "classic-only",
           "kinds": [
             "ne555",

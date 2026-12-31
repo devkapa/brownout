@@ -1012,6 +1012,7 @@ fn an_exact_mode_cv_seeds_capacitor_current_is_its_branch_current() {
 
 #[test]
 fn a_reload_mid_slide_carries_no_hold_or_slide_and_judges_the_power_afresh() {
+    let _flat = crate::digital::ne555::FlatStage::arm();
     // W2c ("hold and slide state is not carried; power is judged afresh at
     // settle") with ruling R92's slide. Cold 757 tpl 0's 555 slides along
     // its 1.8 V floor from 0.1728 s (the rail tests'
