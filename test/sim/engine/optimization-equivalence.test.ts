@@ -134,11 +134,11 @@ describe("optimization equivalence baselines", () => {
     }));
 
     expectCaptures(captures, [
-      { time: 0.0001, dynamicV: 4.583333333, supplyI: -0.06399430247, potLedI: 0.00003019795352, capV: 4.166666667, inductorI: 0.04166666667, converged: true },
-      { time: 0.001, dynamicV: 4.99999221, supplyI: -0.02232700984, potLedI: 0.00003019795352, capV: 4.999998469, inductorI: -6.259614138e-7, converged: true },
-      { time: 0.005, dynamicV: 5, supplyI: -0.02232763583, potLedI: 0.00003019795352, capV: 5, inductorI: 9.999911752e-12, converged: true },
-      { time: 0.02, dynamicV: 5, supplyI: -0.02232763591, potLedI: 0.00003019795352, capV: 5, inductorI: 9.999822935e-12, converged: true },
-      { time: 0.07, dynamicV: 5, supplyI: -0.02232763618, potLedI: 0.00003019795352, capV: 5, inductorI: 9.999911752e-12, converged: true },
+      { time: 0.0001, dynamicV: 4.583333333, supplyI: -0.06436877115, potLedI: 0.00009263833403, capV: 4.166666667, inductorI: 0.04166666667, converged: true },
+      { time: 0.001, dynamicV: 4.99999221, supplyI: -0.02270147851, potLedI: 0.00009263833403, capV: 4.999998469, inductorI: -6.259614135e-7, converged: true },
+      { time: 0.005, dynamicV: 5, supplyI: -0.02270210451, potLedI: 0.00009263833403, capV: 5, inductorI: 1.000000198e-11, converged: true },
+      { time: 0.02, dynamicV: 5, supplyI: -0.02270210459, potLedI: 0.00009263833403, capV: 5, inductorI: 1.000000198e-11, converged: true },
+      { time: 0.07, dynamicV: 5, supplyI: -0.02270210486, potLedI: 0.00009263833403, capV: 5, inductorI: 9.99991316e-12, converged: true },
     ]);
   });
 

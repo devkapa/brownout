@@ -17,7 +17,7 @@
 
 import { resolveCapacitorParams } from "../../../src/core/compile/passives.js";
 import { buildCoreNodes, corePinKey } from "../../../src/core/compile/topology.js";
-import type { SimCircuit } from "../../../src/sim/engine/sim-engine.js";
+import { specsForComponent, type SimCircuit } from "../../../src/sim/engine/sim-engine.js";
 import type { StimulusPhase } from "./stimuli.js";
 import { NE555_DELAYS, type Ne555Delays } from "./ne555-delays.js";
 import type { AnalyticLedRcModel, AnalyticLedStaticModel, LedJunctionCell, Ne555FixtureSpec } from "./types.js";
@@ -1214,26 +1214,54 @@ export interface LedLawParams {
   readonly iRated: number;
   readonly n: number;
   readonly tempC: number;
+  /** The junction's series resistance (LEDs point 18); absent is 0. */
+  readonly rsOhms?: number;
 }
 
 export interface LedLaw {
   readonly vtn: number;
   readonly is: number;
   readonly vSat: number;
+  readonly rsOhms: number;
 }
 
-/** LEDs point 2's `(vtn, Is, vSat)` at temperature `tempC`, without the `Is` override (the fixtures never set it). */
+/** LEDs point 2's `(vtn, Is, vSat)` at temperature `tempC`, without the `Is` override (the fixtures never set it). With a series resistance `Vf` is still the voltage at `iRated`. */
 export function ledLaw(params: LedLawParams): LedLaw {
   const vt = K_B_OVER_Q * Math.max(1, params.tempC + 273.15);
   const vf = Math.max(0.05, params.vf25 + -0.002 * (params.tempC - 25));
   const vtn = params.n * vt;
-  const is = params.iRated * Math.exp(-vf / vtn);
+  const rsOhms = params.rsOhms ?? 0;
+  const is = params.iRated * Math.exp(-(vf - params.iRated * rsOhms) / vtn);
   const vSat = Math.min(Math.max(40 * vtn, vf + 5 * vtn), 80 * vtn);
-  return { vtn, is, vSat };
+  return { vtn, is, vSat, rsOhms };
 }
 
-/** `I(v)`: the exponential below `vSat`, its tangent above (GMIN excluded, as `elementI` excludes it). */
+/**
+ * The series resistance of one LED junction, as LEDs point 18 resolves it:
+ * the param beside the forward voltage's (`rs`, `rs_r`, `rs1`), else the
+ * catalog's value for a die re-rated from `if_max` to `iRated`.
+ */
+export function ledRsOhms(device: SimCircuit["components"][number], vfParam: string, channel: number | undefined, iRated: number): number {
+  const authored = device.params[vfParam.replace("vf", "rs")];
+  if (authored !== undefined) return Number(authored);
+  const specs = specsForComponent(device);
+  const perChannel = device.kind === "rgb_led" || device.kind === "bicolor_led";
+  const ohms = perChannel ? specs?.rs_channels?.[channel ?? 0] : specs?.rs;
+  return ohms === undefined ? 0 : (ohms * (specs?.if_max ?? iRated)) / iRated;
+}
+
+/**
+ * `I(v)`: the exponential below `vSat`, its tangent above (GMIN excluded, as
+ * `elementI` excludes it). With a series resistance, the current at which the
+ * junction and the resistance add up to `v`, bisected on that sum: the engines
+ * use a closed form, and this must not share it.
+ */
 export function ledCurrent(law: LedLaw, v: number): number {
+  if (law.rsOhms > 0) {
+    if (v === 0) return 0;
+    const left = (i: number): number => v - i * law.rsOhms - law.vtn * Math.log1p(i / law.is);
+    return v > 0 ? bisectDecreasing(left, 0, v / law.rsOhms) : bisectDecreasing(left, -law.is, 0);
+  }
   const c = Math.min(v, law.vSat);
   const e = Math.exp(c / law.vtn);
   return law.is * (e - 1) + ((law.is * e) / law.vtn) * Math.max(0, v - law.vSat);
@@ -1337,7 +1365,7 @@ function paramNumber(params: Readonly<Record<string, unknown>>, key: string, fal
  * channel value is `max(0, I_j)`, the bicolor's included (LEDs point 13):
  * only its aggregate is unclamped.
  * Params come from the circuit (`vf`, `iRated`, `n`, resistances, source
- * volts) and the temperature from `circuit.environment.temperatureC`
+ * volts), the series resistance from the library when the circuit has none, and the temperature from `circuit.environment.temperatureC`
  * (default 25); a component with a `catalogUid` (on the component, where a
  * circuit carries it, never in params) is refused, since a catalog part
  * changes the resolved params (and a `led` one is declined in W1e).
@@ -1363,11 +1391,13 @@ export function evaluateLedStatic(circuit: SimCircuit, model: AnalyticLedStaticM
   const currents = new Map<string, number[]>();
   const lawOf = (cell: LedJunctionCell): LedLaw => {
     const device = component(cell.device);
+    const iRated = paramNumber(device.params, "iRated", 0.02);
     return ledLaw({
       vf25: paramNumber(device.params, cell.vfParam, cell.vfDefault),
-      iRated: paramNumber(device.params, "iRated", 0.02),
+      iRated,
       n: device.kind === "led" ? paramNumber(device.params, "n", 2) : 2,
       tempC,
+      rsOhms: ledRsOhms(device, cell.vfParam, cell.channel, iRated),
     });
   };
   const record = (cell: LedJunctionCell, ledAmps: number): void => {
@@ -1469,11 +1499,13 @@ export function ledRcVoltages(circuit: SimCircuit, model: AnalyticLedRcModel, ti
   }
   const device = component(model.device);
   const tempC = Number((circuit as { environment?: { temperatureC?: number } }).environment?.temperatureC ?? 25);
+  const iRated = paramNumber(device.params, "iRated", 0.02);
   const law = ledLaw({
     vf25: paramNumber(device.params, "vf", 1.8),
-    iRated: paramNumber(device.params, "iRated", 0.02),
+    iRated,
     n: paramNumber(device.params, "n", 2),
     tempC,
+    rsOhms: ledRsOhms(device, "vf", undefined, iRated),
   });
   const dvdt = (v: number): number => ((vs - v) / rOhms - ledCurrent(law, v) - LED_GLOBAL_G * v) / capacitanceF;
   const h = 1e-6;

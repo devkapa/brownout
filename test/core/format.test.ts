@@ -641,13 +641,13 @@ describe("blob[0] + digitalSlots <= S — a digital-slot-owning kind (74ls00: 12
 // decodeProgram directly.)
 
 describe("blob[0] + channelSlots <= C — a channel-slot-owning kind (rgb_led: 3 channel slots, no digital slots)", () => {
-  /** A minimal, structurally-valid rgb_led record: 4 pins (all node 0, closed), 6 zeroed params, a blob of exactly [channelBase] — rgb_led has no digital slots, so the channel base sits at blob[0]. */
+  /** A minimal, structurally-valid rgb_led record: 4 pins (all node 0, closed), 9 zeroed params, a blob of exactly [channelBase] — rgb_led has no digital slots, so the channel base sits at blob[0]. */
   function rgbLedDevice(channelBase: number) {
     return {
       kindCode: CORE_KIND_CODE.rgb_led,
       componentIndex: 0,
       pins: Array.from({ length: 4 }, () => pin(0)),
-      params: Array.from({ length: 6 }, () => 0),
+      params: Array.from({ length: 9 }, () => 0),
       blob: [channelBase],
     };
   }
@@ -712,8 +712,8 @@ describe("blob[0] + channelSlots <= C — a channel-slot-owning kind (rgb_led: 3
       const program = programWithChannelBase(0, 3);
       // 7-value header (MAGIC..channelSlotCount, indices 0-6) + kindCode +
       // componentIndex + pinCount (3) + 4 pins x 4 values (16) + paramCount
-      // (1) + 6 params + blobCount (1) = 34: blob[0] (channelBase) itself.
-      const blobStart = 7 + 3 + 4 * 4 + 1 + 6 + 1;
+      // (1) + 9 params + blobCount (1) = 37: blob[0] (channelBase) itself.
+      const blobStart = 7 + 3 + 4 * 4 + 1 + 9 + 1;
       expect(program[blobStart]).toBe(0); // sanity: this really is channelBase
       expect(() => decodeProgram(mutated(program, blobStart, -1))).toThrow(
         /blob\[0\] \(channel slot base\) -1, expected a non-negative integer/,

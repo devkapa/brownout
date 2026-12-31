@@ -403,6 +403,11 @@ export interface ElectricalSpecs {
   vf?: number;
   /** Maximum forward current for LEDs/diodes (amps). */
   if_max?: number;
+  /** Series resistance of an LED (ohms), at a die rated `if_max`: how far the
+   *  forward voltage climbs past `vf` above the test current. */
+  rs?: number;
+  /** `rs` per channel of a multi-colour LED, in channel order (r, g, b or 1, 2). */
+  rs_channels?: number[];
   /** Supply voltage range for ICs (volts). */
   vcc_range?: { min: number; nominal: number; max: number };
   /** Typical whole-package quiescent supply current (amps). */

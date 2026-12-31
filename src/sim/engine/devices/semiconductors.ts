@@ -57,6 +57,9 @@ import {
   mosDrainCurrent,
   shockleyDiodeCurrent,
   shockleyIsFromVf,
+  ledChannelResistance,
+  ledSeriesResistance,
+  resistiveJunction,
   stampBJT,
   stampBreakdownDiode,
   stampDiodeShockley,
@@ -98,8 +101,10 @@ export function shockleyConductanceAtOp(
   n: number,
   Vt: number,
   vSatOverride?: number,
+  Rs = 0,
 ): number {
   const VtN = n * Vt;
+  if (Rs > 0) return resistiveJunction(voltage, Is, VtN, Rs)[1];
   const vSat = vSatOverride ?? 40 * VtN;
   const v = voltage > vSat ? vSat : voltage;
   return (Is * Math.exp(v / VtN)) / VtN;
@@ -366,21 +371,22 @@ function stampShockleyJunction(
     ? (ctx.state.thermalDevices.get(comp.id)?.temperatureC ?? ctx.ambientTempC())
     : ctx.ambientTempC();
   const vtDevice = thermalVoltage(junctionTempC);
-  const Vf = junctionForwardVoltage(
-    Number(comp.params.vf ?? specs?.vf ?? (isLed ? 1.8 : 0.7)),
-    junctionTempC,
-  );
+  const vf25 = Number(comp.params.vf ?? specs?.vf ?? (isLed ? 1.8 : 0.7));
+  const Vf = junctionForwardVoltage(vf25, junctionTempC);
   const n = Number(comp.params.n ?? (isLed ? N_LED : N_DIODE));
   const iRated = Number(comp.params.iRated ?? specs?.if_max ?? (isLed ? IRATED_LED : 0.1));
+  const Rs = isLed
+    ? ledSeriesResistance(comp.params.rs, specs?.rs, specs?.if_max, iRated, vf25)
+    : 0;
   const Is =
     comp.params.Is !== undefined
       ? saturationCurrentAtTemperature(Number(comp.params.Is), junctionTempC, n)
-      : shockleyIsFromVf(Vf, iRated, n, vtDevice);
+      : shockleyIsFromVf(Vf, iRated, n, vtDevice, Rs);
   // Raise the exp-clamp for high-Vf diodes (blue/white LEDs have Vf > 40·VtN).
   // Capped at 80·VtN to prevent f64 overflow in the stamp.
   const VtN_led = n * vtDevice;
   const vSat = Math.min(Math.max(40 * VtN_led, Vf + 5 * VtN_led), 80 * VtN_led);
-  stampDiodeShockley(ctx.mna, ai, ci, vd, Is, n, vtDevice, vSat);
+  stampDiodeShockley(ctx.mna, ai, ci, vd, Is, n, vtDevice, vSat, Rs);
 }
 
 /**
@@ -409,19 +415,20 @@ function acStampShockleyJunction(
     ? (ctx.state.thermalDevices.get(comp.id)?.temperatureC ?? ctx.ambientTempC())
     : ctx.ambientTempC();
   const vtDevice = thermalVoltage(junctionTempC);
-  const Vf = junctionForwardVoltage(
-    Number(comp.params.vf ?? specs?.vf ?? (isLed ? 1.8 : 0.7)),
-    junctionTempC,
-  );
+  const vf25 = Number(comp.params.vf ?? specs?.vf ?? (isLed ? 1.8 : 0.7));
+  const Vf = junctionForwardVoltage(vf25, junctionTempC);
   const n = Number(comp.params.n ?? (isLed ? N_LED : N_DIODE));
   const iRated = Number(comp.params.iRated ?? specs?.if_max ?? (isLed ? IRATED_LED : 0.1));
+  const Rs = isLed
+    ? ledSeriesResistance(comp.params.rs, specs?.rs, specs?.if_max, iRated, vf25)
+    : 0;
   const Is =
     comp.params.Is !== undefined
       ? saturationCurrentAtTemperature(Number(comp.params.Is), junctionTempC, n)
-      : shockleyIsFromVf(Vf, iRated, n, vtDevice);
+      : shockleyIsFromVf(Vf, iRated, n, vtDevice, Rs);
   const VtN = n * vtDevice;
   const vSat = Math.min(Math.max(40 * VtN, Vf + 5 * VtN), 80 * VtN);
-  const gd = shockleyConductanceAtOp(vd, Is, n, vtDevice, vSat);
+  const gd = shockleyConductanceAtOp(vd, Is, n, vtDevice, vSat, Rs);
   stampAcAdmittance(ac, ai, ci, gd + AC_GMIN, 0);
 }
 
@@ -446,21 +453,22 @@ function commitShockleyJunctionCurrent(
     ? (ctx.state.thermalDevices.get(comp.id)?.temperatureC ?? ctx.ambientTempC())
     : ctx.ambientTempC();
   const vtDevice = thermalVoltage(junctionTempC);
-  const Vf = junctionForwardVoltage(
-    Number(comp.params.vf ?? specs?.vf ?? (isLed ? 1.8 : 0.7)),
-    junctionTempC,
-  );
+  const vf25 = Number(comp.params.vf ?? specs?.vf ?? (isLed ? 1.8 : 0.7));
+  const Vf = junctionForwardVoltage(vf25, junctionTempC);
   const nCoef = Number(comp.params.n ?? (isLed ? N_LED : N_DIODE));
   const iRated = Number(
     comp.params.iRated ?? specs?.if_max ?? (isLed ? IRATED_LED : 0.1),
   );
+  const Rs = isLed
+    ? ledSeriesResistance(comp.params.rs, specs?.rs, specs?.if_max, iRated, vf25)
+    : 0;
   const Is =
     comp.params.Is !== undefined
       ? saturationCurrentAtTemperature(Number(comp.params.Is), junctionTempC, nCoef)
-      : shockleyIsFromVf(Vf, iRated, nCoef, vtDevice);
+      : shockleyIsFromVf(Vf, iRated, nCoef, vtDevice, Rs);
   const VtN = nCoef * vtDevice;
   const vSat = Math.min(Math.max(40 * VtN, Vf + 5 * VtN), 80 * VtN);
-  const I = shockleyDiodeCurrent(vd, Is, nCoef, vtDevice, vSat);
+  const I = shockleyDiodeCurrent(vd, Is, nCoef, vtDevice, vSat, Rs);
   ctx.setElementCurrent(comp.id, I);
 }
 
@@ -539,6 +547,14 @@ export const ledModel: DeviceModel = {
   },
 };
 
+/** `[anode pin, Vf param, its default]` per channel, in channel order. */
+const BICOLOR_CHANNELS: readonly [string, string, number][] = [["a1", "vf1", 1.8], ["a2", "vf2", 2.0]];
+const RGB_CHANNELS: readonly [string, string, number][] = [
+  ["r_a", "vf_r", 1.8],
+  ["g_a", "vf_g", 2.0],
+  ["b_a", "vf_b", 3.0],
+];
+
 export const bicolorLedModel: DeviceModel = {
   kinds: ["bicolor_led"],
   stamp: (ctx, comp, xGuess, _h) => {
@@ -549,15 +565,18 @@ export const bicolorLedModel: DeviceModel = {
       return;
     }
     const kNode = ctx.pinNode(comp.id, "k");
-    for (const [aPin, vfParam, vfDefault] of [["a1", "vf1", 1.8], ["a2", "vf2", 2.0]] as [string, string, number][]) {
+    const specs = ctx.electricalSpecs(comp);
+    for (const [channel, [aPin, vfParam, vfDefault]] of BICOLOR_CHANNELS.entries()) {
       const aNode = ctx.pinNode(comp.id, aPin);
       const vd = ctx.vAt(xGuess, aNode) - ctx.vAt(xGuess, kNode);
-      const Vf = ctx.junctionVf(Number(comp.params[vfParam] ?? vfDefault));
+      const vf25 = Number(comp.params[vfParam] ?? vfDefault);
+      const Vf = ctx.junctionVf(vf25);
       const iRated = Number(comp.params.iRated ?? IRATED_LED);
-      const Is = shockleyIsFromVf(Vf, iRated, N_LED, vt);
+      const Rs = ledChannelResistance(comp, specs, vfParam, channel, iRated, vf25);
+      const Is = shockleyIsFromVf(Vf, iRated, N_LED, vt, Rs);
       const VtN_bc = N_LED * vt;
       const vSat_bc = Math.min(Math.max(40 * VtN_bc, Vf + 5 * VtN_bc), 80 * VtN_bc);
-      stampDiodeShockley(ctx.mna, aNode, kNode, vd, Is, N_LED, vt, vSat_bc);
+      stampDiodeShockley(ctx.mna, aNode, kNode, vd, Is, N_LED, vt, vSat_bc, Rs);
     }
   },
   updateCurrent: (ctx, comp, x) => {
@@ -567,19 +586,19 @@ export const bicolorLedModel: DeviceModel = {
       const kNode = ctx.pinNode(comp.id, "k");
       const iRated = Number(comp.params.iRated ?? IRATED_LED);
       const VtN = N_LED * vt;
-      const a1Node = ctx.pinNode(comp.id, "a1");
-      const vd1 = ctx.vAt(x, a1Node) - ctx.vAt(x, kNode);
-      const Vf1 = ctx.junctionVf(Number(comp.params.vf1 ?? 1.8));
-      const Is1 = shockleyIsFromVf(Vf1, iRated, N_LED, vt);
-      const vSat1 = Math.min(Math.max(40 * VtN, Vf1 + 5 * VtN), 80 * VtN);
-      const I1 = shockleyDiodeCurrent(vd1, Is1, N_LED, vt, vSat1);
-      const a2Node = ctx.pinNode(comp.id, "a2");
-      const vd2 = ctx.vAt(x, a2Node) - ctx.vAt(x, kNode);
-      const Vf2 = ctx.junctionVf(Number(comp.params.vf2 ?? 2.0));
-      const Is2 = shockleyIsFromVf(Vf2, iRated, N_LED, vt);
-      const vSat2 = Math.min(Math.max(40 * VtN, Vf2 + 5 * VtN), 80 * VtN);
-      const I2 = shockleyDiodeCurrent(vd2, Is2, N_LED, vt, vSat2);
-      ctx.setElementCurrent(comp.id, Math.max(I1, I2));
+      const specs = ctx.electricalSpecs(comp);
+      // Unclamped, so a reverse-biased part reads its (negative) leakage.
+      let maxI = -Infinity;
+      for (const [channel, [aPin, vfParam, vfDefault]] of BICOLOR_CHANNELS.entries()) {
+        const vd = ctx.vAt(x, ctx.pinNode(comp.id, aPin)) - ctx.vAt(x, kNode);
+        const vf25 = Number(comp.params[vfParam] ?? vfDefault);
+        const Vf = ctx.junctionVf(vf25);
+        const Rs = ledChannelResistance(comp, specs, vfParam, channel, iRated, vf25);
+        const Is = shockleyIsFromVf(Vf, iRated, N_LED, vt, Rs);
+        const vSat = Math.min(Math.max(40 * VtN, Vf + 5 * VtN), 80 * VtN);
+        maxI = Math.max(maxI, shockleyDiodeCurrent(vd, Is, N_LED, vt, vSat, Rs));
+      }
+      ctx.setElementCurrent(comp.id, maxI);
     }
   },
   updateFailures: (ctx, comp, _x, h) => {
@@ -593,14 +612,18 @@ export const bicolorLedModel: DeviceModel = {
     if (comp.params.burnt || ctx.hasFailure(comp.id, "led_failed")) return;
     const vt = ctx.junctionVt();
     const kNode = ctx.pinNode(comp.id, "k");
-    for (const [aPin, vfParam, vfDefault] of [["a1", "vf1", 1.8], ["a2", "vf2", 2.0]] as [string, string, number][]) {
+    const specs = ctx.electricalSpecs(comp);
+    for (const [channel, [aPin, vfParam, vfDefault]] of BICOLOR_CHANNELS.entries()) {
       const aNode = ctx.pinNode(comp.id, aPin);
       const vd = ctx.opVoltage(aNode) - ctx.opVoltage(kNode);
-      const Vf = ctx.junctionVf(Number(comp.params[vfParam] ?? vfDefault));
-      const Is = shockleyIsFromVf(Vf, Number(comp.params.iRated ?? IRATED_LED), N_LED, vt);
+      const vf25 = Number(comp.params[vfParam] ?? vfDefault);
+      const Vf = ctx.junctionVf(vf25);
+      const iRated = Number(comp.params.iRated ?? IRATED_LED);
+      const Rs = ledChannelResistance(comp, specs, vfParam, channel, iRated, vf25);
+      const Is = shockleyIsFromVf(Vf, iRated, N_LED, vt, Rs);
       const VtN = N_LED * vt;
       const vSat = Math.min(Math.max(40 * VtN, Vf + 5 * VtN), 80 * VtN);
-      const gd = shockleyConductanceAtOp(vd, Is, N_LED, vt, vSat);
+      const gd = shockleyConductanceAtOp(vd, Is, N_LED, vt, vSat, Rs);
       stampAcAdmittance(ac, aNode, kNode, gd + AC_GMIN, 0);
     }
   },
@@ -616,20 +639,18 @@ export const rgbLedModel: DeviceModel = {
       return;
     }
     const comKNode = ctx.pinNode(comp.id, "com_k");
-    const channels: [string, string, number][] = [
-      ["r_a", "vf_r", 1.8],
-      ["g_a", "vf_g", 2.0],
-      ["b_a", "vf_b", 3.0],
-    ];
-    for (const [aPin, vfParam, vfDefault] of channels) {
+    const specs = ctx.electricalSpecs(comp);
+    for (const [channel, [aPin, vfParam, vfDefault]] of RGB_CHANNELS.entries()) {
       const aNode = ctx.pinNode(comp.id, aPin);
       const vd = ctx.vAt(xGuess, aNode) - ctx.vAt(xGuess, comKNode);
-      const Vf = ctx.junctionVf(Number(comp.params[vfParam] ?? vfDefault));
+      const vf25 = Number(comp.params[vfParam] ?? vfDefault);
+      const Vf = ctx.junctionVf(vf25);
       const iRated = Number(comp.params.iRated ?? IRATED_LED);
-      const Is = shockleyIsFromVf(Vf, iRated, N_LED, vt);
+      const Rs = ledChannelResistance(comp, specs, vfParam, channel, iRated, vf25);
+      const Is = shockleyIsFromVf(Vf, iRated, N_LED, vt, Rs);
       const VtN_rgb = N_LED * vt;
       const vSat_rgb = Math.min(Math.max(40 * VtN_rgb, Vf + 5 * VtN_rgb), 80 * VtN_rgb);
-      stampDiodeShockley(ctx.mna, aNode, comKNode, vd, Is, N_LED, vt, vSat_rgb);
+      stampDiodeShockley(ctx.mna, aNode, comKNode, vd, Is, N_LED, vt, vSat_rgb, Rs);
     }
   },
   updateCurrent: (ctx, comp, x) => {
@@ -639,20 +660,18 @@ export const rgbLedModel: DeviceModel = {
       const comKNode = ctx.pinNode(comp.id, "com_k");
       const iRated = Number(comp.params.iRated ?? IRATED_LED);
       const VtN = N_LED * vt;
-      const rgbChannels: [string, string, number][] = [
-        ["r_a", "vf_r", 1.8],
-        ["g_a", "vf_g", 2.0],
-        ["b_a", "vf_b", 3.0],
-      ];
+      const specs = ctx.electricalSpecs(comp);
       let maxI = 0;
-      for (const [aPin, vfParam, vfDefault] of rgbChannels) {
-        const Vf = ctx.junctionVf(Number(comp.params[vfParam] ?? vfDefault));
-        const Is = shockleyIsFromVf(Vf, iRated, N_LED, vt);
+      for (const [channel, [aPin, vfParam, vfDefault]] of RGB_CHANNELS.entries()) {
+        const vf25 = Number(comp.params[vfParam] ?? vfDefault);
+        const Vf = ctx.junctionVf(vf25);
+        const Rs = ledChannelResistance(comp, specs, vfParam, channel, iRated, vf25);
+        const Is = shockleyIsFromVf(Vf, iRated, N_LED, vt, Rs);
         const vSat = Math.min(Math.max(40 * VtN, Vf + 5 * VtN), 80 * VtN);
         const vdCh = ctx.vAt(x, ctx.pinNode(comp.id, aPin)) - ctx.vAt(x, comKNode);
         maxI = Math.max(
           maxI,
-          shockleyDiodeCurrent(vdCh, Is, N_LED, vt, vSat),
+          shockleyDiodeCurrent(vdCh, Is, N_LED, vt, vSat, Rs),
         );
       }
       ctx.setElementCurrent(comp.id, maxI);
@@ -669,19 +688,18 @@ export const rgbLedModel: DeviceModel = {
     if (comp.params.burnt || ctx.hasFailure(comp.id, "led_failed")) return;
     const vt = ctx.junctionVt();
     const comKNode = ctx.pinNode(comp.id, "com_k");
-    const channels: [string, string, number][] = [
-      ["r_a", "vf_r", 1.8],
-      ["g_a", "vf_g", 2.0],
-      ["b_a", "vf_b", 3.0],
-    ];
-    for (const [aPin, vfParam, vfDefault] of channels) {
+    const specs = ctx.electricalSpecs(comp);
+    for (const [channel, [aPin, vfParam, vfDefault]] of RGB_CHANNELS.entries()) {
       const aNode = ctx.pinNode(comp.id, aPin);
       const vd = ctx.opVoltage(aNode) - ctx.opVoltage(comKNode);
-      const Vf = ctx.junctionVf(Number(comp.params[vfParam] ?? vfDefault));
-      const Is = shockleyIsFromVf(Vf, Number(comp.params.iRated ?? IRATED_LED), N_LED, vt);
+      const vf25 = Number(comp.params[vfParam] ?? vfDefault);
+      const Vf = ctx.junctionVf(vf25);
+      const iRated = Number(comp.params.iRated ?? IRATED_LED);
+      const Rs = ledChannelResistance(comp, specs, vfParam, channel, iRated, vf25);
+      const Is = shockleyIsFromVf(Vf, iRated, N_LED, vt, Rs);
       const VtN = N_LED * vt;
       const vSat = Math.min(Math.max(40 * VtN, Vf + 5 * VtN), 80 * VtN);
-      const gd = shockleyConductanceAtOp(vd, Is, N_LED, vt, vSat);
+      const gd = shockleyConductanceAtOp(vd, Is, N_LED, vt, vSat, Rs);
       stampAcAdmittance(ac, aNode, comKNode, gd + AC_GMIN, 0);
     }
   },

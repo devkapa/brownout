@@ -1252,7 +1252,7 @@ describe("W1e sidecar: the LED junction law and its one-node solves", () => {
     const circuit = loadFixtureCircuit("35-led-rc-stepped");
     const [early, late] = ledRcVoltages(circuit, { kind: "led-rc", source: "vcc", resistor: "r1", capacitor: "c1", device: "d1", instantsS: [] }, [1e-3, 0.2]);
     expect(early!).toBeCloseTo(5 * (1 - Math.exp(-1e-3 / (1000 * 1e-5))) , 2);
-    expect(late!).toBeCloseTo(ledSeriesNode(law(1.8, 85), 5, 1000, "anode-node").nodeV, 6);
+    expect(late!).toBeCloseTo(ledSeriesNode(ledLaw({ vf25: 1.8, iRated: 0.02, n: 2, tempC: 85, rsOhms: 1.6 }), 5, 1000, "anode-node").nodeV, 6);
   });
 });
 
@@ -1261,13 +1261,16 @@ describe("W1e sidecar: evaluateLedStatic against the core", () => {
     await initCore();
   });
 
-  it("F4 through the core (no classic: classic latches this LED as failed within nanoseconds at 25 A): the tangent region answers exactly", () => {
+  it.each([
+    ["without a series resistance: the tangent region", 0, 2.447429482, 25.5257052],
+    ["with the library's 1.6 ohm", undefined, 4.823425651, 1.76574349],
+  ] as const)("F4 through the core (no classic: classic latches this LED as failed within milliseconds), %s", (_name, rs, volts, amps) => {
     const circuit: SimCircuit = {
       components: [
         { id: "vcc", kind: "voltage_source", pins: [{ id: "pos" }, { id: "neg" }], params: { voltage: 5 } },
         { id: "gnd", kind: "ground", pins: [{ id: "gnd" }], params: {} },
         { id: "r1", kind: "resistor", pins: [{ id: "a" }, { id: "b" }], params: { resistance: 0.1 } },
-        { id: "d1", kind: "led", pins: [{ id: "a" }, { id: "k" }], params: { vf: 1.8, iRated: 0.02 } },
+        { id: "d1", kind: "led", pins: [{ id: "a" }, { id: "k" }], params: { vf: 1.8, iRated: 0.02, ...(rs === undefined ? {} : { rs }) } },
       ],
       wires: [
         { from_component: "vcc", from_pin: "neg", to_component: "gnd", to_pin: "gnd" },
@@ -1285,8 +1288,8 @@ describe("W1e sidecar: evaluateLedStatic against the core", () => {
     engine.load(circuit);
     const netId = engine.getNetIdForPin("d1", "a")!;
     expect(engine.getNetV()[netId]).toBeCloseTo(want.netV[netId]!, 6);
-    expect(engine.getNetV()[netId]).toBeCloseTo(2.447429482, 6);
-    expect(engine.getElementI().d1).toBeCloseTo(25.5257052, 4);
+    expect(engine.getNetV()[netId]).toBeCloseTo(volts, 6);
+    expect(engine.getElementI().d1).toBeCloseTo(amps, 4);
     expect(engine.getElementI().d1).toBeCloseTo(want.elementI.d1!, 4);
   });
 });

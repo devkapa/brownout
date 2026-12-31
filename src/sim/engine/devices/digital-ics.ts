@@ -71,6 +71,7 @@ import { stampAcAdmittance, type AcStampSurface } from "../ac-system.js";
 import {
   shockleyDiodeCurrent,
   shockleyIsFromVf,
+  ledSeriesResistance,
   stampDiodeShockley,
   stampResistor,
 } from "../elements.js";
@@ -2081,10 +2082,12 @@ export const seg7Model: DeviceModel = {
     const SEG7_PINS = ["a", "b", "c", "d", "e", "f", "g", "dp"] as const;
     const seg7CommonAnode = comp.kind === "seg7_ca";
     const seg7Specs = ctx.electricalSpecs(comp);
-    const seg7Vf = ctx.junctionVf(Number(comp.params.vf ?? seg7Specs?.vf ?? 2.0));
+    const seg7Vf25 = Number(comp.params.vf ?? seg7Specs?.vf ?? 2.0);
+    const seg7Vf = ctx.junctionVf(seg7Vf25);
     const seg7iRated = Number(comp.params.iRated ?? seg7Specs?.if_max ?? 0.02);
+    const seg7Rs = ledSeriesResistance(comp.params.rs, seg7Specs?.rs, seg7Specs?.if_max, seg7iRated, seg7Vf25);
     const VtN_seg7 = N_LED * vt;
-    const seg7Is = shockleyIsFromVf(seg7Vf, seg7iRated, N_LED, vt);
+    const seg7Is = shockleyIsFromVf(seg7Vf, seg7iRated, N_LED, vt, seg7Rs);
     // Raise the exp-clamp to include Vf + margin, same as the led case.
     const seg7vSat = Math.min(Math.max(40 * VtN_seg7, seg7Vf + 5 * VtN_seg7), 80 * VtN_seg7);
     // buildNets bonds COM and COM2 to one package node. Prefer the canonical
@@ -2102,7 +2105,7 @@ export const seg7Model: DeviceModel = {
       const segN = ctx.pinNode(comp.id, seg);
       const [ai, ci] = seg7CommonAnode ? [comN, segN] : [segN, comN];
       const vd = ctx.vAt(xGuess, ai) - ctx.vAt(xGuess, ci);
-      stampDiodeShockley(ctx.mna, ai, ci, vd, seg7Is, N_LED, vt, seg7vSat);
+      stampDiodeShockley(ctx.mna, ai, ci, vd, seg7Is, N_LED, vt, seg7vSat, seg7Rs);
     }
   },
   updateCurrent: (ctx, comp, x) => {
@@ -2112,10 +2115,12 @@ export const seg7Model: DeviceModel = {
     const SEG7_PINS_I = ["a", "b", "c", "d", "e", "f", "g", "dp"] as const;
     const seg7CommonAnodeI = comp.kind === "seg7_ca";
     const seg7SpecsI = ctx.electricalSpecs(comp);
-    const seg7VfI = ctx.junctionVf(Number(comp.params.vf ?? seg7SpecsI?.vf ?? 2.0));
+    const seg7Vf25I = Number(comp.params.vf ?? seg7SpecsI?.vf ?? 2.0);
+    const seg7VfI = ctx.junctionVf(seg7Vf25I);
     const seg7iRatedI = Number(comp.params.iRated ?? seg7SpecsI?.if_max ?? 0.02);
+    const seg7RsI = ledSeriesResistance(comp.params.rs, seg7SpecsI?.rs, seg7SpecsI?.if_max, seg7iRatedI, seg7Vf25I);
     const VtNI = N_LED * vt;
-    const seg7IsI = shockleyIsFromVf(seg7VfI, seg7iRatedI, N_LED, vt);
+    const seg7IsI = shockleyIsFromVf(seg7VfI, seg7iRatedI, N_LED, vt, seg7RsI);
     const seg7vSatI = Math.min(Math.max(40 * VtNI, seg7VfI + 5 * VtNI), 80 * VtNI);
     // buildNets bonds COM and COM2 to one package node. Prefer the canonical
     // COM label; the COM2 fallback supports malformed/legacy pin lists.
@@ -2136,7 +2141,7 @@ export const seg7Model: DeviceModel = {
         const vdI = ctx.vAt(x, aiI) - ctx.vAt(x, ciI);
         totalI += Math.max(
           0,
-          shockleyDiodeCurrent(vdI, seg7IsI, N_LED, vt, seg7vSatI),
+          shockleyDiodeCurrent(vdI, seg7IsI, N_LED, vt, seg7vSatI, seg7RsI),
         );
       }
     }
@@ -2152,10 +2157,12 @@ export const seg7Model: DeviceModel = {
     const SEG7_PINS = ["a", "b", "c", "d", "e", "f", "g", "dp"] as const;
     const seg7CommonAnode = comp.kind === "seg7_ca";
     const seg7Specs = ctx.electricalSpecs(comp);
-    const seg7Vf = ctx.junctionVf(Number(comp.params.vf ?? seg7Specs?.vf ?? 2.0));
+    const seg7Vf25 = Number(comp.params.vf ?? seg7Specs?.vf ?? 2.0);
+    const seg7Vf = ctx.junctionVf(seg7Vf25);
     const seg7iRated = Number(comp.params.iRated ?? seg7Specs?.if_max ?? 0.02);
+    const seg7Rs = ledSeriesResistance(comp.params.rs, seg7Specs?.rs, seg7Specs?.if_max, seg7iRated, seg7Vf25);
     const VtN_seg7 = N_LED * vt;
-    const seg7Is = shockleyIsFromVf(seg7Vf, seg7iRated, N_LED, vt);
+    const seg7Is = shockleyIsFromVf(seg7Vf, seg7iRated, N_LED, vt, seg7Rs);
     const seg7vSat = Math.min(Math.max(40 * VtN_seg7, seg7Vf + 5 * VtN_seg7), 80 * VtN_seg7);
     let comN: number;
     if (!ctx.isOpenPin(comp.id, "com")) {
@@ -2170,7 +2177,7 @@ export const seg7Model: DeviceModel = {
       const segN = ctx.pinNode(comp.id, seg);
       const [ai, ci] = seg7CommonAnode ? [comN, segN] : [segN, comN];
       const vd = ctx.opVoltage(ai) - ctx.opVoltage(ci);
-      const gd = shockleyConductanceAtOp(vd, seg7Is, N_LED, vt, seg7vSat);
+      const gd = shockleyConductanceAtOp(vd, seg7Is, N_LED, vt, seg7vSat, seg7Rs);
       stampAcAdmittance(ac, ai, ci, gd + AC_GMIN, 0);
     }
   },

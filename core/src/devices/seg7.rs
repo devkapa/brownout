@@ -7,7 +7,7 @@
 //! indices 0-9. `SEGMENTS` (0-7) covers `a`..`dp` in channel order; `COM`
 //! (8) and `COM2` (9) are the two candidate common pins (LEDs point 14).
 
-use super::led::{is_open, Junction, JunctionLaw, N_LED};
+use super::led::{is_open, series_r, Junction, JunctionLaw, N_LED};
 use crate::kinds::{self, seg7_param};
 use crate::program::Device;
 
@@ -41,7 +41,7 @@ pub fn junctions(device_index: usize, device: &Device, ambient_c: f64) -> Vec<Ju
     let p = &device.params;
     // One law shared by every segment: classic derives Vf/Is/vSat once,
     // outside its per-segment loop (DI:1208-1214).
-    let law = JunctionLaw::at(p[seg7_param::VF], p[seg7_param::I_RATED], N_LED, None, ambient_c);
+    let law = JunctionLaw::at_with_r(p[seg7_param::VF], p[seg7_param::I_RATED], N_LED, None, series_r(p, seg7_param::RS), ambient_c);
     let common_anode = device.kind == kinds::SEG7_CA;
     SEGMENTS
         .filter(|&seg| !is_open(device, seg))

@@ -955,12 +955,12 @@ describe("edgeload-clocked-input-high-at-load: board 101's supply follows the co
   const board = JSON.parse(fs.readFileSync(new URL("../../fixtures/core/101-cd4511-seg7-counter.sim.json", import.meta.url), "utf8")) as SimCircuit;
   const times = [0.003125, 0.00625, 0.0125];
   // The closed form, from the models: a lit segment carries I from 5 V through the CD4511's r_out (5 / (4 x 25 mA) =
-  // 50 ohm, digital/power.rs), 330 ohm and the segment's junction (vf 2 V at 20 mA, n 2, Vt at 25 C):
-  // 5 = 380 I + 2 + 2 Vt ln(I / 20 mA). The 74HC14 (r_out 5 / (4 x 20 mA) = 62.5 ohm) feeds R1 -> C1 from the supply.
+  // 50 ohm, digital/power.rs), 330 ohm and the segment's junction (vf 2 V at 20 mA, n 2, Vt at 25 C, 19 ohm in series):
+  // 5 = 380 I + 2 + 19 (I - 20 mA) + 2 Vt ln(I / 20 mA). The 74HC14 (r_out 5 / (4 x 20 mA) = 62.5 ohm) feeds R1 -> C1 from the supply.
   const vtn = 2 * 8.617333262e-5 * 298.15;
   let lo = 1e-6, hi = 0.02;
-  for (let k = 0; k < 200; k++) { const mid = (lo + hi) / 2; if (5 - 380 * mid - (2 + vtn * Math.log(mid / 0.02)) > 0) lo = mid; else hi = mid; }
-  const iSeg = lo; // 8.0183 mA
+  for (let k = 0; k < 200; k++) { const mid = (lo + hi) / 2; if (5 - 380 * mid - (2 + 19 * (mid - 0.02) + vtn * Math.log(mid / 0.02)) > 0) lo = mid; else hi = mid; }
+  const iSeg = lo; // 8.5802 mA
   const iRc = (t: number) => (5 / 10062.5) * Math.exp(-t / (10062.5 * 2.2e-6));
   let classic: ReturnType<typeof collectClassicSamples>, core: ReturnType<typeof collectCoreSamples>, mismatches: Mismatch[];
   beforeAll(async () => {
@@ -1028,11 +1028,11 @@ describe("edgeload-clocked-input-high-at-load: board 03's supply follows the cou
   const board = JSON.parse(fs.readFileSync(new URL("../../fixtures/circuits/03-ne555-74ls161-counter-7seg.sim.json", import.meta.url), "utf8")) as SimCircuit;
   const times = [0.0025, 0.005, 0.01];
   // Closed form for classic's QA high: Thevenin 5 V through r_out 5 / (4 x 8 mA) = 156.25 ohm (digital/power.rs, io_max
-  // 8 mA) into 470 ohm + LED and two segments, each junction I = 20 mA exp((V - 2) / (2 Vt)): V_qa = 1.9620 V and the
-  // pin sources 19.4434 mA (ship-logs/edgeload5/i2-board03-hand.log). The core sources nothing.
+  // 8 mA) into 470 ohm + LED and two segments, each junction V = 2 + Rs (I - 20 mA) + 2 Vt ln(I / 20 mA) with Rs 3.7 ohm
+  // (amber) and 19 ohm (a segment): V_qa = 1.7794 V and the pin sources 20.6117 mA. The core sources nothing.
   const vtn = 2 * 8.617333262e-5 * 298.15;
-  const led = (v: number) => { let lo = 0, hi = 0.02; for (let k = 0; k < 200; k++) { const m = (lo + hi) / 2; if (v - 470 * m - (2 + vtn * Math.log(Math.max(m, 1e-30) / 0.02)) > 0) lo = m; else hi = m; } return lo; };
-  const seg = (v: number) => 0.02 * Math.exp((v - 2) / vtn);
+  const led = (v: number) => { let lo = 0, hi = 0.02; for (let k = 0; k < 200; k++) { const m = (lo + hi) / 2; if (v - 470 * m - (2 + 3.7 * (m - 0.02) + vtn * Math.log(Math.max(m, 1e-30) / 0.02)) > 0) lo = m; else hi = m; } return lo; };
+  const seg = (v: number) => { let lo = 0, hi = 1; for (let k = 0; k < 200; k++) { const m = (lo + hi) / 2; if (v - (2 + 19 * (m - 0.02) + vtn * Math.log(Math.max(m, 1e-300) / 0.02)) > 0) lo = m; else hi = m; } return lo; };
   let lo = 0, hi = 5;
   for (let k = 0; k < 200; k++) { const v = (lo + hi) / 2; if (5 - 156.25 * (led(v) + 2 * seg(v)) - v > 0) lo = v; else hi = v; }
   const sourced = led(lo) + 2 * seg(lo);

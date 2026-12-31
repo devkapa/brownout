@@ -1529,11 +1529,11 @@ mod tests {
 
     /// `[vf, n, iRated, isSet, is, burnt]`.
     fn led_record(n: f64, is_set: f64, is: f64, burnt: f64) -> Vec<f64> {
-        record(kinds::LED, 2, &[1.8, n, 0.02, is_set, is, burnt], &[])
+        record(kinds::LED, 2, &[1.8, n, 0.02, is_set, is, burnt, 1.6], &[])
     }
 
     fn rgb_led_record(channel_base: f64) -> Vec<f64> {
-        record(kinds::RGB_LED, 4, &[1.8, 2.0, 3.0, 0.02, 0.03, 0.0], &[channel_base])
+        record(kinds::RGB_LED, 4, &[1.8, 2.0, 3.0, 0.02, 0.03, 0.0, 1.6, 5.8, 10.0], &[channel_base])
     }
 
     /// The 13 IC params as the compiler resolves them for a catalog 555, the
@@ -1552,9 +1552,9 @@ mod tests {
             led_record(2.0, 0.0, 0.0, 0.0),
             led_record(1.5, 1.0, 1e-18, 1.0),
             rgb_led_record(0.0),
-            record(kinds::BICOLOR_LED, 3, &[1.8, 2.0, 0.02, 0.02, 1.0], &[3.0]),
-            record(kinds::SEG7_CC, 10, &[2.0, 0.02], &[5.0]),
-            record(kinds::SEG7_CA, 10, &[2.0, 0.02], &[13.0]),
+            record(kinds::BICOLOR_LED, 3, &[1.8, 2.0, 0.02, 0.02, 1.0, 1.6, 5.8], &[3.0]),
+            record(kinds::SEG7_CC, 10, &[2.0, 0.02, 19.0], &[5.0]),
+            record(kinds::SEG7_CA, 10, &[2.0, 0.02, 19.0], &[13.0]),
             ne555_record(NE555_PARAMS, 0.0),
         ]);
         let p = Program::parse(&data).unwrap();
@@ -1640,9 +1640,21 @@ mod tests {
     fn rejects_burnt_outside_0_1() {
         let err = Program::parse(&build(2.0, &[led_record(2.0, 0.0, 0.0, 0.5)])).unwrap_err();
         assert_eq!(err.code, -1, "{}", err.message);
-        let bicolor = record(kinds::BICOLOR_LED, 3, &[1.8, 2.0, 0.02, 0.02, 2.0], &[0.0]);
+        let bicolor = record(kinds::BICOLOR_LED, 3, &[1.8, 2.0, 0.02, 0.02, 2.0, 1.6, 5.8], &[0.0]);
         let err = Program::parse(&build_full(2.0, &[], 0.0, 2.0, &[bicolor])).unwrap_err();
         assert!(err.message.contains("burnt"), "{}", err.message);
+    }
+
+    #[test]
+    fn rejects_a_negative_series_resistance_on_every_led_kind() {
+        let led = record(kinds::LED, 2, &[1.8, 2.0, 0.02, 0.0, 0.0, 0.0, -1.0], &[]);
+        let rgb = record(kinds::RGB_LED, 4, &[1.8, 2.0, 3.0, 0.02, 0.03, 0.0, 1.6, 5.8, -10.0], &[0.0]);
+        let bicolor = record(kinds::BICOLOR_LED, 3, &[1.8, 2.0, 0.02, 0.02, 0.0, -1.6, 5.8], &[0.0]);
+        let seg7 = record(kinds::SEG7_CC, 10, &[2.0, 0.02, -19.0], &[0.0]);
+        for (rec, channels) in [(led, 0.0), (rgb, 3.0), (bicolor, 2.0), (seg7, 8.0)] {
+            let err = Program::parse(&build_full(2.0, &[], 0.0, channels, &[rec])).unwrap_err();
+            assert!(err.message.contains("series resistance"), "{}", err.message);
+        }
     }
 
     #[test]
@@ -1671,7 +1683,7 @@ mod tests {
     }
 
     fn led_plain() -> Vec<f64> {
-        record(kinds::LED, 2, &[1.8, 2.0, 0.02, 0.0, 0.0, 0.0], &[])
+        record(kinds::LED, 2, &[1.8, 2.0, 0.02, 0.0, 0.0, 0.0, 1.6], &[])
     }
 
     fn parse_err(devices: &[Vec<f64>], needle: &str) {

@@ -36,6 +36,8 @@ import {
   parallelLossCurrent,
   shockleyDiodeCurrent,
   shockleyIsFromVf,
+  ledChannelResistance,
+  ledSeriesResistance,
   stampConductance,
   stampCurrentSource,
   stampDiodeShockley,
@@ -7075,12 +7077,15 @@ export class SimEngine {
         ];
         const currents: number[] = [];
         const iRated = Number(comp.params.iRated ?? IRATED_LED);
-        for (const [aPin, vfParam, vfDefault] of channels) {
-          const Vf = this._junctionVf(Number(comp.params[vfParam] ?? vfDefault));
-          const Is = shockleyIsFromVf(Vf, iRated, N_LED, vt);
+        const specs = specsForComponent(comp);
+        for (const [channel, [aPin, vfParam, vfDefault]] of channels.entries()) {
+          const vf25 = Number(comp.params[vfParam] ?? vfDefault);
+          const Vf = this._junctionVf(vf25);
+          const Rs = ledChannelResistance(comp, specs, vfParam, channel, iRated, vf25);
+          const Is = shockleyIsFromVf(Vf, iRated, N_LED, vt, Rs);
           const vSat = Math.min(Math.max(40 * VtN, Vf + 5 * VtN), 80 * VtN);
           const vdCh = this._vAt(x, this._pinNode(comp.id, aPin)) - this._vAt(x, comKNode);
-          currents.push(Math.max(0, shockleyDiodeCurrent(vdCh, Is, N_LED, vt, vSat)));
+          currents.push(Math.max(0, shockleyDiodeCurrent(vdCh, Is, N_LED, vt, vSat, Rs)));
         }
         result[comp.id] = currents;
       } else if (comp.kind === "bicolor_led" && !comp.params.burnt && !this._hasFailure(comp.id, "led_failed")) {
@@ -7091,12 +7096,15 @@ export class SimEngine {
           ["a2", "vf2", 2.0],
         ];
         const currents: number[] = [];
-        for (const [aPin, vfParam, vfDefault] of channels) {
-          const Vf = this._junctionVf(Number(comp.params[vfParam] ?? vfDefault));
-          const Is = shockleyIsFromVf(Vf, iRated, N_LED, vt);
+        const specs = specsForComponent(comp);
+        for (const [channel, [aPin, vfParam, vfDefault]] of channels.entries()) {
+          const vf25 = Number(comp.params[vfParam] ?? vfDefault);
+          const Vf = this._junctionVf(vf25);
+          const Rs = ledChannelResistance(comp, specs, vfParam, channel, iRated, vf25);
+          const Is = shockleyIsFromVf(Vf, iRated, N_LED, vt, Rs);
           const vSat = Math.min(Math.max(40 * VtN, Vf + 5 * VtN), 80 * VtN);
           const vd = this._vAt(x, this._pinNode(comp.id, aPin)) - this._vAt(x, kNode);
-          currents.push(Math.max(0, shockleyDiodeCurrent(vd, Is, N_LED, vt, vSat)));
+          currents.push(Math.max(0, shockleyDiodeCurrent(vd, Is, N_LED, vt, vSat, Rs)));
         }
         result[comp.id] = currents;
       } else if ((comp.kind === "seg7_cc" || comp.kind === "seg7_ca")) {
@@ -7105,9 +7113,11 @@ export class SimEngine {
         const SEG7_CH = ["a", "b", "c", "d", "e", "f", "g", "dp"] as const;
         const commonAnode = comp.kind === "seg7_ca";
         const specs = specsForComponent(comp);
-        const Vf = this._junctionVf(Number(comp.params.vf ?? specs?.vf ?? 2.0));
+        const vf25 = Number(comp.params.vf ?? specs?.vf ?? 2.0);
+        const Vf = this._junctionVf(vf25);
         const iRated = Number(comp.params.iRated ?? specs?.if_max ?? 0.02);
-        const Is = shockleyIsFromVf(Vf, iRated, N_LED, vt);
+        const Rs = ledSeriesResistance(comp.params.rs, specs?.rs, specs?.if_max, iRated, vf25);
+        const Is = shockleyIsFromVf(Vf, iRated, N_LED, vt, Rs);
         const vSat = Math.min(Math.max(40 * VtN, Vf + 5 * VtN), 80 * VtN);
         // buildNets bonds COM and COM2 to one package node. Prefer the canonical
         // COM label; the COM2 fallback supports malformed/legacy pin lists.
@@ -7132,7 +7142,7 @@ export class SimEngine {
           }
           const [ai, ci] = commonAnode ? [comN, segN] : [segN, comN];
           const vd = this._vAt(x, ai) - this._vAt(x, ci);
-          currents.push(Math.max(0, shockleyDiodeCurrent(vd, Is, N_LED, vt, vSat)));
+          currents.push(Math.max(0, shockleyDiodeCurrent(vd, Is, N_LED, vt, vSat, Rs)));
         }
         result[comp.id] = currents;
       } else if (comp.kind === "resistor_array" || comp.kind === "resistor_array_sip") {
@@ -10007,18 +10017,17 @@ export class SimEngine {
       const tempC = this.state.thermalDevices.get(comp.id)?.temperatureC
         ?? this._ambientTempC();
       const vt = thermalVoltage(tempC);
-      const vf = junctionForwardVoltage(
-        Number(comp.params.vf ?? specs?.vf ?? 1.8),
-        tempC,
-      );
+      const vf25 = Number(comp.params.vf ?? specs?.vf ?? 1.8);
+      const vf = junctionForwardVoltage(vf25, tempC);
       const emission = Number(comp.params.n ?? N_LED);
       const ratedCurrent = Number(comp.params.iRated ?? specs?.if_max ?? IRATED_LED);
+      const rs = ledSeriesResistance(comp.params.rs, specs?.rs, specs?.if_max, ratedCurrent, vf25);
       const saturation = comp.params.Is !== undefined
         ? saturationCurrentAtTemperature(Number(comp.params.Is), tempC, emission)
-        : shockleyIsFromVf(vf, ratedCurrent, emission, vt);
+        : shockleyIsFromVf(vf, ratedCurrent, emission, vt, rs);
       const vtN = emission * vt;
       const vSat = Math.min(Math.max(40 * vtN, vf + 5 * vtN), 80 * vtN);
-      const current = shockleyDiodeCurrent(voltage, saturation, emission, vt, vSat);
+      const current = shockleyDiodeCurrent(voltage, saturation, emission, vt, vSat, rs);
       powerW = Math.max(0, voltage * current);
     } else if (profile.deviceClass === "linear-regulator") {
       if (this.state.thermalDevices.get(comp.id)?.thermalShutdown) return 0;

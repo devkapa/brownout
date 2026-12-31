@@ -26,8 +26,8 @@
  *
  * PARAMS resolve with the exact precedence core/README.md's "LED and display
  * records" table gives (params over specs over the literal for `led`/`seg7`;
- * params over the literal only for `rgb_led`/`bicolor_led`, which never read
- * specs): `specsForComponent(component)` backs every specs-aware default,
+ * params over the literal only for `rgb_led`/`bicolor_led`, which read specs
+ * for their series resistances and their damage limit alone): `specsForComponent(component)` backs every specs-aware default,
  * the same `ElectricalSpecs` classic's own stamp reads. `n` and the `Is`
  * override exist only on `led`; every other kind's junctions use `n = 2` and
  * derive `Is` from `(Vf, iRated)` always (kernel semantics point 2), so this
@@ -47,6 +47,7 @@
  * `[channelBase]` blob. `led` publishes no channel and needs no blob at all.
  */
 
+import { ledChannelResistance, ledSeriesResistance } from "../../sim/engine/elements.js";
 import type { SimCircuit } from "../../sim/engine/sim-engine.js";
 import { specsForComponent } from "../../sim/engine/sim-engine.js";
 import type { ProgramPinInput } from "../format.js";
@@ -61,7 +62,7 @@ export type LedCompileResult =
 
 /**
  * `led` (code 30): positional pins, params `[vf, n, iRated, isSet, is,
- * burnt]` (CORE_LED_PARAM, kinds.ts) per core/README.md's table, SC:358,
+ * burnt, rs]` (CORE_LED_PARAM, kinds.ts) per core/README.md's table, SC:358,
  * 369-378.
  */
 export function compileLed(
@@ -95,6 +96,7 @@ export function compileLed(
   if (!Number.isFinite(is)) {
     return { ok: false, reason: `malformed:${component.id}:non-finite-is` };
   }
+  const rs = ledSeriesResistance(p.rs, specs?.rs, specs?.if_max, iRated, vf);
   // JS truthiness, verbatim (core/README.md): the string "0" is burnt,
   // because Boolean("0") is true.
   const burnt = p.burnt ? 1 : 0;
@@ -105,13 +107,13 @@ export function compileLed(
       buildPinRecord(built, openKeys, component.kind, component.id, component.pins[0]!.id),
       buildPinRecord(built, openKeys, component.kind, component.id, component.pins[1]!.id),
     ],
-    params: [vf, n, iRated, isSet, is, burnt],
+    params: [vf, n, iRated, isSet, is, burnt, rs],
   };
 }
 
 /**
  * `rgb_led` (code 31): by-id pins `r_a, g_a, b_a, com_k` (SC:618-623), params
- * `[vfR, vfG, vfB, iRated, ifMax, burnt]` (CORE_RGB_LED_PARAM). `vf_r`/`vf_g`/
+ * `[vfR, vfG, vfB, iRated, ifMax, burnt, rsR, rsG, rsB]` (CORE_RGB_LED_PARAM). `vf_r`/`vf_g`/
  * `vf_b`/`iRated` never read specs (SC:615-628); `ifMax` is the Q-O24 damage
  * limit and DOES read specs (SC:481) — the split the README calls out
  * explicitly, so an injected catalog with a non-default `if_max` makes
@@ -158,13 +160,18 @@ export function compileRgbLed(
       pinByIdOrGround(built, openKeys, component.kind, component.id, "b_a"),
       pinByIdOrGround(built, openKeys, component.kind, component.id, "com_k"),
     ],
-    params: [vfR, vfG, vfB, iRated, ifMax, burnt],
+    params: [
+      vfR, vfG, vfB, iRated, ifMax, burnt,
+      ledChannelResistance(component, specs, "vf_r", 0, iRated, vfR),
+      ledChannelResistance(component, specs, "vf_g", 1, iRated, vfG),
+      ledChannelResistance(component, specs, "vf_b", 2, iRated, vfB),
+    ],
   };
 }
 
 /**
  * `bicolor_led` (code 32): by-id pins `a1, a2, k` (SC:551-552), params
- * `[vf1, vf2, iRated, ifMax, burnt]` (CORE_BICOLOR_LED_PARAM). Same
+ * `[vf1, vf2, iRated, ifMax, burnt, rs1, rs2]` (CORE_BICOLOR_LED_PARAM). Same
  * specs-blind/specs-aware split as `rgb_led`, between `iRated` (SC:548-557)
  * and `ifMax` (SC:481).
  */
@@ -204,7 +211,11 @@ export function compileBicolorLed(
       pinByIdOrGround(built, openKeys, component.kind, component.id, "a2"),
       pinByIdOrGround(built, openKeys, component.kind, component.id, "k"),
     ],
-    params: [vf1, vf2, iRated, ifMax, burnt],
+    params: [
+      vf1, vf2, iRated, ifMax, burnt,
+      ledChannelResistance(component, specs, "vf1", 0, iRated, vf1),
+      ledChannelResistance(component, specs, "vf2", 1, iRated, vf2),
+    ],
   };
 }
 
@@ -214,7 +225,7 @@ const SEG7_PIN_IDS = ["a", "b", "c", "d", "e", "f", "g", "dp", "com", "com2"] as
 /**
  * `seg7_cc`/`seg7_ca` (codes 33, 34): by-id pins `a b c d e f g dp com com2`
  * (DI:1206), no pin-count gate (classic has none, DI:1195-1302), params
- * `[vf, iRated]` (CORE_SEG7_PARAM), both specs-aware (DI:1208-1210). No
+ * `[vf, iRated, rs]` (CORE_SEG7_PARAM), both specs-aware (DI:1208-1210). No
  * `burnt`, no `ifMax`: `seg7` has no failure surface (Q-O22).
  */
 export function compileSeg7(
@@ -237,6 +248,6 @@ export function compileSeg7(
   return {
     ok: true,
     pins: SEG7_PIN_IDS.map((id) => pinByIdOrGround(built, openKeys, component.kind, component.id, id)),
-    params: [vf, iRated],
+    params: [vf, iRated, ledSeriesResistance(p.rs, specs?.rs, specs?.if_max, iRated, vf)],
   };
 }

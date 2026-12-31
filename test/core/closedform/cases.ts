@@ -235,8 +235,8 @@ function pinRl(id: string, tau: number, highUs: number): ClosedFormCase {
 
 // ─── EXACT-R0: USB Uno, RC on D8 and an LED through a resistor on D13 ────────────
 
-/** The LED (src/core/compile/leds.ts: vf, n, iRated; core/src/devices/led.rs JunctionLaw::at) and its resistor. */
-export const USB_LED = { vf: 1.8, n: 2, iRated: 0.02, rSeries: 330 } as const;
+/** The LED (src/core/compile/leds.ts: vf, n, iRated, rs; core/src/devices/led.rs JunctionLaw::at) and its resistor. */
+export const USB_LED = { vf: 1.8, n: 2, iRated: 0.02, rs: 1.6, rSeries: 330 } as const;
 
 /**
  * One USB-LED case: the board of pinRc on USB (D8, 10k pull-down, C to ground) plus D13 into USB_LED.rSeries and
@@ -280,13 +280,13 @@ type UsbLedReading = (typeof USB_LED_READINGS)[number];
  * host + FET 0.27 and F1 0.15 ohm, loaded by the idle resistor 5 / 0.045 (src/core/compile/boards.ts:54-58). A pin is
  * its level times the rail behind GATE_R_OUT (core/src/digital/power.rs:50; low is ground behind it); a high pin's
  * current is drawn from the rail (`bi8`, `bi13`), a low pin's sinks to ground. The LED is the
- * core's Shockley law: Is = iRated e^(-vf / (n Vt)) at 25 C (led.rs JunctionLaw::at), with ngspice's 1e-12 S gmin
+ * core's Shockley law behind its series resistance: Is = iRated e^(-(vf - iRated rs) / (n Vt)) at 25 C (led.rs JunctionLaw::at_with_r), with ngspice's 1e-12 S gmin
  * as the core's GMIN_D. The 0 V sources read the capacitor's and the LED's currents into their first pins.
  */
 export function usbLedDeck(spec: UsbLedSpec): { deck: string; shift: number } {
   const shift = spec.edges[0]!.t - 1e-6;
   const vt = 8.617_333_262_145e-5 * 298.15;
-  const is = USB_LED.iRated * Math.exp(-USB_LED.vf / (USB_LED.n * vt));
+  const is = USB_LED.iRated * Math.exp(-(USB_LED.vf - USB_LED.iRated * USB_LED.rs) / (USB_LED.n * vt));
   const pwl = (bit: 0 | 5) => {
     const pts = ["0 0"];
     let level = 0;
@@ -322,7 +322,7 @@ export function usbLedDeck(spec: UsbLedSpec): { deck: string; shift: number } {
     `rl d13 lb ${USB_LED.rSeries}`,
     "vil lb la 0",
     "d1 la 0 dled",
-    `.model dled d(is=${is.toPrecision(17)} n=${USB_LED.n})`,
+    `.model dled d(is=${is.toPrecision(17)} n=${USB_LED.n} rs=${USB_LED.rs})`,
     ".options tnom=25 reltol=1e-7 abstol=1e-13 vntol=1e-9 gmin=1e-12",
     ".temp 25",
     ".ic v(ca)=0",
@@ -358,7 +358,7 @@ function usbLedCase(id: string, tau: number, toggle: boolean): ClosedFormCase {
     circuit: unoBoard(spec.hex, true, [
       part("c", "capacitor", ["a", "b"], { capacitance: spec.C }),
       part("rl", "resistor", ["a", "b"], { resistance: USB_LED.rSeries }),
-      part("led", "led", ["a", "k"], { vf: USB_LED.vf, n: USB_LED.n, iRated: USB_LED.iRated }),
+      part("led", "led", ["a", "k"], { vf: USB_LED.vf, n: USB_LED.n, iRated: USB_LED.iRated, rs: USB_LED.rs }),
     ], [wire("uno", "d8", "c", "a"), wire("uno", "gnd", "c", "b"), wire("uno", "d13", "rl", "a"), wire("rl", "b", "led", "a"), wire("led", "k", "uno", "gnd")]),
     tau,
     tail: [spec.fall, spec.fall + 5 * tau],

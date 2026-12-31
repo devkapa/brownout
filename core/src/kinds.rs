@@ -918,7 +918,9 @@ pub mod led_param {
     pub const IS_SET: usize = 3;
     pub const IS: usize = 4;
     pub const BURNT: usize = 5;
-    pub const COUNT: usize = 6;
+    /// Series resistance, ohm (LEDs point 18); 0 for a diode.
+    pub const RS: usize = 6;
+    pub const COUNT: usize = 7;
 }
 
 /// `bjt_npn` / `bjt_pnp` params (W3-T1), classic's `bjtModel` reads
@@ -965,7 +967,11 @@ pub mod rgb_param {
     /// The Q-O24 damage limit, which reads specs where the stamp does not.
     pub const IF_MAX: usize = 4;
     pub const BURNT: usize = 5;
-    pub const COUNT: usize = 6;
+    /// Each channel's series resistance, ohm (LEDs point 18).
+    pub const RS_R: usize = 6;
+    pub const RS_G: usize = 7;
+    pub const RS_B: usize = 8;
+    pub const COUNT: usize = 9;
 }
 
 /// `bicolor_led` params.
@@ -990,7 +996,10 @@ pub mod bicolor_param {
     /// The Q-O24 damage limit, as `rgb_param::IF_MAX`.
     pub const IF_MAX: usize = 3;
     pub const BURNT: usize = 4;
-    pub const COUNT: usize = 5;
+    /// Each channel's series resistance, ohm (LEDs point 18).
+    pub const RS1: usize = 5;
+    pub const RS2: usize = 6;
+    pub const COUNT: usize = 7;
 }
 
 /// `seg7_cc` / `seg7_ca` params. No `burnt` and no damage limit: classic
@@ -998,7 +1007,9 @@ pub mod bicolor_param {
 pub mod seg7_param {
     pub const VF: usize = 0;
     pub const I_RATED: usize = 1;
-    pub const COUNT: usize = 2;
+    /// Each segment's series resistance, ohm (LEDs point 18).
+    pub const RS: usize = 2;
+    pub const COUNT: usize = 3;
 }
 
 fn zener_check(_: usize, params: &[f64], _: &[f64]) -> Result<(), String> {
@@ -1020,6 +1031,18 @@ fn burnt_check(burnt: f64) -> Result<(), String> {
     }
 }
 
+/// The series resistances at the end of an LED-family record.
+fn series_r_check(rs: &[f64]) -> Result<(), String> {
+    match rs.iter().find(|r| !(**r >= 0.0)) {
+        Some(r) => Err(format!("led series resistance must be >= 0, got {r}")),
+        None => Ok(()),
+    }
+}
+
+fn seg7_check(_: usize, params: &[f64], _: &[f64]) -> Result<(), String> {
+    series_r_check(&params[seg7_param::RS..])
+}
+
 /// `n <= 0` would divide by `n·Vt = 0` or invert the junction, which classic
 /// fails to solve; the compiler declines it, so only a hand-built program
 /// reaches here with one. `is` is 0 unless the `Is` override is set, so a
@@ -1035,6 +1058,7 @@ fn led_check(_: usize, params: &[f64], _: &[f64]) -> Result<(), String> {
     if params[IS_SET] == 0.0 && params[IS] != 0.0 {
         return Err(format!("led is must be 0 when isSet is 0, got {}", params[IS]));
     }
+    series_r_check(&params[RS..])?;
     burnt_check(params[BURNT])
 }
 
@@ -1073,10 +1097,12 @@ fn mos_check(_: usize, params: &[f64], _: &[f64]) -> Result<(), String> {
 }
 
 fn rgb_led_check(_: usize, params: &[f64], _: &[f64]) -> Result<(), String> {
+    series_r_check(&params[rgb_param::RS_R..])?;
     burnt_check(params[rgb_param::BURNT])
 }
 
 fn bicolor_led_check(_: usize, params: &[f64], _: &[f64]) -> Result<(), String> {
+    series_r_check(&params[bicolor_param::RS1..])?;
     burnt_check(params[bicolor_param::BURNT])
 }
 
@@ -1625,8 +1651,8 @@ const SHAPES: &[KindShape] = &[
     KindShape { code: FLOATING_SOURCE, name: "floating_source", pins: 3, pins_max: 4, params: 0, blob: BlobShape::Exact(0), check: no_checks, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: RGB_LED, name: "rgb_led", pins: 4, pins_max: 4, params: rgb_param::COUNT, blob: BlobShape::Exact(1), check: rgb_led_check, live_params: &[], digital_slots: no_slots, channel_slots: rgb_channels },
     KindShape { code: BICOLOR_LED, name: "bicolor_led", pins: 3, pins_max: 3, params: bicolor_param::COUNT, blob: BlobShape::Exact(1), check: bicolor_led_check, live_params: &[], digital_slots: no_slots, channel_slots: bicolor_channels },
-    KindShape { code: SEG7_CC, name: "seg7_cc", pins: 10, pins_max: 10, params: seg7_param::COUNT, blob: BlobShape::Exact(1), check: no_checks, live_params: &[], digital_slots: no_slots, channel_slots: seg7_channels },
-    KindShape { code: SEG7_CA, name: "seg7_ca", pins: 10, pins_max: 10, params: seg7_param::COUNT, blob: BlobShape::Exact(1), check: no_checks, live_params: &[], digital_slots: no_slots, channel_slots: seg7_channels },
+    KindShape { code: SEG7_CC, name: "seg7_cc", pins: 10, pins_max: 10, params: seg7_param::COUNT, blob: BlobShape::Exact(1), check: seg7_check, live_params: &[], digital_slots: no_slots, channel_slots: seg7_channels },
+    KindShape { code: SEG7_CA, name: "seg7_ca", pins: 10, pins_max: 10, params: seg7_param::COUNT, blob: BlobShape::Exact(1), check: seg7_check, live_params: &[], digital_slots: no_slots, channel_slots: seg7_channels },
     KindShape { code: NE555, name: "ne555", pins: 2 + NE555_LOGIC_PINS, pins_max: 2 + NE555_LOGIC_PINS, params: ic_param::COUNT, blob: BlobShape::Exact(1 + NE555_LOGIC_PINS), check: ne555_check, live_params: &[], digital_slots: one_slot, channel_slots: no_slots },
     ic_shape!(IC_74LS00, "74ls00", 12, 4, 1, ic_tail_check),
     ic_shape!(IC_74LS04, "74ls04", 12, 6, 1, ic_tail_check),

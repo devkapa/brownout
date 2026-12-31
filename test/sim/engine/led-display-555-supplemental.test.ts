@@ -16,9 +16,10 @@
  * WHERE THE NUMBERS COME FROM. Not from either engine: each expectation solves
  * the load line of one junction against the diode law the parts are defined
  * by (spec chapter 6.1; core/README.md, "Kernel semantics: LEDs and displays",
- * point 2): `Is = iRated * exp(-Vf / (n * Vt))`, `n = 2`, `Vt = kT/q` at 25 C,
- * `I(v) = Is * (exp(v / (n * Vt)) - 1)`, in series with the resistor, and
- * bisects for the junction voltage. Vf is the part's forward voltage at
+ * points 2 and 18): a junction, `I = Is * (exp(vj / (n * Vt)) - 1)`, `n = 2`,
+ * `Vt = kT/q` at 25 C, behind the part's own series resistance, with `Is` such
+ * that the two drop Vf at iRated, all in series with the resistor, and bisects
+ * for the current. Vf is the part's forward voltage at
  * iRated: 1.8 V red, 2.0 V green and amber segments, 3.0 V blue, the
  * datasheet-typical numbers the catalog carries. The junction sits below Vf
  * because the drive current (9 mA on a 330 ohm resistor from 5 V) is under the
@@ -35,20 +36,21 @@ const IDEALITY = 2;
 /** 0.1 mV on a junction voltage: 0.3 uA through 330 ohm, far inside either engine's Newton tolerance. */
 const VOLTS_TOLERANCE = 1e-4;
 
-/** The junction voltage where the diode's current equals the series resistor's, found by bisection on the load line. */
-function loadLineJunctionVolts(supply: number, resistance: number, vf: number, iRated: number): number {
+/** Series resistances of the library's parts, ohms (LEDs point 18). */
+const RS = { red: 1.6, green: 5.8, blue: 10, segment: 19 };
+
+/** The LED's voltage where its current equals the series resistor's, found by bisection on the current. */
+function loadLineJunctionVolts(supply: number, resistance: number, vf: number, iRated: number, rs: number): number {
   const vtn = IDEALITY * K_B_OVER_Q * (AMBIENT_C + 273.15);
-  const saturation = iRated * Math.exp(-vf / vtn);
+  const saturation = iRated * Math.exp(-(vf - iRated * rs) / vtn);
   let low = 0;
-  let high = supply;
+  let high = supply / resistance;
   for (let i = 0; i < 200; i++) {
-    const mid = (low + high) / 2;
-    const diodeAmps = saturation * (Math.exp(mid / vtn) - 1);
-    const resistorAmps = (supply - mid) / resistance;
-    if (diodeAmps < resistorAmps) low = mid;
-    else high = mid;
+    const amps = (low + high) / 2;
+    if (supply - amps * resistance > amps * rs + vtn * Math.log1p(amps / saturation)) low = amps;
+    else high = amps;
   }
-  return (low + high) / 2;
+  return supply - low * resistance;
 }
 
 function pin(id: string): { id: string } {
@@ -118,9 +120,9 @@ describe("rgb_led — each channel is its own junction against the common cathod
     const green = netVoltage(engine, "led1", "g_a");
     const blue = netVoltage(engine, "led1", "b_a");
 
-    expect(Math.abs(red - loadLineJunctionVolts(5, 330, vf.r, iRated))).toBeLessThan(VOLTS_TOLERANCE);
-    expect(Math.abs(green - loadLineJunctionVolts(5, 330, vf.g, iRated))).toBeLessThan(VOLTS_TOLERANCE);
-    expect(Math.abs(blue - loadLineJunctionVolts(5, 330, vf.b, iRated))).toBeLessThan(VOLTS_TOLERANCE);
+    expect(Math.abs(red - loadLineJunctionVolts(5, 330, vf.r, iRated, RS.red))).toBeLessThan(VOLTS_TOLERANCE);
+    expect(Math.abs(green - loadLineJunctionVolts(5, 330, vf.g, iRated, RS.green))).toBeLessThan(VOLTS_TOLERANCE);
+    expect(Math.abs(blue - loadLineJunctionVolts(5, 330, vf.b, iRated, RS.blue))).toBeLessThan(VOLTS_TOLERANCE);
     expect(blue).toBeGreaterThan(green);
     expect(green).toBeGreaterThan(red);
   });
@@ -152,10 +154,10 @@ describe("bicolor_led — two anodes against one shared cathode", () => {
     };
     const engine = run(circuit);
 
-    expect(Math.abs(netVoltage(engine, "led1", "a1") - loadLineJunctionVolts(5, 330, 1.8, iRated))).toBeLessThan(
+    expect(Math.abs(netVoltage(engine, "led1", "a1") - loadLineJunctionVolts(5, 330, 1.8, iRated, RS.red))).toBeLessThan(
       VOLTS_TOLERANCE,
     );
-    expect(Math.abs(netVoltage(engine, "led1", "a2") - loadLineJunctionVolts(5, 1_000, 2.0, iRated))).toBeLessThan(
+    expect(Math.abs(netVoltage(engine, "led1", "a2") - loadLineJunctionVolts(5, 1_000, 2.0, iRated, RS.green))).toBeLessThan(
       VOLTS_TOLERANCE,
     );
   });
@@ -198,7 +200,7 @@ describe("7-segment displays — a segment is one junction against the common le
     // Common anode: the segment node is the cathode, so it sits the junction voltage below the 5 V common.
     const junction = kind === "seg7_cc" ? segment : 5 - segment;
 
-    expect(Math.abs(junction - loadLineJunctionVolts(5, 330, 2.0, iRated))).toBeLessThan(VOLTS_TOLERANCE);
+    expect(Math.abs(junction - loadLineJunctionVolts(5, 330, 2.0, iRated, RS.segment))).toBeLessThan(VOLTS_TOLERANCE);
   });
 
   it.each(["seg7_cc", "seg7_ca"] as const)("%s: a segment wired against its polarity does not conduct", (kind) => {

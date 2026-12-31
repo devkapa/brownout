@@ -122,7 +122,7 @@ describe("message builders: probe F's strings", () => {
     const cases: Array<[SimCircuit, number, (id: string, value: number, limit: number) => string]> = [
       [across(part("r1", "resistor", ["a", "b"], { resistance: 50 }), 5), 1.1, resistorOverloadMessage],
       [across(part("f1", "fuse", ["a", "b"], { rNormal: 1, iRating: 0.5 }), 1), 0.15, fuseTrippedMessage],
-      [ledOverdrive(), 2.8, ledFailedMessage],
+      [ledOverdrive(), 3, ledFailedMessage],
     ];
     for (const [circuit, seconds, build] of cases) {
       const [, failure] = onlyFailure(runClassic(circuit, seconds));
