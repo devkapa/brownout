@@ -3682,10 +3682,12 @@ fn seed_on_edge(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, vc: &[
 }
 
 /// Whether a solve under `ic_ctx` runs W1c point 1a around its Newton
-/// (`hold_around`): either mode, a partition holding a free IC supply, off
-/// a CC rail.
+/// (`hold_around`): either mode, a partition holding a free IC supply. On a
+/// CC rail too: the rail's own chips are the owner's (`exact_edge_hold`,
+/// `take_cc_step`), but one with only its ground here (a ground lead) starves
+/// itself by what its draw lifts that ground, whatever holds the rail.
 fn holds_around(ic_ctx: &IcStampCtx) -> bool {
-    ic_ctx.free_supply && ic_ctx.iterated && ic_ctx.cc.map_or(true, |c| c.cell())
+    ic_ctx.free_supply && ic_ctx.iterated
 }
 
 /// R178 (RAMP4): one step of a partition with no state inside a ramp
@@ -3828,6 +3830,8 @@ fn hold_around(ic_ctx: &IcStampCtx, solve: &mut dyn FnMut(&IcStampCtx, Option<No
     let supply = |x: &[f64], ic: &digital::IcRecord| {
         let v = |node: usize| match ic_ctx.node_owner.get(&node) {
             Some(&(p, l)) if p == ic_ctx.p_idx => x[l],
+            // The rail's chips are judged at the held rail (`take_cc_step`).
+            _ if ic_ctx.cc.is_some_and(|c| c.rail == node) => ic_ctx.cc.unwrap().u0,
             _ => ic_ctx.bnd.get(node),
         };
         v(ic.vcc.node) - v(ic.gnd.node)
@@ -4041,6 +4045,7 @@ fn slide_levels_step(
     let supply = |x: &[f64]| {
         let v = |node: usize| match ic_ctx.node_owner.get(&node) {
             Some(&(p, l)) if p == ic_ctx.p_idx => x[l],
+            _ if ic_ctx.cc.is_some_and(|c| c.rail == node) => ic_ctx.cc.unwrap().u0,
             _ => ic_ctx.bnd.get(node),
         };
         v(lead.vcc.node) - v(lead.gnd.node)

@@ -2759,8 +2759,13 @@ their own, and the source KCL does with W1a point 2's branch fold.
    a rail landed at the power edge and re-solved a drift width under it).
    Classic rejects that step instead (its `partsHold`). Otherwise, and in an
    iterated static partition, no starving IC is `-4`, as is a probe, a check
-   or a held solve that fails. A stepped partition's Newton runs no
-   procedure: its failures stay its own (`-4` at `H_MIN`).
+   or a held solve that fails. A stepped partition's seed or step runs the
+   same procedure around its Newton (`stepped::hold_around`), on a rail in CC
+   too, where a 555 whose pin 1 is on a few ohms failed at power-on: its
+   draw lifts pin 1 by some millivolts, which takes its supply back under
+   the window (pin
+   `a_555_with_a_ground_lead_powers_on_from_a_supply_in_current_limit`). Its
+   other failures stay its own (`-4` at `H_MIN`).
 
    **Release** (rulings D1 (a), R51 (b)). Classic's H8 holds a chip for one
    host step and retries it powered at the next; so does the core, once
@@ -5014,7 +5019,12 @@ Constants, all from P3:35-38 unless marked new:
        moves, below);
      - a partition holding a free IC supply takes a perturbation bound
        instead (`supply_band`), valid while its element system contracts
-       (a Collatz-Wielandt test that the radius is below 1). The iterated
+       (a Collatz-Wielandt test that the radius is below 1). A form nearly
+       still at the solve moves by a product of two of the slopes the test
+       assumes, so inflated with the rest its image outgrows it at any band:
+       the test assumes again from that image (`CLOSE_TRIES`), before which a
+       555 with its pin 1 on a few ohms was solved again every few microvolts
+       of a supply's climb (187,000 steps for 5 V, now 300). The iterated
        solve passes Newton's tolerance short of the solution (`R_out`
        restamped at the last iterate's supply converges linearly; up to
        9.6e-4 V, 0.51 of W0, on FXBv's worst board), so the solve is
@@ -6770,7 +6780,7 @@ Constants, all from P3:35-38 unless marked new:
      put to the iterated partition's hold procedure (point 1a), as if its
      Newton had seen them alternate (`StaticPartitionSolver::edge_hold`).
      Where that cannot take the landing, and always on a stepped rail
-     partition, whose Newton runs no hold procedure, the owner runs point 1a
+     partition, the owner runs point 1a
      on its own table (`exact_edge_hold`): probed held powered, probed held
      unpowered, then held off, each a re-solve of the partitions the chips
      touch. The landing itself shows they starve (the trial just under the

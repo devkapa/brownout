@@ -127,6 +127,8 @@ mod carry_tests;
 #[cfg(test)]
 mod live_v_tests;
 #[cfg(test)]
+mod cc_555_tests;
+#[cfg(test)]
 mod charge_tests;
 #[cfg(test)]
 pub(crate) mod observe_tests;

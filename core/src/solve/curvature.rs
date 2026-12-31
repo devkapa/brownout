@@ -66,6 +66,10 @@ pub(crate) const REL: f64 = 1e-3;
 /// not a move (Rails point 3), so this one re-solves at every move.
 pub(crate) const NARROWEST_BAND: f64 = rails::RAIL_MOVE_EPS;
 
+/// How often a free supply's bound assumes its forms' slopes again from the
+/// last assumption's image before it gives the band up (`SupplyBound::eval`).
+const CLOSE_TRIES: usize = 4;
+
 /// A kernel partition's shape for the band (N4 item 1b): every kernel a
 /// junction-shaped kind (`DeviceKernel::junction_law`) moved after the
 /// stamped junctions, whose bound (`f'' <= f' / vtn`) then holds for it as
@@ -1783,13 +1787,25 @@ impl SupplyBound {
             let delta = self.deltas(&self.spans(b, &y))?;
             y = apply_q(&self.forms, &owner, &delta, &y_s, &y).iter().map(|v| v + floor).collect();
         }
-        let y0: Vec<f64> = y.iter().map(|v| 1.25 * v + floor).collect();
-        let span0 = self.spans(b, &y0);
-        let delta = self.deltas(&span0)?;
-        let y1 = apply_q(&self.forms, &owner, &delta, &y_s, &y0);
-        if !y1.iter().zip(&y0).all(|(a, z)| a < z) {
-            return None;
-        }
+        let mut tries = 0;
+        let (y0, span0, delta, y1) = loop {
+            let y0: Vec<f64> = y.iter().map(|v| 1.25 * v + floor).collect();
+            let span0 = self.spans(b, &y0);
+            let delta = self.deltas(&span0)?;
+            let y1 = apply_q(&self.forms, &owner, &delta, &y_s, &y0);
+            if y1.iter().zip(&y0).all(|(a, z)| a < z) {
+                break (y0, span0, delta, y1);
+            }
+            // A form nearly still at the solve moves by what the others' spans
+            // do to it, a product of two of the assumed slopes: it grows by
+            // 1.25^2 where its assumption grew by 1.25, however narrow the
+            // band. Assumed from that image it closes, the others standing.
+            tries += 1;
+            if tries == CLOSE_TRIES {
+                return None;
+            }
+            y = y1;
+        };
         // Each element's second-order injection over the band, its ranges
         // from `y0` and its rates from `y1`.
         let mut eta = Vec::with_capacity(self.elems.len());
