@@ -233,6 +233,13 @@ export interface CoreExports {
    */
   bo_engine_device_state_ptr(h: number): number;
   /**
+   * The current (A) device `device` draws into its positive supply pin at the
+   * last readout; `NaN` for a kind whose own draw is not modelled, an index
+   * out of range and an unusable handle. Optional, detected by its presence
+   * (ruling R100 (a)): without it `CoreEngine.getSupplyCurrent` has none.
+   */
+  bo_engine_supply_current?(h: number, device: number): number;
+  /**
    * Classic's `resetFailures()`, applied as one event at the current time:
    * `0`; `-4` or `-7` when the re-solve at that instant fails, and then the
    * reset rolls back; `-5` with no program loaded (core/README.md's C ABI v2

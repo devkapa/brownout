@@ -182,13 +182,18 @@ export type PhysicsCurrentReference =
   | "supply"
   | "output"
   | "output-unit-1"
+  | "cathode"
   | "package-total"
   | "maximum-channel";
 
 export interface PhysicsCurrentTelemetry {
   valueA: number;
   reference: PhysicsCurrentReference;
-  /** Included only when the sign/aggregation has a well-defined interpretation. */
+  /**
+   * Included only when the sign/aggregation has a well-defined interpretation. Every `source-output`, `output` and
+   * `output-unit-1` current is `positive-delivered`: positive while the part delivers current out of that pin,
+   * negative while the pin sinks it.
+   */
   direction?: "positive-pin0-to-pin1" | "positive-delivered" | "positive-draw";
   aggregation?: "single-path" | "signed-sum" | "absolute-sum" | "maximum" | "unit-1-only";
   provenance: PhysicsTelemetryProvenance;
@@ -308,6 +313,12 @@ export interface ComponentPhysicsTelemetry {
   /** Exact persisted catalog/model variant when known. */
   catalogUid?: string;
   current?: PhysicsCurrentTelemetry;
+  /**
+   * What a chip draws into its positive supply pin, its own current and what its outputs deliver, beside the output
+   * current above. Present only for a chip whose own draw is modelled: absent means unknown, not zero. A part whose
+   * `current` is already its supply's has no second figure.
+   */
+  supplyCurrent?: PhysicsCurrentTelemetry;
   /** Present only for a two-terminal path with a trustworthy current direction. */
   power?: PhysicsPowerTelemetry;
   temperature?: PhysicsTemperatureTelemetry;

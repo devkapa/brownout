@@ -150,6 +150,8 @@ const EXPECTED_FUNCTION_EXPORTS = [
   // RAMUPD: the RAM update channel (core/README.md, "C ABI").
   "bo_engine_take_ram_updates",
   "bo_engine_ram_updates_ptr",
+  // A chip's own supply draw, read only when asked (core/README.md's table).
+  "bo_engine_supply_current",
 ];
 
 function fail(message) {

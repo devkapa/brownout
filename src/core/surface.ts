@@ -43,7 +43,13 @@ export interface EngineReadout {
   /** Net id -> volts. A LIVE record: a caller wanting a stable copy must spread it themselves (mirrors SimEngine.getNetV()). */
   getNetV(): Record<string, number>;
 
-  /** Component id -> amps (pin0 -> pin1 through the element). LIVE record, same caveat as getNetV(). */
+  /**
+   * Component id -> amps (pin0 -> pin1 through the element). LIVE record, same caveat as getNetV().
+   *
+   * The solver's own branch currents, each in its kind's own sign: a source, a regulator, a dc-dc converter and an
+   * op-amp read negative while they deliver, a 555 and a signal generator with a source resistance positive. A host
+   * that shows a current reads `buildPhysicsTelemetry`, where every output has one sign.
+   */
   getElementI(): Record<string, number>;
 
   /** Digital output levels (0 or 1) for clock/gate/DFF/555-style components. */
@@ -69,7 +75,7 @@ export interface EngineReadout {
  * engines satisfy it, and test/core/telemetry.test.ts checks that at compile
  * time for each, the way engine.test.ts does for `EngineReadout`.
  *
- * The first five getters exist on `CoreEngine` for the kinds it implements
+ * The first six getters exist on `CoreEngine` for the kinds it implements
  * (batteries, thermal and PTC parts, the bench supply's regime). The motor,
  * servo, stepper and HC-SR04 states are optional because the core models none
  * of those parts (D17: a counter or state the core cannot give with classic's
@@ -82,6 +88,8 @@ export interface TelemetryEngine extends EngineReadout {
   getPartTemperature(componentId: string): number | undefined;
   getBatteryState(componentId: string): BatteryRuntimeReadout | undefined;
   getIcState(componentId: string): Record<string, number> | undefined;
+  /** The current (A) a chip draws into its positive supply pin; undefined for a part whose own draw is not modelled. */
+  getSupplyCurrent(componentId: string): number | undefined;
 
   getMotorState?(componentId: string): MotorEngineState | undefined;
   getServoState?(componentId: string): ServoEngineState | undefined;

@@ -1293,6 +1293,7 @@ export lands in its list in the same change that adds it.
 | `bo_engine_eeprom_updates_ptr` | `(h) -> *const f64` | The buffer from the last take, valid until the next call on that engine. | v2 (W1d) |
 | `bo_engine_take_ram_updates` | `(h) -> i32` | Collect every 74ls189 whose words changed since the last take or load, `deviceIndex, 16, word x 16` each (true sense); returns the buffer's length in f64 (`>= 0`), `-5` with no program. Optional (R100 (a)). | v2 (RAMUPD) |
 | `bo_engine_ram_updates_ptr` | `(h) -> *const f64` | The buffer from the last RAM take, valid until the next call on that engine. Optional. | v2 (RAMUPD) |
+| `bo_engine_supply_current` | `(h, device: u32) -> f64` | The current device `device` draws into its positive supply pin at the last readout, amps, positive while it draws ("Readouts", `getSupplyCurrent`). A pure function of what is published, computed per call. `NaN` for a kind whose own draw is not modelled (`kinds::supply_terminal`), an index out of range or an unusable handle. Optional (R100 (a)). | v2 |
 | `bo_engine_board_call` | `(h, device, op, ptr, len_f64) -> i32` | An MCU board's host call on device record `device`: op 1 serial output whose time has come (bytes), 2 bus events whose time has come (`dropped`, then `t, cycle, bus, a, b, c, d, cycles` each), 3 serial input (`len_f64` bytes at `ptr`; host input, evaluated at the current time), 4 the EEPROM (bytes); W4AVR-26 debugging: 5 set breakpoints (program byte addresses), 6 step (min SP, then addresses), 7 resume, 11 reset (each host input, evaluated at the current time), 8 paused at (the address, or none), 9 debug snapshot (`pc, sp, sreg, cycles, r0..r31`), 10 read data (`address, length`: bytes). Returns the values' length in f64; `-8` not a board or a bad op/byte, `-5` with no program. | v2 (W4AVR-24) |
 | `bo_engine_board_ptr` | `(h) -> *const f64` | The values from the last board call, valid until the next call on that engine. | v2 (W4AVR-24) |
 | `bo_engine_device_state` | `(h, device: u32) -> i32` | Collect one device's runtime state into the engine's state buffer; returns its length in f64 (`>= 0`, the per-kind layout below). `-8` for an index out of range or a kind with no device state, `-5` with no program. | v2 (W1f) |
@@ -2007,6 +2008,18 @@ records from it:
 - `getElementI()`: the key set classic's `_updateElementI` publishes (spec
   §10.5), with the device current where the kind has a current model and
   classic's `0` where it has none (`default: out[id] = 0`).
+  Each kind keeps classic's own sign, which is not one sign for all outputs:
+  a regulator, a dc-dc converter and an op-amp read negative while they
+  deliver, a 555 positive. `buildPhysicsTelemetry` turns every output's
+  current to positive while delivered.
+- `getSupplyCurrent(id)`: what a chip draws into its positive supply pin, its
+  own current and what its outputs deliver. `ne555`, `lm358`, `mcp6002`,
+  `lm386`, `linear_reg`, `lm317` and `dcdc_converter` have one, the kinds
+  whose own draw is modelled; every other part is `undefined`, not 0. The
+  kernels' figure is their supply terminal's current as the sources' KCL sums
+  it. A 555's is its OUT stage's branch to pin 8 plus the upper resistor of
+  its CTL divider, a record of its own (NE555, `ne555_ladder:0:<id>`), which
+  the facade adds.
 - `digitalState`: rebuilt from the slots after every advance; a `NaN` slot is
   an absent key, because classic rebuilds `digitalState` from scratch every
   pass (spec §10.9 lists every kind's keys and when they appear).

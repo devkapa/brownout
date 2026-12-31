@@ -1792,6 +1792,21 @@ impl KernelSet {
         out
     }
 
+    /// The current into terminal `t` of device `device` at the published
+    /// voltages, a dynamic device's charge currents included, as
+    /// [`Self::add_leaving_charged`] sums it into the sources' KCL; `None`
+    /// when it is not in the set or has no such terminal.
+    pub(crate) fn device_terminal_current(&self, device: usize, t: usize, voltages: &[f64], charge: &ChargeAt) -> Option<f64> {
+        let mut out = None;
+        for_each_kernel!(self, p => {
+            if p.device as usize == device && t < p.t() {
+                let iq = if p.dynamic() { charge.of(p, voltages) } else { None };
+                out = Some(p.eval_global_with(voltages, iq.as_ref().map(|q| &q[..])).1.i[t]);
+            }
+        });
+        out
+    }
+
     /// The draw of the direct rail devices `devices` (ascending device
     /// indices) at rail `u` ([`Placed::rail_draw`]), summed in family then
     /// placement order, with its slope; `far(node, g)` per far terminal.

@@ -298,6 +298,24 @@ function stampIcQuiescentCurrent(
   stampCurrentSource(ctx.mna, gndNode, vccNode, currentA);
 }
 
+/**
+ * What a powered op-amp package takes in at V+: its quiescent current and what
+ * its outputs deliver. A sinking output returns through V- instead
+ * (stampOpAmpSupplyReturn), so it adds nothing here.
+ */
+function opAmpSupplyCurrent(
+  ctx: DeviceContext,
+  comp: DeviceComponent,
+  x: Float64Array,
+  outputs: readonly string[],
+): number {
+  if (!ctx.icPowerInfo(comp, x).powered) return 0;
+  return outputs.reduce((total, key) => {
+    const row = ctx.vsrcRow(`${comp.id}:${key}`);
+    return total + (row === undefined ? 0 : Math.max(0, -(x[row] ?? 0)));
+  }, analogIcQuiescentCurrent(comp));
+}
+
 /** Declared operating window for the behavioural buck module. */
 function dcdcInputRange(
   ctx: DeviceContext,
@@ -341,6 +359,15 @@ function publishRegulatorBranchCurrent(
   } else {
     ctx.setElementCurrent(comp.id, 0);
   }
+}
+
+/** What a three-terminal regulator takes in at IN: the load it passes and its own current. */
+function regulatorSupplyCurrent(ctx: DeviceContext, comp: DeviceComponent, x: Float64Array): number {
+  const row = ctx.vsrcRow(comp.id);
+  if (row === undefined) return 0;
+  const off = ctx.state.thermalDevices.get(comp.id)?.thermalShutdown === true
+    || (ctx.state.icState.get(comp.id) ?? defaultIcState(comp.kind)).reg === 3;
+  return (off ? 0 : regulatorQuiescentCurrent(comp)) - (x[row] ?? 0);
 }
 
 /**
@@ -714,6 +741,8 @@ export const dcdcConverterModel: DeviceModel = {
       ctx.setElementCurrent(comp.id, 0);
     }
   },
+  // The committed input draw, which commitState takes from this solve's output power.
+  supplyCurrent: (ctx, comp) => ctx.state.icState.get(comp.id)?.iin ?? 0,
   acStamp: (ctx, comp, ac, _omega) => {
     // Same regime treatment as linear_reg, on the output differential pair:
     // REG holds d(Vout+ - Vout-) = 0, the identified buck's DROPOUT ceiling
@@ -997,6 +1026,7 @@ export const dualOpAmpModel: DeviceModel = {
       ctx.setElementCurrent(comp.id, 0);
     }
   },
+  supplyCurrent: (ctx, comp, x) => opAmpSupplyCurrent(ctx, comp, x, ["op0", "op1"]),
   acStamp: (ctx, comp, ac, omega) => {
     // Both units linearized at their committed regimes (see acStampOpAmpUnit).
     // The quiescent-current source is constant, so it has no AC contribution.
@@ -1156,6 +1186,7 @@ export const lm386Model: DeviceModel = {
       ctx.setElementCurrent(comp.id, 0);
     }
   },
+  supplyCurrent: (ctx, comp, x) => opAmpSupplyCurrent(ctx, comp, x, ["op0"]),
   acStamp: (ctx, comp, ac, omega) => {
     // Single fixed-gain unit. The mid-supply self-bias is NOT a small-signal
     // constant — it tracks the package rails at (Vcc+Vgnd)/2 — so the unit
@@ -1373,6 +1404,7 @@ export const linearRegModel: DeviceModel = {
   updateCurrent: (ctx, comp, x) => {
     publishRegulatorBranchCurrent(ctx, comp, x);
   },
+  supplyCurrent: regulatorSupplyCurrent,
   acStamp: (ctx, comp, ac, _omega) => {
     // Linearized at the committed regime. HONEST IDEALIZATION: in REG the
     // compact regulator is an ideal servo — the branch-row constraint
@@ -1500,6 +1532,7 @@ export const lm317Model: DeviceModel = {
   updateCurrent: (ctx, comp, x) => {
     publishRegulatorBranchCurrent(ctx, comp, x);
   },
+  supplyCurrent: regulatorSupplyCurrent,
   acStamp: (ctx, comp, ac, _omega) => {
     // Same regime linearization as linear_reg with the adj pin as the
     // reference (REG holds d(Vout - Vadj) = 0 — the external divider then

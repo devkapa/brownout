@@ -6853,6 +6853,18 @@ export class SimEngine {
     return this.elementI;
   }
 
+  /**
+   * The current (A) a chip draws into its positive supply pin at the last
+   * accepted solve, positive while it draws; undefined for a part whose own
+   * draw is not modelled (DeviceModel.supplyCurrent) and before any solve.
+   */
+  getSupplyCurrent(compId: string): number | undefined {
+    const comp = this._componentById.get(compId);
+    const x = this._lastX;
+    if (!comp || !x || x.length !== this.mna?.size) return undefined;
+    return getDeviceModel(comp.kind)?.supplyCurrent?.(this._deviceCtx, comp, x);
+  }
+
   /** Runtime chemistry/SoC state for battery telemetry and user readouts. */
   getBatteryState(compId: string): BatteryRuntimeReadout | undefined {
     const candidate = this._componentById.get(compId);

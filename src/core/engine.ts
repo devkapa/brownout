@@ -1607,6 +1607,31 @@ export class CoreEngine implements EngineReadout {
   }
 
   /**
+   * Classic's `SimEngine.getSupplyCurrent`: what a chip draws into its
+   * positive supply pin at the last readout, `undefined` for a part whose own
+   * draw is not modelled. Asked of the core per call, so a host that shows
+   * none pays nothing.
+   */
+  getSupplyCurrent(componentId: string): number | undefined {
+    const compiled = this._requireLoaded();
+    const deviceIndex = compiled.devices.findIndex((device) => device.componentId === componentId);
+    if (deviceIndex < 0) return undefined;
+    // A 555's CTL divider is two resistors of its own beside the chip's record (compile/ne555.ts); the upper one
+    // hangs from pin 8, so what it carries is the chip's draw too.
+    const ladderIndex = compiled.devices[deviceIndex]!.kind === "ne555"
+      ? compiled.devices.findIndex((device) => device.componentId === `ne555_ladder:0:${componentId}`)
+      : -1;
+    return coreCall((exports) => {
+      const drawn = exports.bo_engine_supply_current?.(this._handle, deviceIndex);
+      if (drawn === undefined || Number.isNaN(drawn)) return undefined;
+      if (ladderIndex < 0) return drawn;
+      // `>>> 0`: see load()'s bo_alloc comment.
+      const currents = copyF64(exports, exports.bo_engine_device_currents(this._handle) >>> 0, compiled.devices.length);
+      return drawn + currents[ladderIndex]!;
+    });
+  }
+
+  /**
    * W6-A2: classic `SimEngine.dcOperatingPoint` (R172: within W0 of
    * classic). The ladder (direct, gmin, source stepping, pseudo-transient,
    * each acceptance screened for stability) runs Rust-side on scratch

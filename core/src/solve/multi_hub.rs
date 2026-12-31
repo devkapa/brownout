@@ -1007,6 +1007,10 @@ impl PartitionSolver for MultiHubSolver {
         self.parts[s].device_state(device, now, out)
     }
 
+    fn supply_current(&self, device: usize, now: f64, drivers: &[Driver]) -> Option<f64> {
+        self.parts[self.device_owner(device)].supply_current(device, now, drivers)
+    }
+
     fn take_settle_change(&mut self) -> bool {
         self.parts.iter_mut().fold(false, |any, p| p.take_settle_change() | any)
     }

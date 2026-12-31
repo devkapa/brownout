@@ -195,13 +195,15 @@ function currentDescriptor(component: SimCircuit["components"][number]): Current
     case "mcp6002":
     case "lm386":
     case "lm393":
-      return { reference: "output-unit-1", aggregation: "unit-1-only" };
+      // The engines' branch runs into the output pin; reported out of it, as every output's is.
+      return { reference: "output-unit-1", direction: "positive-delivered", aggregation: "unit-1-only", scale: -1 };
     case "linear_reg":
     case "lm317":
     case "dcdc_converter":
-      return { reference: "output", aggregation: "single-path" };
+      return { reference: "output", direction: "positive-delivered", aggregation: "single-path", scale: -1 };
     case "tl431":
-      return { reference: "output", aggregation: "single-path" };
+      // A shunt has no output to deliver from: positive into its cathode.
+      return { reference: "cathode", aggregation: "single-path" };
     default:
       // getElementI returns a compatibility zero for several unimplemented
       // kinds. Omitting them is more honest than labelling that zero measured.
@@ -409,6 +411,19 @@ export function buildPhysicsTelemetry(
       }
     }
 
+    if (includeElectrical) {
+      const drawn = engine.getSupplyCurrent(component.id);
+      if (drawn !== undefined && Number.isFinite(drawn)) {
+        telemetry.supplyCurrent = {
+          valueA: drawn,
+          reference: "supply",
+          direction: "positive-draw",
+          aggregation: "single-path",
+          provenance: engineProvenance("engine.getSupplyCurrent"),
+        };
+      }
+    }
+
     const packageThermal = engine.getThermalState(component.id);
     const temperatureC = packageThermal?.temperatureC
       ?? engine.getPartTemperature(component.id);
@@ -466,6 +481,7 @@ export function buildPhysicsTelemetry(
 
     if (
       telemetry.current ||
+      telemetry.supplyCurrent ||
       telemetry.power ||
       telemetry.temperature ||
       telemetry.stress ||
