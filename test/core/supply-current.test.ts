@@ -167,7 +167,7 @@ describe.each(ENGINES)("a chip's supply current and its output's sign (%s)", (wh
     check(circuit, { supply: 0.5 / (0.85 * 12), output: 0.1 });
   });
 
-  it("an unpowered chip draws nothing, which is known, not missing", () => {
+  it("a 555 under its power-on level draws no more than CTL's divider, and says so", () => {
     expect(solve(which, timer(1, true)).parts.u!.supplyCurrent!.valueA).toBeCloseTo(which === "core" ? 1 / 15_000 : 0, 9);
   });
 
@@ -213,13 +213,80 @@ describe.each(ENGINES)("a chip's supply current and its output's sign (%s)", (wh
 });
 
 describe("supply current where the solver has more to do", () => {
+  const bench = (volts: number, iLimit: number): SimComponent => ({ id: "v", kind: "bench_psu", pins: [{ id: "pos" }, { id: "neg" }], params: { voltage: volts, iLimit } });
+
+  /** The classic engine's worst disagreement with what its supply `through` carries, over 3 ms. */
+  function worstError(circuit: SimCircuit, through: string, others: readonly string[] = []): { error: number; seen: Set<number> } {
+    const engine = new SimEngine();
+    engine.load(circuit);
+    let error = 0;
+    const seen = new Set<number>();
+    for (let k = 0; k < 300; k++) {
+      engine.step(1e-5);
+      const elementI = engine.getElementI();
+      const drawn = Math.abs(elementI[through]!) - others.reduce((sum, id) => sum + elementI[id]!, 0);
+      error = Math.max(error, Math.abs(engine.getSupplyCurrent("u")! - drawn));
+      seen.add(engine.digitalState.u ? 1 : 0);
+    }
+    return { error, seen };
+  }
+
+  // Loaded, the chip pulls its supply under its power-on level; unloaded, the
+  // supply is back over it. The solve holds it off, so its draw is 0 although
+  // the voltages read as a powered chip's.
+  it("a 555 its supply cannot carry draws nothing while the solve holds it off (classic)", () => {
+    const circuit = board(
+      [source("v", 5), resistor("rs", 100), chip("u", "ne555"), resistor("load", 220)],
+      ["v.pos", "rs.a"],
+      ["rs.b", "u.8", "u.4"],
+      ["v.neg", "u.1", "u.2", "u.6", "load.b"],
+      ["u.3", "load.a"],
+    );
+    expect(worstError(circuit, "rs").error).toBeLessThan(1e-7);
+    // A step taken back shows the solution before it, held as it was.
+    const engine = new SimEngine();
+    engine.load(circuit);
+    for (let k = 0; k < 20; k++) engine.step(1e-5);
+    engine.restoreState(engine.saveState());
+    expect(engine.getSupplyCurrent("u")).toBe(0);
+  });
+
+  it("a 555 reads the output stage that was solved, not the one it has just switched to (classic)", () => {
+    const { error, seen } = worstError(astable(source("v", 5), 1e-8), "v", ["ra"]);
+    expect(seen.size, "both output levels were read").toBe(2);
+    expect(error).toBeLessThan(1e-7);
+  });
+
+  it.each<[string, SimCircuit, string]>([
+    ["a 7805 on a supply limited under its load", board(
+      [bench(9, 0.03), chip("u", "reg-7805"), resistor("load", 100)],
+      ["v.pos", "u.in"], ["v.neg", "u.gnd", "load.b"], ["u.out", "load.a"],
+    ), "v"],
+    ["a 7805 with no ground", board(
+      [source("v", 9), chip("u", "reg-7805"), resistor("load", 100)],
+      ["v.pos", "u.in"], ["v.neg", "load.b"], ["u.out", "load.a"],
+    ), "v"],
+    ["an LM317 without the headroom to start", board(
+      [source("v", 5), chip("u", "lm317"), resistor("r1", 240), resistor("r2", 720), resistor("load", 100)],
+      ["v.pos", "u.in"], ["v.neg", "r2.b", "load.b"], ["u.out", "r1.a", "load.a"], ["r1.b", "u.adj", "r2.a"],
+    ), "v"],
+  ])("%s is solved off, so it draws nothing (classic)", (_name, circuit, through) => {
+    expect(worstError(circuit, through).error).toBeLessThan(1e-7);
+  });
+
+  it("a 7805 with no load still draws its own current (classic)", () => {
+    const circuit = board([source("v", 9), chip("u", "reg-7805")], ["v.pos", "u.in"], ["v.neg", "u.gnd"]);
+    expect(worstError(circuit, "v").error).toBeLessThan(1e-7);
+    expect(solve("classic", circuit).parts.u!.supplyCurrent!.valueA).toBeCloseTo(6.5e-3, 6);
+  });
+
   /** A free-running 555 and its timing chain on `supply`, whose + pin feeds nothing else. */
-  const astable = (supply: SimComponent): SimCircuit => {
+  const astable = (supply: SimComponent, capacitance = 1e-7): SimCircuit => {
     const plus = `${supply.id}.${supply.pins[0]!.id}`;
     const minus = `${supply.id}.${supply.pins[1]!.id}`;
     return board(
       [supply, chip("u", "ne555"), resistor("ra", 1000), resistor("rb", 10_000), resistor("load", 470),
-        { id: "c", kind: "capacitor", pins: [{ id: "a" }, { id: "b" }], params: { capacitance: 1e-7 } }],
+        { id: "c", kind: "capacitor", pins: [{ id: "a" }, { id: "b" }], params: { capacitance } }],
       [plus, "u.8", "u.4", "ra.a"],
       [minus, "u.1", "c.b", "load.b"],
       ["ra.b", "u.7", "rb.a"],
@@ -247,7 +314,20 @@ describe("supply current where the solver has more to do", () => {
     expect(levels.size, "both output levels were read").toBe(2);
   });
 
-  it("reading it changes nothing, and a reload never offers a stale one", () => {
+  it.each(ENGINES)("a reload gives the new board's figure (%s)", (which) => {
+    const engine = which === "core" ? new CoreEngine() : new SimEngine();
+    const run = (seconds: number) => {
+      if (engine instanceof CoreEngine) engine.advance(seconds);
+      else for (let k = 0; k < 10; k++) engine.step(1e-4);
+      return engine.getSupplyCurrent("u")!;
+    };
+    engine.load(timer(5, false));
+    expect(run(1e-3)).toBeCloseTo(which === "core" ? 3e-3 : 2.667e-3, 5);
+    engine.load(timer(15, false));
+    expect(run(2e-3)).toBeCloseTo(which === "core" ? 10e-3 : 9e-3, 5);
+  });
+
+  it("reading it changes nothing", () => {
     const circuit = astable(source("v", 5));
     const [asked, silent] = [new CoreEngine(), new CoreEngine()];
     for (const core of [asked, silent]) core.load(circuit);

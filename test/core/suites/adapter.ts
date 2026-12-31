@@ -520,6 +520,11 @@ export class SimEngine implements EngineReadout {
     return this._coreEngine("getIcState").getIcState(componentId);
   }
 
+  /** What a chip draws from its supply, which buildPhysicsTelemetry reads; both engines have it. */
+  getSupplyCurrent(componentId: string): number | undefined {
+    return this._coreEngine("getSupplyCurrent").getSupplyCurrent(componentId);
+  }
+
   // ---- Thermal, failures and PTCs (W1g): CoreEngine only (W1g Q5) ---------
 
   /** Classic `SimEngine.getPtcTripped()`, for wave3-protection's `ptc_fuse` cases. */

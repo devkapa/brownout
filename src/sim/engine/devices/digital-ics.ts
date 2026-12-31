@@ -485,7 +485,7 @@ export const ne555Model: DeviceModel = {
     else if (vTrig < vLower) outHigh = true;
     else if (vThr  > vUpper) outHigh = false;
 
-    ctx.state.ne555s.set(comp.id, { outHigh });
+    ctx.state.ne555s.set(comp.id, { outHigh, solvedHigh: prev.outHigh });
     ctx.setDigitalState(comp.id, outHigh ? 1 : 0);
   },
   updateCurrent: (ctx, comp, x) => {
@@ -512,8 +512,9 @@ export const ne555Model: DeviceModel = {
   supplyCurrent: (ctx, comp, x) => {
     const power = ctx.icPowerInfo(comp, x);
     if (!power.powered) return 0;
-    const { outHigh } = ctx.state.ne555s.get(comp.id) ?? { outHigh: true };
-    const { fraction, rOhm } = ne555OutputStage(outHigh, power.vSupply);
+    // In the step that switches, x still belongs to the level it left.
+    const latch = ctx.state.ne555s.get(comp.id);
+    const { fraction, rOhm } = ne555OutputStage(latch?.solvedHigh ?? latch?.outHigh ?? true, power.vSupply);
     return fraction / rOhm * (ctx.vAt(x, ctx.pinNode(comp.id, "8")) - ctx.vAt(x, ctx.pinNode(comp.id, "3")));
   },
   acStamp: (ctx, comp, ac, _omega) => {

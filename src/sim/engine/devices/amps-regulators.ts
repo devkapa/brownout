@@ -364,10 +364,11 @@ function publishRegulatorBranchCurrent(
 /** What a three-terminal regulator takes in at IN: the load it passes and its own current. */
 function regulatorSupplyCurrent(ctx: DeviceContext, comp: DeviceComponent, x: Float64Array): number {
   const row = ctx.vsrcRow(comp.id);
-  if (row === undefined) return 0;
-  const off = ctx.state.thermalDevices.get(comp.id)?.thermalShutdown === true
-    || (ctx.state.icState.get(comp.id) ?? defaultIcState(comp.kind)).reg === 3;
-  return (off ? 0 : regulatorQuiescentCurrent(comp)) - (x[row] ?? 0);
+  const branch = row === undefined ? 0 : x[row] ?? 0;
+  // The solve picks OFF for itself and need not commit it. OFF's branch row is
+  // i = 0 and nothing else, so it solves to exactly 0; a regulator that is on
+  // at least feeds its output node's shunt to ground.
+  return branch === 0 ? 0 : regulatorQuiescentCurrent(comp) - branch;
 }
 
 /**
