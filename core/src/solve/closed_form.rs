@@ -188,6 +188,41 @@ impl Face {
     }
 }
 
+impl Partition {
+    /// When a node of this partition meets a root found at `t`, with `vc`
+    /// going `up` there, scheduled from `now`.
+    ///
+    /// The kernel takes no event within `CROSSING_ACCEPT_EPS` of the instant
+    /// it is at. A root that close is one of two things. It is the echo of the
+    /// landing just made, when the parts it switched turn `vc` round at once:
+    /// the way back over the same reference, the other way, which is let go.
+    /// Or it is a crossing of its own that something at this instant stands
+    /// just ahead of, a second chip's reference a few nV past the first one's
+    /// or a re-aim of another node. Dropped, it would not come again: the node
+    /// is past it from then on, and a chip that waits for it waits for ever.
+    /// It lands at the first instant the kernel takes.
+    ///
+    /// On a draining cell's coupled path (`held`) the echo lands too: a root
+    /// at the instant there may be a crossing the solve put back. The path is
+    /// the rail's model between solves, and the solve a landing causes stands
+    /// off it (the draws held on their lines, the drain line held straight).
+    /// On SHIPV-E's `ctr` board (a 555 clocking a 74HC74 on a 0.5 ohm, 2e-5 Ah
+    /// cell) the solve at a crossing stood 1.5e-9 V off the path, stepping the
+    /// 2/3 threshold back 1.0e-9 V across the node landed a nudge past it, and
+    /// the re-aim's root came 9.3e-16 s on: dropped, the flip waited 47 us for
+    /// the next solve (103 tau_w0 at 1 ms hosts, before R121 too). Solving the
+    /// rail before every crossing on the path (as a CC rail capacitor's
+    /// segment does) cured it too but cost the battery SAP-1 5.5 % of its
+    /// instructions (CAD-3).
+    fn due(&self, t: f64, now: f64, up: bool, held: bool) -> Option<f64> {
+        if accepts_crossing(t, now) {
+            return Some(t);
+        }
+        let echo = !held && self.landed.is_some_and(|(at, was_up)| at == now && was_up != up);
+        (t >= now && !echo).then(|| (now + crate::kernel::CROSSING_ACCEPT_EPS).next_up())
+    }
+}
+
 /// The reference a scheduled crossing lands against when it is CTL's own
 /// trajectory: `share * V(control) + base`, `nudge` past it in the crossing's
 /// direction. Kept as the trajectory, not its value, because the crossing is
@@ -423,6 +458,10 @@ struct Partition {
     cross_dth: f64,
     /// The scheduled crossing's reference, when CTL's trajectory is.
     cross_control: Option<ControlRef>,
+    /// The way `vc` goes at the scheduled crossing, `true` up.
+    cross_up: bool,
+    /// The last landing: when, and [`Self::cross_up`] then.
+    landed: Option<(f64, bool)>,
     /// Its nodes watched against a moving CTL; load-time wiring, as `watches`.
     controls: Vec<ControlWatch>,
     /// A hub partition holding a pin of an IC on the rail (ruling R8 (a)):
@@ -533,6 +572,8 @@ struct PartitionSnapshot {
     ramp: Option<Rc<RampDrive>>,
     cross_dth: f64,
     cross_control: Option<ControlRef>,
+    cross_up: bool,
+    landed: Option<(f64, bool)>,
     aim_dx: Vec<f64>,
     aim_di: f64,
     aim_du: f64,
@@ -743,6 +784,8 @@ impl ClosedFormSolver {
                 ramp: None,
                 cross_dth: 0.0,
                 cross_control: None,
+                cross_up: false,
+                landed: None,
                 controls: Vec::new(),
                 curved: false,
                 aim_dx: Vec::new(),
@@ -1082,9 +1125,10 @@ impl ClosedFormSolver {
             let moving = self.control_crossing(slot, now, voltages).filter(|c| plain.is_none_or(|t| c.0 < t));
             let part = &mut self.parts[slot];
             let crossing = match moving {
-                Some((t, local, control)) => {
+                Some((t, local, control, up)) => {
                     part.cross_local = local;
                     part.cross_control = Some(control);
+                    part.cross_up = up;
                     part.cross_dth = 0.0;
                     Some(t)
                 }
@@ -1119,9 +1163,9 @@ impl ClosedFormSolver {
     /// CTL it is watched against: `(t, local, reference)`. Both trajectories
     /// are read from the instant they were last aimed at, the same for both
     /// ([`Self::add_control_peers`]).
-    fn control_crossing(&self, slot: usize, now: f64, voltages: &[f64]) -> Option<(f64, usize, ControlRef)> {
+    fn control_crossing(&self, slot: usize, now: f64, voltages: &[f64]) -> Option<(f64, usize, ControlRef, bool)> {
         let part = &self.parts[slot];
-        let mut best: Option<(f64, usize, ControlRef)> = None;
+        let mut best: Option<(f64, usize, ControlRef, bool)> = None;
         let mut terms: Vec<(f64, rails::Basis)> = Vec::new();
         for w in &part.controls {
             let Some(other) = self.slot(w.control.0).map(|s| &self.parts[s]).filter(|o| o.seg.is_some()) else { continue };
@@ -1174,18 +1218,12 @@ impl ClosedFormSolver {
                     _ => rails::ExpSum { c0, terms: &terms }.first_crossing_until(rising, within),
                 };
                 let Some(tau) = tau else { continue };
-                let mut t = part.seg_t0 + tau;
-                if !accepts_crossing(t, now) {
-                    // As `schedule_driven_crossing`: a root at the instant on
-                    // a draining cell's coupled path lands, not drops.
-                    if !(drive.is_some_and(|d| d.held) && t >= now) {
-                        continue;
-                    }
-                    t = (now + crate::kernel::CROSSING_ACCEPT_EPS).next_up();
-                }
+                let held = drive.is_some_and(|d| d.held);
+                let up = rising == (part.dx()[w.local] >= 0.0);
+                let Some(t) = part.due(part.seg_t0 + tau, now, up, held) else { continue };
                 if best.is_none_or(|(bt, ..)| t < bt) {
                     let nudge = if rising { level.max(CROSS_NUDGE_V) } else { -level.max(CROSS_NUDGE_V) };
-                    best = Some((t, w.local, ControlRef { control: w.control, share: w.share, base, nudge }));
+                    best = Some((t, w.local, ControlRef { control: w.control, share: w.share, base, nudge }, up));
                 }
             }
             let mut take = |c0: f64, terms: &[(f64, rails::Basis)], rising: bool, landed: bool| {
@@ -1196,7 +1234,7 @@ impl ClosedFormSolver {
                 }
                 let at = |part: &Partition, local: usize| Self::node_at(part, local, t).expect("both have a segment");
                 let nudge = if landed { ne555::CTL_POWER_ON_V + CROSS_NUDGE_V } else { at(part, w.local) - w.share * at(other, w.control.1) - base };
-                best = Some((t, w.local, ControlRef { control: w.control, share: w.share, base, nudge }));
+                best = Some((t, w.local, ControlRef { control: w.control, share: w.share, base, nudge }, rising == (part.dx()[w.local] >= 0.0)));
             };
             // A reset waits while CTL stands near pin 1 (`CTL_POWER_ON_V`): it
             // is due where THR stands that far above it.
@@ -1320,6 +1358,7 @@ impl ClosedFormSolver {
         part.cross_local = due.local;
         part.cross_v = if short < 0.0 { node_v } else { land };
         part.cross_dth = due.dth;
+        part.cross_up = rising == (part.dx()[due.local] >= 0.0);
         part.cross_control = None;
         true
     }
@@ -1688,6 +1727,7 @@ impl ClosedFormSolver {
         };
         let part = &mut self.parts[slot];
         part.crossings_hit += 1;
+        part.landed = Some((now, part.cross_up));
         let seg = part.seg.as_ref().expect("a Crossing was only ever scheduled after a segment existed");
         let mut vc = vc_of(part, now);
         // Land exactly past the threshold on the crossing node (this
@@ -2156,6 +2196,8 @@ impl ClosedFormSolver {
             ramp: part.ramp.clone(),
             cross_dth: part.cross_dth,
             cross_control: part.cross_control,
+            cross_up: part.cross_up,
+            landed: part.landed,
             aim_dx: part.aim_dx.clone(),
             aim_di: part.aim_di,
             aim_du: part.aim_du,
@@ -2181,6 +2223,8 @@ impl ClosedFormSolver {
         part.ramp = s.ramp;
         part.cross_dth = s.cross_dth;
         part.cross_control = s.cross_control;
+        part.cross_up = s.cross_up;
+        part.landed = s.landed;
         part.aim_dx = s.aim_dx;
         part.aim_di = s.aim_di;
         part.aim_du = s.aim_du;
@@ -2699,7 +2743,7 @@ impl ClosedFormSolver {
         }
         let seg = part.seg.as_ref()?;
         let (inf, v0, t0) = (part.seg_inf, part.seg_vc0, part.seg_t0);
-        let mut best: Option<(f64, usize, f64)> = None; // (t, local, threshold+nudge)
+        let mut best: Option<(f64, usize, f64, bool)> = None; // (t, local, threshold+nudge)
         let seg_x0 = if seg.hub.is_some() { &part.aim_x0[..] } else { &seg.x0[..] };
         let seg_dx = part.dx();
         for (&local, watchers) in &part.watches {
@@ -2721,20 +2765,19 @@ impl ClosedFormSolver {
                     if !(ratio > 0.0 && ratio < 1.0) {
                         continue;
                     }
-                    let t = t0 + ratio.ln() / f;
-                    if !accepts_crossing(t, now) {
-                        continue;
-                    }
+                    let up = th.rising == (dx >= 0.0);
+                    let Some(t) = part.due(t0 + ratio.ln() / f, now, up, false) else { continue };
                     let nudged = th.value + if th.rising { CROSS_NUDGE_V } else { -CROSS_NUDGE_V };
-                    if best.is_none_or(|(bt, _, _)| t < bt) {
-                        best = Some((t, local, nudged));
+                    if best.is_none_or(|(bt, ..)| t < bt) {
+                        best = Some((t, local, nudged, up));
                     }
                 }
             }
         }
-        let (t, local, cross_v) = best?;
+        let (t, local, cross_v, up) = best?;
         part.cross_local = local;
         part.cross_v = cross_v;
+        part.cross_up = up;
         part.cross_dth = 0.0;
         Some(t)
     }
@@ -2805,7 +2848,7 @@ impl ClosedFormSolver {
             at_rail[node] = a + s * d.u_a;
             stepped[node] = a + s * (d.u_a + step);
         }
-        let mut best: Option<(f64, usize, f64, f64)> = None; // (t, local, threshold+nudge at the aim, its rail slope)
+        let mut best: Option<(f64, usize, f64, f64, bool)> = None; // (t, local, threshold+nudge at the aim, its rail slope, `cross_up`)
         let seg_dx = part.dx();
         for (&local, watchers) in &part.watches {
             let dx = seg_dx[local];
@@ -2852,42 +2895,21 @@ impl ClosedFormSolver {
                         }
                     };
                     let Some(tau) = root else { continue };
-                    let mut t = t0 + tau;
-                    if !accepts_crossing(t, now) {
-                        // On a draining cell's coupled path a root at the
-                        // instant itself is a crossing the solve there put
-                        // back: the path is the rail's model between solves,
-                        // and the solve a landing causes stands off it (the
-                        // draws held on their lines, the drain line held
-                        // straight). On SHIPV-E's `ctr` board (a 555 clocking
-                        // a 74HC74 on a 0.5 ohm, 2e-5 Ah cell) the solve at a
-                        // crossing stood 1.5e-9 V off the path, stepping the
-                        // 2/3 threshold back 1.0e-9 V across the node landed
-                        // a nudge past it, and the re-aim's root came 9.3e-16
-                        // s on: dropped, the flip waited 47 us for the next
-                        // solve (103 tau_w0 at 1 ms hosts, before R121 too).
-                        // It lands at the first instant the kernel accepts.
-                        // Solving the rail before every crossing on the path
-                        // (as a CC rail capacitor's segment does) cured it too
-                        // but cost the battery SAP-1 5.5 % of its
-                        // instructions (CAD-3).
-                        if !(d.held && t >= now) {
-                            continue;
-                        }
-                        t = (now + crate::kernel::CROSSING_ACCEPT_EPS).next_up();
-                    }
+                    let up = th.rising == (dx >= 0.0);
+                    let Some(t) = part.due(t0 + tau, now, up, d.held) else { continue };
                     let nudged = th.value + if th.rising { CROSS_NUDGE_V } else { -CROSS_NUDGE_V };
                     if best.is_none_or(|(bt, ..)| t < bt) {
-                        best = Some((t, local, nudged, dth));
+                        best = Some((t, local, nudged, dth, up));
                     }
                 }
             }
         }
         DRIVEN_SCRATCH.with(|c| *c.borrow_mut() = (at_rail, stepped));
         DRIVEN_TERMS.with(|c| *c.borrow_mut() = terms);
-        let (t, local, cross_v, dth) = best?;
+        let (t, local, cross_v, dth, up) = best?;
         part.cross_local = local;
         part.cross_v = cross_v;
+        part.cross_up = up;
         part.cross_dth = dth;
         Some(t)
     }
@@ -2914,7 +2936,7 @@ impl ClosedFormSolver {
         let (inf, v0, t0) = (part.seg_inf, part.seg_vc0, part.seg_t0);
         let m = d.modes[0];
         let horizon = (2.0 * rails::RAIL_DRIFT_V / m.s.abs()).max(1e-14);
-        let mut best: Option<(f64, usize, f64)> = None;
+        let mut best: Option<(f64, usize, f64, bool)> = None;
         let seg_dx = part.dx();
         for (&local, watchers) in &part.watches {
             let (dx, sx) = (seg_dx[local], part.dxdu(h, local, v0));
@@ -2925,20 +2947,19 @@ impl ClosedFormSolver {
             for (_, thresholds) in watchers {
                 for th in thresholds(voltages) {
                     let Some(tau) = rails::line_crossing(x_a + dx * inf - th.value, dx * (v0 - inf), sx * m.s, dx * m.w, f, th.rising, horizon) else { continue };
-                    let t = t0 + tau;
-                    if !accepts_crossing(t, now) {
-                        continue;
-                    }
+                    let up = th.rising == (dx >= 0.0);
+                    let Some(t) = part.due(t0 + tau, now, up, false) else { continue };
                     let nudged = th.value + if th.rising { CROSS_NUDGE_V } else { -CROSS_NUDGE_V };
-                    if best.is_none_or(|(bt, _, _)| t < bt) {
-                        best = Some((t, local, nudged));
+                    if best.is_none_or(|(bt, ..)| t < bt) {
+                        best = Some((t, local, nudged, up));
                     }
                 }
             }
         }
-        let (t, local, cross_v) = best?;
+        let (t, local, cross_v, up) = best?;
         part.cross_local = local;
         part.cross_v = cross_v;
+        part.cross_up = up;
         part.cross_dth = 0.0;
         Some(t)
     }
@@ -2954,7 +2975,7 @@ impl ClosedFormSolver {
         let r = part.ramp.as_ref()?;
         let (f, inf, v0, t0) = (part.seg_f, part.seg_inf, part.seg_vc0, part.seg_t0);
         let horizon = r.end - t0;
-        let mut best: Option<(f64, usize, f64)> = None;
+        let mut best: Option<(f64, usize, f64, bool)> = None;
         for (&local, watchers) in &part.watches {
             let (x0, dx, rx) = (seg.x0[local], seg.dx[local], r.rate_x[local]);
             if dx == 0.0 && rx == 0.0 {
@@ -2963,20 +2984,19 @@ impl ClosedFormSolver {
             for (_, thresholds) in watchers {
                 for th in thresholds(voltages) {
                     let Some(tau) = rails::ramp_crossing(x0 + dx * inf - th.value, dx * (v0 - inf), rx, dx * r.w, f, th.rising, horizon) else { continue };
-                    let t = t0 + tau;
-                    if !accepts_crossing(t, now) {
-                        continue;
-                    }
+                    let up = th.rising == (dx >= 0.0);
+                    let Some(t) = part.due(t0 + tau, now, up, false) else { continue };
                     let nudged = th.value + if th.rising { CROSS_NUDGE_V } else { -CROSS_NUDGE_V };
-                    if best.is_none_or(|(bt, _, _)| t < bt) {
-                        best = Some((t, local, nudged));
+                    if best.is_none_or(|(bt, ..)| t < bt) {
+                        best = Some((t, local, nudged, up));
                     }
                 }
             }
         }
-        let (t, local, cross_v) = best?;
+        let (t, local, cross_v, up) = best?;
         part.cross_local = local;
         part.cross_v = cross_v;
+        part.cross_up = up;
         part.cross_dth = 0.0;
         Some(t)
     }
@@ -4659,6 +4679,8 @@ impl crate::snapshot::HeapBytes for Partition {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.ramp, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.cross_dth, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.cross_control, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.cross_up, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.landed, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.controls, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.curved, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.aim_dx, w); }
@@ -4700,6 +4722,8 @@ impl crate::snapshot::HeapBytes for PartitionSnapshot {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.ramp, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.cross_dth, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.cross_control, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.cross_up, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.landed, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.aim_dx, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.aim_di, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.aim_du, w); }
