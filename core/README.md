@@ -4633,6 +4633,11 @@ test/core/sine-read-by-chips.test.ts holds the core to the table.
       datum (riding on a divider) is a branch of its partition instead, which
       the ordinary stepper takes with no such search: in long frames an edge
       there can come late or be missed.
+    - **Open.** With THR over CTL, the 1 uV that TRIG lands past its
+      reference holds the answer only for the chip whose watch it is, and
+      only while TRIG moves slowly. A second 555 on the same TRIG and CTL
+      signal, or a TRIG faster than about 1 V/us, can still have the two
+      answers switch each other until the solve gives up (`-7`).
     - **One partition.** CTL and a TRIG or THR that would each be stepped in a
       partition of its own (one on the rail and one not, a diode in the timing
       path) are joined into one (`build_joined`) and searched like the ones

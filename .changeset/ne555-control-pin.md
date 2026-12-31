@@ -11,4 +11,9 @@ What changes on an existing circuit:
 - With nothing on CTL the timing is the same as before. With only a bypass capacitor it is the same once the capacitor has charged (about 0.1 ms for 10 nF); the first pulse after power-on can move by up to that much. The output is high from power-on until the timing capacitor first reaches CTL, as before. A timing capacitor with so much series resistance that more than 0.1 V drops across it as it charges (20 ohm at 5 mA) can stop the simulation beside a CTL capacitor. A capacitor with a leakage resistance lowers CTL by its share (0.03 % for 10 Mohm) and the edges move with it.
 - Any chip powered from a signal generator's ramp now starts and stops driving at the instant the ramp crosses its supply limits, whatever frames the engine is advanced in. A long frame could carry its output on past that instant (0.38 V on a capacitor in the worst board measured).
 
+Known limits, both on a signal generator that moves CTL, and both ending in a failed advance (code -7, which the facade reports as `mid-run: livelock`) rather than a wrong edge:
+
+- Two 555s that share the TRIG net and the CTL signal can stop when one of them has THR above CTL as TRIG crosses half of CTL.
+- A single 555 can stop there too when TRIG crosses faster than about 1 V/us, which takes a signal in the megahertz.
+
 The classic engine is unchanged: it does not model the pin.
