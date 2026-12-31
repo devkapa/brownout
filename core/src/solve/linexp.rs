@@ -357,6 +357,13 @@ impl ExactSys {
         sys
     }
 
+    /// The angular frequencies the system rings at, fastest first.
+    pub(super) fn rings(&self) -> Vec<f64> {
+        let mut rings = self.modal.as_ref().map_or_else(Vec::new, |md| md.frequencies());
+        rings.sort_by(|a, b| b.total_cmp(a));
+        rings
+    }
+
     /// The unknowns at zero states and the forcing `b(t)` at `bnd`.
     fn instant(&self, shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, bnd: &Bnd, ideal: &[Option<usize>]) -> Option<(Vec<f64>, Vec<f64>)> {
         let (mut mat, mut y) = (vec![0.0; self.big * self.big], vec![0.0; self.big]);
@@ -430,7 +437,7 @@ impl ExactSys {
 }
 
 /// Every boundary node a stamp of the partition reads.
-fn boundary_nodes(shape: &DynShape, bnd: &Bnd) -> Vec<usize> {
+pub(super) fn boundary_nodes(shape: &DynShape, bnd: &Bnd) -> Vec<usize> {
     let mut out: Vec<usize> = Vec::new();
     let mut add = |p: &DynPin| {
         if bnd.local(p).is_none() && !out.contains(&p.node) {

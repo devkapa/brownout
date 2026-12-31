@@ -504,6 +504,9 @@ pub struct IcEvaluator {
     /// again. Empty outside a window: load settling keeps the pass cap
     /// alone.
     latch_flips: Vec<(u32, bool)>,
+    /// What each 555 with a wired CTL that changed its mind in this instant
+    /// last drove ([`digital::ne555::undecided`]).
+    ctl_drives: Vec<(u32, bool)>,
     /// Whether a 555 in the open window flipped back.
     latch_loop: bool,
     /// Scratch for one evaluation's pin reads.
@@ -569,6 +572,7 @@ impl IcEvaluator {
             journaling: false,
             journal: Vec::new(),
             latch_flips: Vec::new(),
+            ctl_drives: Vec::new(),
             latch_loop: false,
             levels: Vec::new(),
             results: Vec::new(),
@@ -626,6 +630,7 @@ impl IcEvaluator {
         self.journal.clear();
         self.journaling = false;
         self.latch_flips.clear();
+        self.ctl_drives.clear();
         self.latch_loop = false;
     }
 
@@ -662,7 +667,35 @@ impl IcEvaluator {
         // branch does its own power gate rather than sharing the one below.
         if let Family::Ne555(state) = &mut entry.family {
             let stored = state.out_high;
-            let result = digital::ne555::evaluate(ic, state, voltages, acting_on_edges, hold);
+            let mut result = digital::ne555::evaluate(ic, state, voltages, acting_on_edges, hold);
+            if let (true, Some(drive)) = (ic.ctl, &mut result) {
+                // A reset too near a CTL that has yet to charge waits, here
+                // and in a load's frozen passes alike.
+                if stored && !*drive && digital::ne555::reset_waits(ic, voltages) {
+                    *drive = true;
+                    if acting_on_edges {
+                        state.out_high = true;
+                    }
+                }
+                let last = self.ctl_drives.iter_mut().find(|d| d.0 == at as u32);
+                let hold = match &last {
+                    // Power-on, before CTL's capacitor has any charge.
+                    _ if *drive != stored && digital::ne555::unreferenced(ic, voltages) => Some(stored),
+                    // One change of mind per instant on so little.
+                    Some(last) => (*drive != last.1).then_some(last.1),
+                    None => None,
+                };
+                if let Some(held) = hold.filter(|_| digital::ne555::undecided(ic, *drive, voltages)) {
+                    *drive = held;
+                    if acting_on_edges {
+                        state.out_high = held;
+                    }
+                } else if let Some(last) = last {
+                    last.1 = *drive;
+                } else if self.journaling && *drive != stored {
+                    self.ctl_drives.push((at as u32, *drive));
+                }
+            }
             #[cfg(test)]
             crate::solve::stepped::e2log(|| {
                 let g = voltages[ic.gnd.node];
@@ -2275,6 +2308,7 @@ impl DeviceEvaluator for IcEvaluator {
     fn begin_instant(&mut self) -> Box<dyn std::any::Any> {
         assert!(!self.journaling && self.journal.is_empty(), "rollback windows do not nest");
         self.journaling = true;
+        self.ctl_drives.clear();
         Box::new(())
     }
 
@@ -2299,6 +2333,7 @@ impl DeviceEvaluator for IcEvaluator {
         self.journal.clear();
         self.journaling = false;
         self.latch_flips.clear();
+        self.ctl_drives.clear();
         self.latch_loop = false;
     }
 
@@ -2308,6 +2343,7 @@ impl DeviceEvaluator for IcEvaluator {
 
     fn new_latch_baseline(&mut self) {
         self.latch_flips.clear();
+        self.ctl_drives.clear();
     }
 
     /// W6A2e: a 555 (its flip-flop) or a part with Schmitt inputs (their
@@ -5108,6 +5144,7 @@ impl crate::snapshot::HeapBytes for IcEvaluator {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.journaling, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.journal, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.latch_flips, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.ctl_drives, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.latch_loop, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.levels, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.results, w); }

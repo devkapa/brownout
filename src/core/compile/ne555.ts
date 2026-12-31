@@ -23,18 +23,30 @@
  * fixed 20 Ω, NE555 point 7) and no propagation delay (decision 7). Forcing
  * them keeps a later reader from mistaking them for the OUT stage.
  *
- * BLOB is `[slotBase, 0 x 6]` — one digital slot, keyed by the bare
- * component id (classic's `digitalState[id]`, DI:250), and six always-zero
- * pin flags (`FLOATING_INPUT` never applies: classic's 555 stamps no
+ * BLOB is `[slotBase, 0 0 0 cv 0 0]` — one digital slot, keyed by the bare
+ * component id (classic's `digitalState[id]`, DI:250), and six pin flags,
+ * all zero but CV's (`FLOATING_INPUT` never applies: classic's 555 stamps no
  * floating pull; `OPEN_COLLECTOR` never applies: DIS is its own driver
- * stage, not a released-HIGH logic output). Slot allocation itself is
+ * stage, not a released-HIGH logic output). CV's is `controlWired` when any
+ * other pin shares CTL's net: the core then reads both comparator references
+ * off the pin (THR at V(5), TRIG at half of it, above pin 1). With CTL alone
+ * on its net they are 1/3 and 2/3 of the supply, the same voltages with
+ * nothing to solve for. Slot allocation itself is
  * compile/index.ts's job, exactly as for the W1d register/memory ICs.
+ *
+ * THE LADDER is two `resistor` records after the 555's: 5 kohm pin 8 to pin
+ * 5, 10 kohm pin 5 to pin 1. TI SLFS022K (rev. March 2026), section 6.2, page
+ * 10, draws three equal resistors from VCC to GND with CONT at the upper tap,
+ * and section 4, page 3, gives CONT as 2/3 VCC; their value, 5 kohm each, is
+ * from Philips NE/SA/SE555 (31 August 1994), page 347, equivalent schematic,
+ * R7 to R9. CTL so reads 2/3 VCC behind 3.33 kohm, and the supply gives the
+ * ladder VCC / 15 kohm. Classic models neither.
  */
 
 import type { SimCircuit } from "../../sim/engine/sim-engine.js";
 import { supplyPinsForComponent } from "../../sim/engine/sim-engine.js";
 import type { ProgramPinInput } from "../format.js";
-import { CORE_IC_PARAM } from "../kinds.js";
+import { CORE_IC_PARAM, CORE_IC_PIN_CONTROL_WIRED } from "../kinds.js";
 import { icBaseParams } from "./ics.js";
 import { pinByIdOrGround } from "./passives.js";
 import type { CoreNodeBuild } from "./topology.js";
@@ -46,8 +58,10 @@ export type Ne555CompileResult =
       ok: true;
       pins: readonly ProgramPinInput[];
       params: readonly number[];
-      /** Six always-zero flags — logic pins TRIG, OUT, RST, CV, THR, DIS, in that order. */
+      /** Six flags — logic pins TRIG, OUT, RST, CV, THR, DIS, in that order; only CV's is ever set. */
       pinFlags: readonly number[];
+      /** The internal ladder's two resistors, as `resistor` records. */
+      ladder: ReadonlyArray<{ readonly pins: readonly [ProgramPinInput, ProgramPinInput]; readonly ohms: number }>;
       /** One digital slot, keyed by the bare component id (classic's `digitalState[id]`). */
       digitalSlotKeys: readonly string[];
     }
@@ -55,6 +69,10 @@ export type Ne555CompileResult =
 
 /** The IC layout's pin order (README's NE555 record: `8` vcc, `1` gnd, then `2 3 4 5 6 7`). */
 const NE555_PIN_IDS = ["8", "1", "2", "3", "4", "5", "6", "7"] as const;
+
+/** The ladder from VCC to CTL and from CTL to GND, ohms (this file's header). */
+const LADDER_TOP_OHM = 5_000;
+const LADDER_BOTTOM_OHM = 10_000;
 
 export function compileNe555(
   built: CoreNodeBuild,
@@ -79,11 +97,22 @@ export function compileNe555(
   params[CORE_IC_PARAM.ioMax] = 0;
   params[CORE_IC_PARAM.delay] = 0;
 
+  // Counted on the net itself: `open` answers a different question (whether an input there is driven), and a net
+  // holding CTL and a capacitor is one the reference moves with either way.
+  const ctlNet = built.nets.find((net) => net.pins.some(([id, pin]) => id === component.id && pin === "5"));
+  const wired = (ctlNet?.pins.length ?? 0) > 1;
+  const end = (pin: ProgramPinInput): ProgramPinInput => ({ ...pin, open: false, openHigh: false });
+  const [vcc, gnd, cv] = [end(pins[0]!), end(pins[1]!), end(pins[5]!)];
+
   return {
     ok: true,
     pins,
     params,
-    pinFlags: [0, 0, 0, 0, 0, 0],
+    pinFlags: [0, 0, 0, wired ? CORE_IC_PIN_CONTROL_WIRED : 0, 0, 0],
+    ladder: [
+      { pins: [vcc, cv], ohms: LADDER_TOP_OHM },
+      { pins: [cv, gnd], ohms: LADDER_BOTTOM_OHM },
+    ],
     digitalSlotKeys: [component.id],
   };
 }

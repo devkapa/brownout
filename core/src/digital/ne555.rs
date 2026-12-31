@@ -10,6 +10,7 @@ use super::power::{ic_power_held, IcPower, PowerHold};
 use super::IcRecord;
 use crate::drivers::{Driver, DriverStage};
 use crate::events::Mode;
+use crate::solve::closed_form::CROSS_NUDGE_V;
 use crate::solve::Threshold;
 
 /// Logic indices into `IcRecord::logic` (core/README.md, "NE555 record").
@@ -40,14 +41,118 @@ impl Ne555State {
     }
 }
 
+/// The comparator references `(vLower, vUpper)` above pin 1 (NE555 point 3).
+///
+/// TI SLFS022K (rev. March 2026), section 4, page 3: CONT "controls comparator
+/// thresholds, outputs 2/3 x VCC", THRES resets above CONT and TRIG sets below
+/// half of CONT; section 6.2, page 10, draws the three equal resistors from
+/// VCC to GND that make both references. Their value, 5 kohm each, is Philips
+/// NE/SA/SE555 (31 August 1994), page 347, equivalent schematic, R7 to R9. The
+/// compiler stamps that ladder as two resistor records
+/// (`src/core/compile/ne555.ts`: 5 kohm pin 8 to pin 5, 10 kohm pin 5 to pin
+/// 1), so with anything else on the pin's net (`ic.ctl`) the references are
+/// the pin's own solved voltage and half of it. With nothing on it the pin
+/// is the ladder's own tap, which the two thirds are exactly: no node moves
+/// them but the supply's, and the timing partition keeps its closed form.
+pub fn references(ic: &IcRecord, voltages: &[f64], vs: f64) -> (f64, f64) {
+    if ic.ctl {
+        let v_upper = voltages[ic.logic[CV].node] - voltages[ic.reference()];
+        (0.5 * v_upper, v_upper)
+    } else {
+        ((1.0 / 3.0) * vs, (2.0 / 3.0) * vs)
+    }
+}
+
+/// Below this overdrive (volts) a comparator beside a wired CTL is not asked
+/// to change its mind twice at one instant. A stepped partition publishes an
+/// instant's voltages a [`crate::solve::stepped::SEED_H`] step on, so where a
+/// timing capacitor and CTL's stand on one another (a power-on with both
+/// empty) the flip-flop's own DIS decides, through that picosecond of charge,
+/// which is ahead: it would set and reset for ever on microvolts no capacitor
+/// moved by. The flip holds, and the next step reads the capacitors
+/// themselves. A real chip's comparator offset is a few times this.
+///
+/// The same resolution holds for as long as CTL's capacitor holds the pin at
+/// 0 V ([`unreferenced`]), beside a timing capacitor as empty: the flip-flop
+/// keeps the state it has until the pin is this far past
+/// ([`overdrive_reach`]).
+pub const CTL_RESOLUTION_V: f64 = 1e-3;
+
+/// While a wired CTL stands under this (volts above pin 1), THR resets the
+/// chip only from this far above it. At power-on CTL's capacitor holds the
+/// pin at 0 V and the timing capacitor's ESR holds THR some millivolts over
+/// it (2.5 mV for 1 ohm behind 2 kohm on 5 V). Taken at its word that is a
+/// reset; the chip's own DIS then takes the current away and with it the
+/// millivolts, which sets it again, at the same instant for as long as the
+/// ESR's drop is over half of CTL. No 555 is fast enough to make that pulse,
+/// and a counter behind it would count it. Nor could it compare there: the
+/// upper comparator's inputs are NPN Darlingtons (Philips NE/SA/SE555, 31
+/// August 1994, page 347, Q1 to Q4), which carry nothing with both this near
+/// pin 1. TRIG's are PNP and work down to it: they are not held. The value is
+/// chosen, not a data sheet's: well under two base-emitter drops, twice the ESR
+/// drop it is to stand (a reset takes that off TRIG, and past this TRIG sets
+/// under half of CTL: 100 mV, 10 ohm at 10 mA), and passed by 10 nF on CTL in
+/// 2 us.
+pub const CTL_POWER_ON_V: f64 = 0.2;
+
+/// How far above a wired CTL THR has to stand to reset the chip. `past` for a
+/// search whose landing is solved again and moves by about that: CTL has left
+/// only that far past [`CTL_POWER_ON_V`].
+fn reset_margin(ic: &IcRecord, voltages: &[f64], past: f64) -> f64 {
+    if voltages[ic.logic[CV].node] - voltages[ic.reference()] < CTL_POWER_ON_V + past {
+        CTL_POWER_ON_V
+    } else {
+        0.0
+    }
+}
+
+/// Whether a reset waits for THR to stand [`CTL_POWER_ON_V`] above a CTL
+/// that is itself under that.
+pub fn reset_waits(ic: &IcRecord, voltages: &[f64]) -> bool {
+    let at = |li: usize| voltages[ic.logic[li].node] - voltages[ic.reference()];
+    // A search that lands on the margin is past it.
+    ic.ctl && voltages[ic.logic[RST].node] - voltages[ic.gnd.node] >= 0.5 && at(THR) - at(CV) < reset_margin(ic, voltages, 0.0) - CROSS_NUDGE_V
+}
+
+/// Whether a wired CTL stands on pin 1, its capacitor yet to charge.
+pub fn unreferenced(ic: &IcRecord, voltages: &[f64]) -> bool {
+    ic.ctl && voltages[ic.logic[CV].node] - voltages[ic.reference()] < CTL_RESOLUTION_V
+}
+
+/// How far past its reference a pin `over` past it (volts, on the side that
+/// switches its comparator) has yet to be met: one that stands on it never
+/// crosses it, and one a power-on held is met at the resolution. `0`, the
+/// reference itself, for every other.
+pub fn overdrive_reach(over: f64, unreferenced: bool) -> f64 {
+    let reach = if unreferenced { CTL_RESOLUTION_V } else { CROSS_NUDGE_V };
+    if over > -0.5 * CROSS_NUDGE_V && over < reach - 0.5 * CROSS_NUDGE_V {
+        reach
+    } else {
+        0.0
+    }
+}
+
+/// Whether the change to `out_high` rests on less than [`CTL_RESOLUTION_V`].
+pub fn undecided(ic: &IcRecord, out_high: bool, voltages: &[f64]) -> bool {
+    if !ic.ctl {
+        return false;
+    }
+    let at = |li: usize| voltages[ic.logic[li].node] - voltages[ic.reference()];
+    if at(RST) < 0.5 {
+        return false;
+    }
+    let (v_lower, v_upper) = references(ic, voltages, 0.0);
+    let over = if out_high { v_lower - at(TRIG) } else { at(THR) - v_upper };
+    // A search that lands on the resolution ([`overdrive_reach`]) is decided.
+    over < CTL_RESOLUTION_V - CROSS_NUDGE_V
+}
+
 /// NE555 point 3: the comparators over inputs already relative to pin 1, all
 /// strict, first match wins (DI:235-244): RST beats TRIG beats THR beats the
 /// held `stored` value. `v_rst` is compared as an absolute volt above pin 1
-/// (0.5 V, not a supply fraction); `v_trig`/`v_thr` against `vLower`/`vUpper`,
-/// each a fraction of `vs`.
-pub fn resolve(stored: bool, v_rst: f64, v_trig: f64, v_thr: f64, vs: f64) -> bool {
-    let v_upper = (2.0 / 3.0) * vs;
-    let v_lower = (1.0 / 3.0) * vs;
+/// (0.5 V, not a supply fraction); `v_trig`/`v_thr` against the
+/// [`references`] `vLower`/`vUpper`.
+pub fn resolve(stored: bool, v_rst: f64, v_trig: f64, v_thr: f64, (v_lower, v_upper): (f64, f64)) -> bool {
     if v_rst < 0.5 {
         false
     } else if v_trig < v_lower {
@@ -72,9 +177,10 @@ pub fn evaluate(ic: &IcRecord, state: &mut Ne555State, voltages: &[f64], acting_
         return None;
     }
     let v_rst = voltages[ic.logic[RST].node] - v1;
-    let v_trig = voltages[ic.logic[TRIG].node] - v1;
-    let v_thr = voltages[ic.logic[THR].node] - v1;
-    let result = resolve(state.out_high, v_rst, v_trig, v_thr, power.vs);
+    let v_ref = voltages[ic.reference()];
+    let v_trig = voltages[ic.logic[TRIG].node] - v_ref;
+    let v_thr = voltages[ic.logic[THR].node] - v_ref;
+    let result = resolve(state.out_high, v_rst, v_trig, v_thr, references(ic, voltages, power.vs));
     if acting_on_edges {
         state.out_high = result;
     }
@@ -191,12 +297,122 @@ pub fn watch_thresholds(logic_index: usize, v_vcc: f64, v_gnd: f64) -> Vec<Thres
         RST => v_gnd + 0.5,
         _ => return Vec::new(),
     };
+    both(value)
+}
+
+/// How near its reference a read pin counts as standing on it
+/// ([`on_reference`]): past the farthest a crossing lands, 1 uV beside a rail that moves
+/// ([`CROSS_NUDGE_V`] elsewhere).
+const ON_REFERENCE_V: f64 = 1.5e-6;
+
+/// Whether read pin `logic_index` of `ic` stands on the reference it is
+/// watched against, as a crossing leaves it.
+pub fn on_reference(ic: &IcRecord, logic_index: usize, voltages: &[f64]) -> bool {
+    let gnd = if ic.ctl { ic.reference() } else { ic.gnd.node };
+    let (lower, upper) = references(ic, voltages, (voltages[ic.vcc.node] - voltages[gnd]).max(0.0));
+    let at = match logic_index {
+        TRIG => lower,
+        THR => upper,
+        RST => 0.5,
+        _ => return false,
+    };
+    (voltages[ic.logic[logic_index].node] - voltages[gnd] - at).abs() <= ON_REFERENCE_V
+}
+
+/// [`watch_thresholds`] of `ic` at `voltages`, for a read pin of a 555 whose
+/// CTL is wired as well as bare: TRIG and THR then stand against the pin
+/// itself. THR has a third, where a reset that waits
+/// ([`CTL_POWER_ON_V`]) is due: that far above CTL while CTL is under it, and
+/// CTL again once it is not, so CTL's leaving is a crossing too. A bare 555's
+/// are the supply's, bit for bit. `held` for a search
+/// over a whole closed-form curve, which has to meet a power-on's held pin
+/// ([`CTL_RESOLUTION_V`]); a partition in small steps reads its 555 again at
+/// every one. `past` as for [`reset_margin`].
+pub fn pin_thresholds(ic: &IcRecord, logic_index: usize, voltages: &[f64], held: bool, past: f64) -> Vec<Threshold> {
+    let v_gnd = voltages[ic.reference()];
+    match control_share(ic, logic_index) {
+        Some(share) => {
+            let mut at = both(v_gnd + share * (voltages[ic.logic[CV].node] - v_gnd));
+            // THR switches past the reference, TRIG below its half.
+            let (t, side) = if share == 1.0 { (&mut at[0], 1.0) } else { (&mut at[1], -1.0) };
+            let over = side * (voltages[ic.logic[logic_index].node] - t.value);
+            let reference = t.value;
+            t.value += side * overdrive_reach(over, held && unreferenced(ic, voltages));
+            if share == 1.0 {
+                let margin = reset_margin(ic, voltages, past);
+                at.push(Threshold { value: reference + margin + if margin > 0.0 { past } else { 0.0 }, rising: true });
+            }
+            at
+        }
+        None => watch_thresholds(logic_index, voltages[ic.vcc.node], voltages[ic.gnd.node]),
+    }
+}
+
+/// How much of CTL's voltage above pin 1 a read pin stands against: all of it
+/// for THR, half for TRIG; `None` for RST, and on a 555 whose CTL is bare.
+pub fn control_share(ic: &IcRecord, logic_index: usize) -> Option<f64> {
+    match logic_index {
+        THR if ic.ctl => Some(1.0),
+        TRIG if ic.ctl => Some(0.5),
+        _ => None,
+    }
+}
+
+/// Where a wired CTL crosses [`CTL_POWER_ON_V`], `past` it on the way up as
+/// for [`reset_margin`].
+pub fn power_on_thresholds(v_gnd: f64, past: f64) -> Vec<Threshold> {
+    let mut at = both(v_gnd + CTL_POWER_ON_V);
+    at.iter_mut().filter(|t| t.rising).for_each(|t| t.value += past);
+    at
+}
+
+/// Where a wired CTL itself crosses the comparator of `against` (TRIG or
+/// THR), that pin standing still: the reference climbing past the pin flips
+/// the comparator as the pin falling past the reference does. And where
+/// it leaves pin 1 or comes there ([`unreferenced`]): RST's release may read
+/// the chip at any time after, and reads CTL as it was at its last crossing.
+/// For THR also where it crosses [`CTL_POWER_ON_V`], and where it falls to
+/// that far under the pin: what a reset waits for.
+pub fn control_thresholds(ic: &IcRecord, against: usize, voltages: &[f64]) -> Vec<Threshold> {
+    let v_gnd = voltages[ic.reference()];
+    control_share(ic, against).map_or(Vec::new(), |share| {
+        let pin = voltages[ic.logic[against].node];
+        let mut at = both(v_gnd + (pin - v_gnd) / share);
+        at.extend(both(v_gnd + CTL_RESOLUTION_V));
+        // Where a change held on less than the resolution is decided.
+        let side = if share == 1.0 { -1.0 } else { 1.0 };
+        at.push(Threshold { value: v_gnd + (pin - v_gnd + side * CTL_RESOLUTION_V) / share, rising: side > 0.0 });
+        if share == 1.0 {
+            at.extend(power_on_thresholds(v_gnd, 0.0));
+            at.push(Threshold { value: pin - CTL_POWER_ON_V, rising: false });
+        }
+        at
+    })
+}
+
+fn both(value: f64) -> Vec<Threshold> {
     vec![Threshold { value, rising: true }, Threshold { value, rising: false }]
+}
+
+/// The nodes whose voltages set the thresholds of read pin `logic_index`.
+/// For a wired CTL ([`crate::partition::is_watched_read_pin`]) they are the
+/// pins it is compared with.
+pub fn threshold_nodes(ic: &IcRecord, logic_index: usize) -> impl Iterator<Item = usize> {
+    let (vcc, gnd, pin) = (ic.vcc.node, ic.gnd.node, |i: usize| Some(ic.logic[i].node));
+    let nodes = match logic_index {
+        CV if ic.ctl => [Some(ic.reference()), pin(TRIG), pin(THR)],
+        TRIG | THR if ic.ctl => [Some(ic.reference()), pin(CV), None],
+        _ => [Some(vcc), Some(gnd), None],
+    };
+    nodes.into_iter().flatten()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The references of a bare 5 V 555.
+    const THIRDS: (f64, f64) = ((1.0 / 3.0) * 5.0, (2.0 / 3.0) * 5.0);
     use crate::digital::power::ic_power;
     use crate::digital::IcPin;
     use crate::engine::Engine;
@@ -216,28 +432,28 @@ mod tests {
     fn resolve_rst_wins_over_trig_and_thr() {
         // vTrig well below vLower (would SET) and vThr well above vUpper
         // (would RESET) simultaneously -- RST still wins (point 3, branch 1).
-        assert!(!resolve(true, 0.4, 0.0, 10.0, 5.0));
-        assert!(!resolve(false, 0.0, 0.0, 10.0, 5.0));
+        assert!(!resolve(true, 0.4, 0.0, 10.0, THIRDS));
+        assert!(!resolve(false, 0.0, 0.0, 10.0, THIRDS));
     }
 
     #[test]
     fn resolve_set_beats_reset_when_both_comparators_are_true() {
         // vTrig < vLower (1.667) AND vThr > vUpper (3.333): SET must win
         // (DI:235-244, the monostable-hold tie-break), whatever `stored` is.
-        assert!(resolve(false, 5.0, 0.0, 10.0, 5.0));
-        assert!(resolve(true, 5.0, 0.0, 10.0, 5.0));
+        assert!(resolve(false, 5.0, 0.0, 10.0, THIRDS));
+        assert!(resolve(true, 5.0, 0.0, 10.0, THIRDS));
     }
 
     #[test]
     fn resolve_thr_resets_when_trig_alone_does_not_set() {
-        assert!(!resolve(true, 5.0, 5.0, 10.0, 5.0));
-        assert!(!resolve(false, 5.0, 5.0, 10.0, 5.0));
+        assert!(!resolve(true, 5.0, 5.0, 10.0, THIRDS));
+        assert!(!resolve(false, 5.0, 5.0, 10.0, THIRDS));
     }
 
     #[test]
     fn resolve_holds_the_stored_value_between_the_thresholds() {
-        assert!(resolve(true, 5.0, 2.5, 2.5, 5.0));
-        assert!(!resolve(false, 5.0, 2.5, 2.5, 5.0));
+        assert!(resolve(true, 5.0, 2.5, 2.5, THIRDS));
+        assert!(!resolve(false, 5.0, 2.5, 2.5, THIRDS));
     }
 
     #[test]
@@ -246,9 +462,9 @@ mod tests {
         // on the threshold bit for bit (`5.0 / 3.0` differs in the last ulp).
         let v_lower = (1.0 / 3.0) * 5.0;
         let v_upper = (2.0 / 3.0) * 5.0;
-        assert!(resolve(true, 5.0, v_lower, v_upper, 5.0), "exactly AT vLower/vUpper: neither comparator is strictly true, so the stored HIGH holds");
-        assert!(!resolve(false, 5.0, v_lower, v_upper, 5.0), "...and the stored LOW holds too");
-        assert!(resolve(true, 0.5, v_lower, 0.0, 5.0), "vRst exactly 0.5 is NOT < 0.5, so it does not reset");
+        assert!(resolve(true, 5.0, v_lower, v_upper, THIRDS), "exactly AT vLower/vUpper: neither comparator is strictly true, so the stored HIGH holds");
+        assert!(!resolve(false, 5.0, v_lower, v_upper, THIRDS), "...and the stored LOW holds too");
+        assert!(resolve(true, 0.5, v_lower, 0.0, THIRDS), "vRst exactly 0.5 is NOT < 0.5, so it does not reset");
     }
 
     #[test]
@@ -273,7 +489,7 @@ mod tests {
     }
 
     #[test]
-    fn evaluate_ignores_cv_entirely() {
+    fn evaluate_ignores_the_cv_node_of_a_bare_ctl() {
         let ic = test_ic();
         let mut state_a = Ne555State { out_high: true };
         let mut state_b = Ne555State { out_high: true };
@@ -283,7 +499,7 @@ mod tests {
         vb[CV] = 123.456; // CV (pin 5) at an arbitrary voltage.
         let out_a = evaluate(&ic, &mut state_a, &va, true, PowerHold::FREE);
         let out_b = evaluate(&ic, &mut state_b, &vb, true, PowerHold::FREE);
-        assert_eq!(out_a, out_b, "CV is never read (NE555 point 2)");
+        assert_eq!(out_a, out_b, "a bare CTL is the ladder's own tap, never read (NE555 point 2)");
     }
 
     #[test]
@@ -398,6 +614,8 @@ mod tests {
             slot_base: 0,
             delays: Vec::new(),
             extra: Vec::new(),
+            ctl: false,
+            sense: None,
         }
     }
 
@@ -457,6 +675,236 @@ mod tests {
     /// in trace order.
     fn slot0_trace(engine: &Engine) -> Vec<(f64, f64)> {
         engine.trace().chunks_exact(3).filter(|c| c[1] as usize == 0).map(|c| (c[0], c[2])).collect()
+    }
+
+    // ---- CTL (NE555 point 14) --------------------------------------------
+
+    /// [`test_ic`] with something on pin 5's net.
+    fn wired_ic() -> IcRecord {
+        IcRecord { ctl: true, ..test_ic() }
+    }
+
+    /// Node voltages in [`test_ic`]'s order: pins `1 8 2 3 4 5 6 7`.
+    fn volts(v1: f64, v8: f64, trig: f64, rst: f64, cv: f64, thr: f64) -> [f64; 8] {
+        [v1, v8, trig, 0.0, rst, cv, thr, 0.0]
+    }
+
+    #[test]
+    fn a_wired_ctl_is_the_upper_reference_and_half_of_it_the_lower() {
+        let v = volts(1.0, 6.0, 0.0, 6.0, 3.0, 0.0);
+        assert_eq!(references(&wired_ic(), &v, 5.0), (1.0, 2.0), "both above pin 1, whatever the supply");
+        assert_eq!(references(&test_ic(), &v, 5.0), THIRDS, "a bare CTL reads the supply's thirds");
+    }
+
+    #[test]
+    fn a_wired_ctl_moves_where_the_latch_sets_and_resets() {
+        let ic = wired_ic();
+        let at = |stored: bool, trig: f64, thr: f64| {
+            let mut s = Ne555State { out_high: stored };
+            evaluate(&ic, &mut s, &volts(0.0, 5.0, trig, 5.0, 2.0, thr), true, PowerHold::FREE).unwrap()
+        };
+        assert!(!at(true, 1.5, 2.1), "THR above CTL's 2 V resets, under the bare 3.33 V");
+        assert!(at(true, 1.5, 1.9), "THR below it holds");
+        assert!(at(false, 0.9, 0.9), "TRIG below 1 V sets");
+        assert!(!at(false, 1.1, 1.1), "TRIG at 1.1 V does not, under the bare 1.67 V");
+    }
+
+    #[test]
+    fn pin_and_control_thresholds_are_the_same_crossing_from_either_side() {
+        let ic = wired_ic();
+        let v = volts(1.0, 6.0, 1.7, 6.0, 3.4, 2.9);
+        for against in [TRIG, THR] {
+            // Put CTL where `control_thresholds` says it meets the pin: the
+            // pin's own threshold is then where the pin stands.
+            let mut met = v;
+            met[ic.logic[CV].node] = control_thresholds(&ic, against, &v)[0].value;
+            let (lower, upper) = references(&ic, &met, 5.0);
+            let want = 1.0 + if against == THR { upper } else { lower };
+            assert!((want - v[ic.logic[against].node]).abs() < 1e-15, "pin {against}: {want}");
+            assert!((pin_thresholds(&ic, against, &v, false, 0.0)[0].value - (1.0 + if against == THR { 2.4 } else { 1.2 })).abs() < 1e-15);
+        }
+        assert!(control_thresholds(&ic, RST, &v).is_empty(), "RST has its own 0.5 V reference");
+        assert!(control_thresholds(&test_ic(), THR, &v).is_empty());
+        for li in [TRIG, THR, RST] {
+            let bare = pin_thresholds(&test_ic(), li, &v, true, 0.0);
+            let supply = watch_thresholds(li, v[1], v[0]);
+            assert!(bare.iter().zip(&supply).all(|(a, b)| a.value.to_bits() == b.value.to_bits() && a.rising == b.rising), "a bare 555 keeps the supply's thresholds");
+        }
+    }
+
+    #[test]
+    fn threshold_nodes_are_what_each_pin_is_compared_with() {
+        let nodes = |ic: &IcRecord, li: usize| threshold_nodes(ic, li).collect::<Vec<_>>();
+        let (bare, wired) = (test_ic(), wired_ic());
+        assert_eq!([nodes(&bare, TRIG), nodes(&bare, THR), nodes(&bare, RST)], [vec![1, 0], vec![1, 0], vec![1, 0]]);
+        assert_eq!([nodes(&wired, TRIG), nodes(&wired, THR), nodes(&wired, RST)], [vec![0, 5], vec![0, 5], vec![1, 0]]);
+        assert_eq!(nodes(&wired, CV), vec![0, 2, 6]);
+    }
+
+    #[test]
+    fn a_change_under_the_resolution_is_undecided_and_rst_never_is() {
+        let ic = wired_ic();
+        // CTL 2 V: the references are 2 V and 1 V.
+        assert!(undecided(&ic, false, &volts(0.0, 5.0, 2.0, 5.0, 2.0, 2.0 + 0.5e-3)), "THR half a millivolt past");
+        assert!(!undecided(&ic, false, &volts(0.0, 5.0, 2.0, 5.0, 2.0, 2.0 + 2e-3)));
+        assert!(undecided(&ic, true, &volts(0.0, 5.0, 1.0 - 0.5e-3, 5.0, 2.0, 0.0)), "TRIG half a millivolt under");
+        assert!(!undecided(&ic, true, &volts(0.0, 5.0, 1.0 - 2e-3, 5.0, 2.0, 0.0)));
+        assert!(!undecided(&ic, false, &volts(0.0, 5.0, 2.0, 0.2, 2.0, 2.0)), "a reset pulled low is a reset");
+        assert!(!undecided(&test_ic(), false, &volts(0.0, 5.0, 2.0, 5.0, 2.0, 2.0)), "a bare CTL never holds a flip");
+    }
+
+    #[test]
+    fn a_reset_waits_for_the_margin_while_ctl_is_near_pin_1() {
+        let ic = wired_ic();
+        let waits = |cv: f64, thr: f64| reset_waits(&ic, &volts(1.0, 6.0, 1.0, 6.0, 1.0 + cv, 1.0 + thr));
+        assert!(waits(0.0, 2.5e-3) && waits(0.1, 0.25));
+        assert!(!waits(0.1, 0.31));
+        assert!(!waits(0.0, 0.21));
+        assert!(!waits(0.21, 0.211), "CTL has left");
+        assert!(!reset_waits(&ic, &volts(1.0, 6.0, 1.0, 1.2, 1.0, 1.0)), "a reset pulled low is a reset");
+        assert!(!reset_waits(&test_ic(), &volts(1.0, 6.0, 1.0, 6.0, 1.0, 1.0)), "a bare CTL never waits");
+        // Where each pin finds it: THR at the margin, CTL where it leaves and where it falls that far under THR.
+        let v = volts(1.0, 6.0, 1.0, 6.0, 1.1, 1.25);
+        assert!(pin_thresholds(&ic, THR, &v, true, 0.0).iter().any(|t| t.rising && (t.value - 1.3).abs() < 1e-12));
+        let at = control_thresholds(&ic, THR, &v);
+        for (value, rising) in [(1.2, true), (1.2, false), (1.05, false), (1.001, true), (1.001, false)] {
+            assert!(at.iter().any(|t| t.rising == rising && (t.value - value).abs() < 1e-12), "{value} {rising}");
+        }
+        assert!(control_thresholds(&ic, TRIG, &v).iter().all(|t| (t.value - 1.2).abs() > 1e-3), "a set does not wait");
+    }
+
+    #[test]
+    fn a_pin_standing_on_its_reference_is_met_past_it() {
+        let n = CROSS_NUDGE_V;
+        assert_eq!(overdrive_reach(0.0, false), n);
+        assert_eq!(overdrive_reach(n, false), 0.0, "already met");
+        assert_eq!(overdrive_reach(-n, false), 0.0, "yet to reach it");
+        assert_eq!(overdrive_reach(0.0, true), CTL_RESOLUTION_V, "a power-on's held pin is met at the resolution");
+        assert_eq!(overdrive_reach(0.5 * CTL_RESOLUTION_V, true), CTL_RESOLUTION_V);
+        assert_eq!(overdrive_reach(CTL_RESOLUTION_V, true), 0.0);
+        assert!(unreferenced(&wired_ic(), &volts(1.0, 6.0, 1.0, 6.0, 1.0, 1.0)));
+        assert!(!unreferenced(&wired_ic(), &volts(1.0, 6.0, 1.0, 6.0, 1.1, 1.0)));
+        assert!(!unreferenced(&test_ic(), &volts(1.0, 6.0, 1.0, 6.0, 1.0, 1.0)));
+    }
+
+    /// The textbook astable (RA = RB = 1 kohm, 1 uF, 5 V) with the divider
+    /// the compiler stamps on node 5 and `extra` beside it.
+    fn wired_astable(extra: Vec<Device>) -> Program {
+        let mut p = astable_program(1000.0, 1000.0, 1e-6, false);
+        p.node_count = 6;
+        let mut u = ne555_dev(5, 1, 0, [pin(3), pin(4), pin(1), pin(5), pin(3), pin(2)], 0);
+        u.blob[1 + CV] = kinds::PIN_CONTROL_WIRED as f64;
+        p.devices[5] = u;
+        p.devices.extend([resistor(6, 1, 5, 5000.0), resistor(7, 5, 0, 10_000.0)]);
+        p.devices.extend(extra);
+        p
+    }
+
+    /// The last whole period's `(high, low)`, and the closed form's with THR
+    /// at `up`: the capacitor charges through 2 kohm toward 5 V and falls
+    /// through RB and DIS's divider.
+    fn halves(p: &Program, up: f64) -> ((f64, f64), (f64, f64)) {
+        let mut engine = Engine::load(p).unwrap();
+        engine.trace_enable(true);
+        engine.advance(0.02).unwrap();
+        let t: Vec<(f64, f64)> = slot0_trace(&engine);
+        let last = t.iter().rposition(|&(_, v)| v == 1.0).unwrap();
+        let (rise, fall, prev) = (t[last].0, t[last - 1].0, t[last - 2].0);
+        let to = 5.0 * 10.0 / 1010.0;
+        let r_low = 1000.0 + 1000.0 * 10.0 / 1010.0;
+        ((fall - prev, rise - fall), (2000.0 * 1e-6 * ((5.0 - 0.5 * up) / (5.0 - up)).ln(), r_low * 1e-6 * ((up - to) / (0.5 * up - to)).ln()))
+    }
+
+    #[test]
+    fn a_wired_ctls_astable_runs_on_its_own_references() {
+        for (name, extra, up) in [
+            ("10 nF to ground", vec![capacitor(8, 5, 0, 10e-9)], 10.0 / 3.0),
+            ("10 kohm to ground", vec![resistor(8, 5, 0, 10_000.0)], 2.5),
+            ("10 kohm to the supply", vec![resistor(8, 5, 1, 10_000.0)], 3.75),
+        ] {
+            let ((high, low), (want_high, want_low)) = halves(&wired_astable(extra), up);
+            assert!(((high - want_high) / want_high).abs() < 1e-7, "{name}: high {high} against {want_high}");
+            assert!(((low - want_low) / want_low).abs() < 1e-7, "{name}: low {low} against {want_low}");
+        }
+    }
+
+    #[test]
+    fn a_bypassed_ctl_keeps_both_capacitors_closed_form() {
+        let pb = partition::build(&wired_astable(vec![capacitor(8, 5, 0, 10e-9)])).unwrap();
+        let at = |node: usize| pb.local_index[node].expect("a free node").0;
+        assert_ne!(at(3), at(5), "the two capacitors stand apart: the comparator draws nothing");
+        assert_eq!(pb.kinds[at(3)], PartitionKind::ClosedForm, "the timing capacitor");
+        assert_eq!(pb.kinds[at(5)], PartitionKind::ClosedForm, "CTL's");
+    }
+
+    /// A 1 kHz `signal_gen` sine of 0.7 V about 3.2 V, ideal.
+    fn sine_gen(ci: usize, pos: usize) -> Device {
+        use crate::kinds::signal_gen_param as sg;
+        let mut params = vec![0.0; kinds::shape(kinds::SIGNAL_GEN).unwrap().params];
+        params[sg::ENABLED] = 1.0;
+        params[sg::WAVEFORM] = sg::SHAPE_SINE as f64;
+        params[sg::AMPLITUDE] = 0.7;
+        params[sg::OFFSET] = 3.2;
+        params[sg::FREQUENCY] = 1000.0;
+        Device { kind: kinds::SIGNAL_GEN, component_index: ci, pins: vec![pin(pos), pin(0)], params, blob: vec![0.0] }
+    }
+
+    #[test]
+    fn a_source_on_ctl_is_read_through_a_tap_beside_the_timing_capacitor() {
+        let p = wired_astable(vec![sine_gen(8, 5)]);
+        let tapped = partition::expand_control_taps(&p).unwrap().expect("CTL's net is the generator's");
+        assert_eq!((tapped.node_count, tapped.devices.len()), (p.node_count + 1, p.devices.len() + 1), "one node and one resistor, after everything else");
+        let tap = p.node_count;
+        assert_eq!(tapped.devices[5].pins[2 + CV].node, tap);
+        assert_eq!(tapped.devices[6].pins[1].node, 5, "the divider stays on the net itself");
+        assert_eq!([tapped.devices[5].pins[2 + THR].node, tapped.devices[5].pins[2 + TRIG].node], [3, 3], "a pin no source fixes keeps its node");
+        let pb = partition::build(&tapped).unwrap();
+        let part = |node: usize| pb.local_index[node].expect("free").0;
+        assert_eq!(part(tap), part(3), "both inputs of the comparator in one partition");
+        assert!(pb.control_signal[part(3)]);
+        assert_eq!(pb.kinds[part(3)], PartitionKind::Stepped);
+        let e = Engine::load(&p).unwrap();
+        assert_eq!((e.voltages().len(), e.currents().len()), (p.node_count, p.devices.len()), "the caller sees its own program");
+    }
+
+    #[test]
+    fn steady_inputs_and_a_moving_pin_1_are_tapped_into_the_same_partition() {
+        // TRIG and THR on the 5 V source's node, pin 1 and CTL each on a generator.
+        let mut p = wired_astable(vec![sine_gen(8, 5)]);
+        p.node_count += 1;
+        let ground = p.node_count - 1;
+        let mut triangle = sine_gen(9, ground);
+        triangle.params[crate::kinds::signal_gen_param::WAVEFORM] = crate::kinds::signal_gen_param::SHAPE_TRIANGLE as f64;
+        p.devices.push(triangle);
+        let vcc = p.devices[5].pins[0].node;
+        p.devices[5].pins[1].node = ground;
+        p.devices[5].pins[2 + TRIG].node = vcc;
+        p.devices[5].pins[2 + THR].node = vcc;
+        let tapped = partition::expand_control_taps(&p).unwrap().expect("a generator beside a wired CTL");
+        assert_eq!(tapped.node_count, p.node_count + 3, "one tap for the two on one net, one for CTL, one for pin 1");
+        let ic = crate::digital::IcRecord::from_device(&tapped.devices[5]);
+        assert_eq!((ic.logic.len(), ic.gnd.node), (6, ground), "pin 1 keeps its own node for its current");
+        assert_eq!(ic.logic[TRIG].node, ic.logic[THR].node);
+        assert!(ic.sense.is_some_and(|node| node >= p.node_count) && ic.reference() == ic.sense.unwrap());
+        assert_eq!(crate::digital::IcRecord::from_device(&p.devices[5]).reference(), ground);
+        let pb = partition::build(&tapped).unwrap();
+        let part = |node: usize| pb.local_index[node].expect("free").0;
+        assert_eq!([part(ic.logic[TRIG].node), part(ic.reference())], [part(ic.logic[CV].node); 2]);
+        assert!(pb.control_signal[part(ic.reference())]);
+    }
+
+    #[test]
+    fn no_other_program_is_tapped_or_joined() {
+        // A generator beside a bare CTL, and a wired CTL with no generator.
+        let mut bare = astable_program(1000.0, 1000.0, 1e-6, false);
+        bare.node_count = 6;
+        bare.devices.extend([sine_gen(6, 5), resistor(7, 5, 0, 1000.0)]);
+        for p in [bare, wired_astable(vec![capacitor(8, 5, 0, 10e-9)])] {
+            assert!(partition::expand_control_taps(&p).unwrap().is_none());
+            let pb = partition::build(&p).unwrap();
+            assert!(!pb.control_signal.contains(&true));
+            assert_eq!(pb.kinds[pb.local_index[3].unwrap().0], PartitionKind::ClosedForm);
+        }
     }
 
     // ---- item 3: KCL on the idle-draw benchmark circuit -------------------

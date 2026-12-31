@@ -90,6 +90,21 @@ pub struct IcRecord {
     pub delays: Vec<(f64, f64)>,
     /// Params after the tail (the EEPROMs' `tWC`, `sdp`); empty otherwise.
     pub extra: Vec<f64>,
+    /// An NE555 with something on its CTL pin: both comparator references are
+    /// read from that pin ([`ne555::references`]). `false` with CTL alone on
+    /// its net, where they are 1/3 and 2/3 of the supply, and on any other
+    /// kind.
+    pub ctl: bool,
+    /// The node a 555's comparators read as pin 1, where that is a tap of its
+    /// own (`partition::expand_control_taps`): the record's ninth pin.
+    pub sense: Option<usize>,
+}
+
+impl IcRecord {
+    /// What a 555's TRIG, THR and CTL are measured from: pin 1.
+    pub fn reference(&self) -> usize {
+        self.sense.unwrap_or(self.gnd.node)
+    }
 }
 
 /// Whether `kind` is a sequential IC: the W1d registers (codes 70-72) and the
@@ -370,15 +385,18 @@ impl IcRecord {
                 slot_base: device.blob[0] as usize,
                 delays: Vec::new(),
                 extra: p.clone(),
+                ctl: false,
+                sense: None,
             };
         }
         let fam = p[ic_param::FAM_FLAGS] as u32;
         let (vcc, gnd) = (pin(0, 0), pin(1, 0));
+        let pins = if is_ne555(device.kind) { device.pins.len().min(8) } else { device.pins.len() };
         IcRecord {
             kind: device.kind,
             vcc,
             gnd,
-            logic: (2..device.pins.len()).map(|i| pin(i, device.blob[i - 1] as u32)).collect(),
+            logic: (2..pins).map(|i| pin(i, device.blob[i - 1] as u32)).collect(),
             vcc_min: p[ic_param::VCC_MIN],
             vcc_max: p[ic_param::VCC_MAX],
             ttl: fam & kinds::FAM_TTL != 0,
@@ -399,6 +417,8 @@ impl IcRecord {
                 .map(|k| (p[ic_param::COUNT + 2 * k], p[ic_param::COUNT + 2 * k + 1]))
                 .collect(),
             extra: p.get(ic_param::COUNT + 2 * kinds::delay_pairs(device.kind)..).unwrap_or(&[]).to_vec(),
+            ctl: is_ne555(device.kind) && device.blob[1 + NE555_CV] as u32 & kinds::PIN_CONTROL_WIRED != 0,
+            sense: device.pins.get(pins).map(|p| p.node),
         }
     }
 }

@@ -857,6 +857,10 @@ impl PartitionSolver for MultiHubSolver {
         self.merge_voltages();
     }
 
+    fn finish_schedules(&mut self, now: f64) {
+        self.parts.iter_mut().for_each(|p| p.finish_schedules(now));
+    }
+
     fn take_scheduled(&mut self) -> Vec<(f64, EventKind)> {
         let mut out = Vec::new();
         for s in 0..self.parts.len() {

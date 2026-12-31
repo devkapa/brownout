@@ -16,6 +16,7 @@ import { initCore } from "../../src/core/wasm.js";
 import { CoreEngine } from "../../src/core/engine.js";
 import { CORE_IMPLEMENTED_KINDS } from "../../src/core/kinds.js";
 import { compileCircuit } from "../../src/core/compile/index.js";
+import { withNe555Ladder } from "./equivalence/ne555-ladder.js";
 import { SimEngine, type SimCircuit } from "../../src/sim/engine/sim-engine.js";
 import { BUNDLED_DEFAULT_PARTS, resetPartLibrary } from "../../src/parts/part-library.js";
 
@@ -103,7 +104,7 @@ const H = 1e-6;
 /** Both engines stepped `STEPS` x `H`; every pin's net to W0 at every step; the `out` pin's last voltage on each. */
 function runBoth(c: SimCircuit, out: string): { classic: number; core: number } {
   const classic = new SimEngine();
-  classic.load(c);
+  classic.load(withNe555Ladder(c));
   const core = new CoreEngine();
   const keys = c.components.flatMap((comp) => comp.pins.map((p) => [comp.id, p.id] as const));
   try {

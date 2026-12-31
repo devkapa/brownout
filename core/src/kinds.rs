@@ -392,6 +392,9 @@ pub const FAM_CMOS_RATIO: u32 = 2;
 /// Per-logic-pin blob flag bits.
 pub const PIN_FLOATING_INPUT: u32 = 1;
 pub const PIN_OPEN_COLLECTOR: u32 = 2;
+/// An `ne555`'s CV pin only: something else is on CTL's net, so the pin's own
+/// voltage sets both comparator references (`digital::ne555`).
+pub const PIN_CONTROL_WIRED: u32 = 4;
 
 fn is_code_in(v: f64, max: u32) -> bool {
     v.fract() == 0.0 && (0.0..=max as f64).contains(&v)
@@ -1100,9 +1103,16 @@ const NE555_LOGIC_PINS: usize = 6;
 /// (classic computes a Schmitt read, an `io_max` output resistance and a
 /// package delay it never uses for this kind, so the record carries none),
 /// and every per-pin flag must be 0 (no floating pull, and DIS is its own
-/// driver stage rather than an open-collector logic output).
+/// driver stage rather than an open-collector logic output) but CV's, which
+/// may be [`PIN_CONTROL_WIRED`].
 fn ne555_check(pin_count: usize, params: &[f64], blob: &[f64]) -> Result<(), String> {
     use ic_param::*;
+    let cv = 1 + crate::digital::NE555_CV;
+    let mut plain = blob.to_vec();
+    if plain.get(cv) == Some(&(PIN_CONTROL_WIRED as f64)) {
+        plain[cv] = 0.0;
+    }
+    let blob = &plain[..];
     ic_check(pin_count, params, blob)?;
     for (i, name) in [(SCHMITT, "schmitt"), (VT_PLUS, "vtPlus"), (VT_MINUS, "vtMinus"), (IO_MAX, "ioMax"), (DELAY, "delay")] {
         if params[i] != 0.0 {

@@ -1226,6 +1226,9 @@ impl ExpSum<'_> {
     /// within `RAIL_DRIFT_V` of its own motion) has no use for a later one,
     /// and its bounds over `[0, until]` dismiss most thresholds at once.
     pub fn first_crossing_until(&self, rising: bool, until: f64) -> Option<f64> {
+        if self.stays_clear(until) {
+            return None;
+        }
         begin_search();
         // The windowed search runs to the growth horizon alone (infinity
         // without a growing mode) and its root is filtered by `until`
@@ -1238,6 +1241,40 @@ impl ExpSum<'_> {
         };
         let out = end_search();
         found.filter(|_| !out)
+    }
+
+    /// Whether the sum provably keeps its sign over `[0, until]`, from what
+    /// each term can move by at most there, with no exponential taken: `|e^(fτ)
+    /// - 1| <= min(1, |f|τ)`, `φ_k(τ) <= min(τ, 1/k)`, and `J` is `φ_k`
+    /// decayed at `f`, so at most `φ_k(τ) min(τ, 1/|f|)`. A growing mode, or
+    /// a value that is not finite, proves nothing. Most searches on a supply
+    /// that is solved again long before the crossing end here.
+    fn stays_clear(&self, until: f64) -> bool {
+        let (mut at0, mut down, mut up, mut scale) = (self.c0, 0.0, 0.0, self.c0.abs());
+        for &(a, b) in self.terms {
+            let within = |rate: f64| until.min(1.0 / rate);
+            let moved = match b {
+                Basis::Exp(f) if f < 0.0 => {
+                    at0 += a;
+                    scale += a.abs();
+                    -a * (-f * until).min(1.0)
+                }
+                Basis::Phi(k) if k >= 0.0 => a * within(k),
+                Basis::J(f, k) if f < 0.0 && k >= 0.0 => a * within(k) * within(-f),
+                _ => return false,
+            };
+            if moved < 0.0 {
+                down -= moved;
+            } else {
+                up += moved;
+            }
+            if moved.is_nan() {
+                return false;
+            }
+        }
+        // Clear by far more than the search's own rounding.
+        let clear = |room: f64| at0.abs() > room * (1.0 + 1e-8) + 1e-12 * scale;
+        if at0 < 0.0 { clear(up) } else { clear(down) }
     }
 
     /// The sum by rate: `c0 + sum d φ_λ(τ) + sum q ψ_λ(τ)`, `e^(fτ) = 1 + f
@@ -4078,6 +4115,40 @@ mod tests {
             most
         });
         assert!(used <= 20_000, "{used} units of work");
+    }
+
+    #[test]
+    fn a_sum_said_to_stay_clear_does_and_the_common_ones_are_said_to() {
+        // The bound against the sum itself, sampled: three rates like a pin
+        // and CTL on a rail that moves as one mode, at values from far off
+        // zero down to near it. A bound that proved nothing would pass the
+        // first half, so how often it does is asserted as well.
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut unit = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let (mut said, mut kept) = (0, 0);
+        for _ in 0..20_000 {
+            let [f, f2, k] = [0; 3].map(|_| 10f64.powf(6.0 * unit()));
+            let mut a = |scale: f64| scale * (2.0 * unit() - 1.0) * 10f64.powf(-3.0 * unit());
+            let terms = [(a(5.0), Basis::Exp(-f)), (a(5.0), Basis::Exp(-f2)), (a(1.0) * k, Basis::Phi(k)), (a(1.0) * k * f, Basis::J(-f, k)), (a(1.0) * k * f2, Basis::J(-f2, k))];
+            let s = ExpSum { c0: a(5.0), terms: &terms };
+            let until = 10f64.powf(-7.0 * unit());
+            let up = s.at(0.0) > 0.0;
+            let keeps = (0..=200).all(|i| (s.at(until * f64::from(i) / 200.0) > 0.0) == up);
+            kept += i32::from(keeps);
+            if s.stays_clear(until) {
+                said += 1;
+                assert!(keeps, "{} {terms:?} over {until:e}", s.c0);
+                assert_eq!((s.first_crossing_scan(true, until), s.first_crossing_scan(false, until)), (None, None), "{} {terms:?} over {until:e}", s.c0);
+            }
+        }
+        assert!(said * 3 > kept * 2, "said of {said} of the {kept} that keep their sign");
+        assert!(!ExpSum { c0: 1.0, terms: &[(1e-3, Basis::Phi(-5.0))] }.stays_clear(1e-6), "a growing mode proves nothing");
+        assert!(!ExpSum { c0: 1.0, terms: &[(0.0, Basis::Phi(0.0))] }.stays_clear(f64::INFINITY), "nor does a value that is not finite");
     }
 
     #[test]

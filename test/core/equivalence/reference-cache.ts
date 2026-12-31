@@ -68,7 +68,7 @@ export function classicSourceFiles(srcDir: string = path.join(process.cwd(), "sr
 /** This harness's own collector source (finding 8: "and the collector's own source") — sample.ts drives classic through HeadlessRunner, and this file is the cache-key logic itself; a change to either must invalidate every cached classic result exactly like a change to classic's own source would, since either can change what gets computed or how it's keyed. */
 export const DEFAULT_COLLECTOR_SOURCE_FILES: readonly string[] = (() => {
   const thisDir = path.dirname(fileURLToPath(import.meta.url));
-  return [path.join(thisDir, "sample.ts"), path.join(thisDir, "reference-cache.ts")];
+  return [path.join(thisDir, "sample.ts"), path.join(thisDir, "reference-cache.ts"), path.join(thisDir, "ne555-ladder.ts")];
 })();
 
 /** Hashes a set of files' CONTENT (path + bytes, so a rename also changes the hash) into one digest, sorted for stability regardless of call-site order. */

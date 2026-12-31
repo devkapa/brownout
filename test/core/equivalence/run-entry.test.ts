@@ -1136,12 +1136,13 @@ describe("fixture 40 - a 555 whose watched pin and free supply are in different 
       expect(engine.getNetIdForPin("u1", "2")).toBe(pin);
       expect(pin).not.toBe(supply);
 
-      // Free nodes: the supply, DIS and OUT (an output-capable pin on a free node is unioned with the free supply of its IC),
-      // and the pin with the node behind rq. Fixed: the datum, the rail and vb. Five free nodes in two partitions, the
-      // larger holding three, so the supply, DIS and OUT are one partition and the pin and its RC the other.
+      // Free nodes: the supply, DIS and OUT (an output-capable pin on a free node is unioned with the free supply of its IC)
+      // with CTL, which the chip's divider ties to the supply, and the pin with the node behind rq. Fixed: the datum, the
+      // rail and vb. Six free nodes in two partitions, the larger holding four, so the supply, DIS, OUT and CTL are one
+      // partition and the pin and its RC the other.
       expect(engine.getNetIdForPin("u1", "7")).not.toBe(pin);
       expect(engine.getNetIdForPin("u1", "3")).not.toBe(pin);
-      expect(engine.stats()).toMatchObject({ partitions: 2, largestPartition: 3, fixedNodes: 3 });
+      expect(engine.stats()).toMatchObject({ partitions: 2, largestPartition: 4, fixedNodes: 3 });
 
       // Each partition holds one capacitor, which alone would make it closed-form. It is stepped only because the supply
       // is free (partition::build) and because the pin is a watched read pin of an IC with such a supply. A closed-form
@@ -1158,12 +1159,13 @@ describe("fixture 40 - a 555 whose watched pin and free supply are in different 
    * The reset instant from the fixture's own model equations, with no engine (EXACTR1b). THR/TRIG (P) is a linear RC:
    * rp1 1k from 12 V and rp2 5k to the datum (Thevenin 10 V behind 833.3 ohm), rq 1k to cp 360 uF, cp uncharged, so
    * P has a closed form. The supply S is cs 2 mF from the rail to S (uncharged: S starts at 12 V), rs 240 from the rail,
-   * rb 720 to the datum, ra 10k to a released DIS (no current while OUT is HIGH), and OUT HIGH as
+   * rb 720 to the datum, the chip's CTL divider 15k to the datum (TI SLFS022K section 6.2; 5k each, Philips NE555 1994
+   * page 347), ra 10k to a released DIS (no current while OUT is HIGH), and OUT HIGH as
    * core/src/digital/ne555.rs states it (OUTPUT_R_OHM 20 and OUTPUT_HEADROOM_V 0.1, lines 18-21; `out_fraction`
    * f = 1 - 0.1/S and `branches`, f/20 S to pin 8 and (1 - f)/20 S to pin 1) into rl 600 to vb 3.5 V:
-   *   cs dS/dt = (12 - S)/240 - S/720 - g (S - Vout),  g = f/20,  Vout = (g S + 3.5/600) / (1/20 + 1/600),
-   * one equation, integrated by RK4 at 1 us (h/2 agrees to 1e-12 s, ship-logs/exactr1b/f40ref-1.log). The reset is
-   * the first instant P > 2/3 S (`ne555::resolve`), bisected inside the RK4 step: 0.172189504712 s, S 9.74752364648 V.
+   *   cs dS/dt = (12 - S)/240 - S/720 - S/15000 - g (S - Vout),  g = f/20,  Vout = (g S + 3.5/600) / (1/20 + 1/600),
+   * one equation, integrated by RK4 at 1 us (h/2 agrees to 1e-12 s). The reset is
+   * the first instant P > 2/3 S (`ne555::resolve`), bisected inside the RK4 step: 0.169611314439 s, S 9.72696551378 V.
    */
   function referenceReset(): { t: number; supply: number } {
     const vth = 10, rth = 5000 / 6, rq = 1000, tauP = 360e-6 * (rth + rq);
@@ -1174,7 +1176,7 @@ describe("fixture 40 - a 555 whose watched pin and free supply are in different 
     const dS = (s: number) => {
       const g = (1 - 0.1 / s) / 20;
       const vout = (g * s + 3.5 / 600) / (1 / 20 + 1 / 600);
-      return ((12 - s) / 240 - s / 720 - g * (s - vout)) / 2e-3;
+      return ((12 - s) / 240 - s / 720 - s / 15_000 - g * (s - vout)) / 2e-3;
     };
     const rk4 = (s: number, h: number) => {
       const k1 = dS(s), k2 = dS(s + (h / 2) * k1), k3 = dS(s + (h / 2) * k2), k4 = dS(s + h * k3);

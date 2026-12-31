@@ -114,6 +114,29 @@ Included:
   contents or all ones. Real parts power up at random. EEPROMs keep their
   contents. The SSD1306 and BMP280 are set up again after any time spent below
   their working range.
+- The NE555's CTL pin on the Rust/WASM core sits on the chip's own divider,
+  5 kohm to VCC and 10 kohm to GND, and sets both thresholds: THR resets above
+  it and TRIG sets below half of it, so a resistor, capacitor or source on the
+  pin moves them. The divider draws a fifteenth of a milliamp per volt of
+  supply. Comparator offsets, input bias currents and delays are not modelled,
+  and the divider's resistors are the nominal 5 kohm (real ones differ from
+  chip to chip together, which moves CTL's source resistance but not its two
+  thirds). While CTL stands under 0.2 V, as its capacitor charges at
+  power-on, THR resets the chip only from 0.2 V above it, a chosen value: the
+  output is high from the first instant unless THR is that far up already, and
+  with CTL on ground it goes low once THR reaches 0.2 V. More than 0.1 V across
+  the timing capacitor's own series resistance (20 ohm at 5 mA) can stop the
+  simulation there.
+  With a signal generator on CTL, TRIG or THR the edges are within
+  0.1 us of the waveforms' own crossings on an ideal supply; on a `bench_psu`
+  or battery, whose rail is solved too, they can move by up to about 10 us with
+  the size of the frames. The classic engine does not model the pin: it reads 0 V or whatever
+  is wired to it, and the thresholds stay at a third and two thirds of the
+  supply.
+  A signal generator with neither pin on the supply (riding on a divider) is
+  the exception: in long frames its edges can come late or be missed. A 555
+  whose OUT sinks a load through a resistor in its own ground pin can stop the
+  simulation, since switching moves the ground enough to undo the switch.
 - Loops of plain gates (`74ls00`, `74hc14` and the other combinational parts).
   A latch of like gates powers up on one fixed side, not a random one: the
   loop's gate outputs start low and move one at a time, a gate just upset by

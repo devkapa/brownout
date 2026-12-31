@@ -95,10 +95,13 @@ describe("CoreEngine.advanceFor", () => {
   it("a yield publishes the readouts of the instant it stopped at", () => {
     const engine = new CoreEngine();
     engine.load(fixture(ASTABLE));
-    const before = engine.simTime;
+    // Past the power-on's first picosecond, where TRIG leaves CTL / 2: both nodes are microvolts there beside a 5 V
+    // asymptote, so a readout at the end of a call is that rounding (1e-16 V) off the landing's own.
+    const before = 1e-6;
     let outcome = engine.advanceFor(0.2, 1e-6);
-    while (outcome === "yielded" && engine.simTime === before) outcome = engine.advanceFor(0.2, 1e-6);
+    while (outcome === "yielded" && engine.simTime <= before) outcome = engine.advanceFor(0.2, 1e-6);
     expect(engine.simTime).toBeGreaterThan(before);
+    expect(outcome).toBe("yielded");
     const reached = coreCall((x) => x.bo_engine_time((engine as unknown as { _handle: number })._handle));
     expect(engine.simTime).toBe(reached);
     const probe = new CoreEngine();

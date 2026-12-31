@@ -241,6 +241,8 @@ export interface CompiledDevice {
   /** A `resistor` record an MCU board's supply adds (compile/boards.ts): its ohms. Classic rates none of them, so its
    *  rating record (every resistor needs one once any is present) never trips. */
   readonly boardResistorR?: number;
+  /** On an NE555's two ladder records (compile/ne555.ts), whose ids name no component: the 555's index. */
+  readonly ownerIndex?: number;
   /** An MCU board's record that is not its USB `voltage_source`: classic's board `elementI` is that source's branch
    *  current alone, so readout.ts leaves these records out of the board's sum. */
   readonly boardNonUsbRecord?: true;
@@ -268,9 +270,10 @@ export interface CompiledCircuit {
   pinNode: ReadonlyMap<string, number>;
   /**
    * One entry per device record, in record order: the components in circuit
-   * order (skipping `ground`), then one `section_anchor` entry per isolated
-   * section, then the W1g `rating` and `thermal` records. None of those is a
-   * component, so each takes a synthetic `componentId` (`section_anchor:<node>`,
+   * order (skipping `ground`; an `ne555` is followed by its ladder's two
+   * resistors), then one `section_anchor` entry per isolated section, then the
+   * W1g `rating` and `thermal` records. None of those is a component, so each
+   * takes a synthetic `componentId` (`ne555_ladder:<k>:<id>`, `section_anchor:<node>`,
    * `rating:<device>`, `thermal:<device>`, `device` the rated or heated
    * record's index), which no id-keyed lookup (`setParams`, `elementI`, the
    * device state) can mistake for the component that owns it; none gets an
@@ -958,6 +961,12 @@ export function compileCircuit(
           pins: result.pins,
           params: result.params,
           blob: [slotBase, ...result.pinFlags],
+        });
+        // The ladder carries an id of its own, as an anchor does: `elementI` stays the current out of pin 3, and every
+        // table keyed by component id (carry, charge, live params) finds the 555.
+        result.ladder.forEach(({ pins, ohms }, k) => {
+          writer.addDevice({ kindCode: CORE_KIND_CODES.resistor, componentIndex, pins, params: [ohms] });
+          devices.push({ componentId: `ne555_ladder:${k}:${component.id}`, kind: "ne555_ladder", boardResistorR: ohms, ownerIndex: componentIndex });
         });
         return;
       }

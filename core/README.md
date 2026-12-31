@@ -740,7 +740,7 @@ not a non-volatile image.
   | 0 | `2` TRIG | read |
   | 1 | `3` OUT | driven (stage `Ne555Out`) |
   | 2 | `4` RST | read |
-  | 3 | `5` CV | carried; never read or stamped |
+  | 3 | `5` CV | the comparators' reference where wired (`CONTROL_WIRED`, NE555 point 14); never stamped by this record |
   | 4 | `6` THR | read |
   | 5 | `7` DIS | driven (stage `Ne555Dis`) |
 
@@ -769,13 +769,20 @@ not a non-volatile image.
     `outputResistance` from `io_max` (the OUT stage is a fixed 20 Ω) and a
     package delay (decision 7: no propagation delay). Forcing them to 0
     keeps a later reader from mistaking them for the OUT stage.
-- **Blob.** `[slotBase, pinFlags x 6]`, every flag 0; the reader rejects any
-  other value. `FLOATING_INPUT` is never set, because classic's 555 stamps no
+- **Blob.** `[slotBase, pinFlags x 6]`, every flag 0 but CV's, which is
+  `CONTROL_WIRED` (4, `kinds.rs PIN_CONTROL_WIRED`) where CTL's net holds
+  another pin; the reader rejects any other value. `FLOATING_INPUT` is never set, because classic's 555 stamps no
   floating pull (§5.2). `OPEN_COLLECTOR` is never set, because DIS is its own
   driver stage, not a released-HIGH logic output.
 - **Digital slots.** One, at `blob[0]`, keyed by the bare component id
   (classic's `digitalState[id]`, DI:250). No channel slots.
 - **Live params.** None.
+- **Ladder.** The compiler follows the record with two `resistor` records
+  (code 1), 5 kohm from pin 8 to pin 5 and 10 kohm from pin 5 to pin 1: the
+  chip's divider (NE555 point 14). They name the 555's component but carry
+  their own device id (`ne555_ladder:<k>:<id>`), so `elementI` stays the
+  current out of pin 3 and the supply's own reading includes the ladder.
+  Their rating is a board resistor's, never exceeded.
 
 `kinds.rs`: `KindShape { code: NE555, name: "ne555", pins: 8, pins_max: 8,
 params: 13, blob: BlobShape::Exact(7), check: ne555_check, live_params: &[],
@@ -4218,9 +4225,8 @@ records").
    - `vUpper = (2/3)*vS` and `vLower = (1/3)*vS`, computed exactly as
      classic writes them (`(2.0 / 3.0) * vs`, DI:230-231).
    - R_out and the logic thresholds of W1c point 1 are not used.
-   - CV (pin 5) is never read or stamped, so an external voltage on it does
-     not move the thresholds. Input bias currents are not modelled (decision
-     7).
+   - With CTL (pin 5) wired they are its solved voltage and half of it
+     instead (point 14). Input bias currents are not modelled (decision 7).
 3. **Comparators and latch** (§5.2, DI:245-247). The state is one bit,
    `outHigh`, with power-on value 1 (`{outHigh: true}`, DI:233). One
    powered evaluation resolves the following, all comparisons strict, first
@@ -4283,6 +4289,24 @@ records").
      while HIGH, TRIG only while LOW, `pec3.mjs:1060-1065`) would avoid the
      echoes, but a `ThresholdFn` cannot see evaluator state, and it would
      break the invariant above.
+     A node that turns faster than about 1e6 V/s (an RC of a few us) has no
+     echo: its way back is within the 1e-15 s, and its published voltage
+     stays 1e-9 V past until its partition's next solve. With TRIG, THR and
+     RST on one partition that solve comes before the chip reads them
+     again. With one of them elsewhere (TRIG on its own RC from OUT, THR on
+     the timing capacitor), the other's crossing would read the pin where
+     it was: a TRIG still "below" `vLower` holds OUT HIGH against THR, and
+     the clock stops.
+     An RST elsewhere does the same where another 555 shares the TRIG node
+     and turned it round while this one was in reset. So before a solve, a partition's event, a source's
+     edge or a rail event, such a pin published within 1.5 uV of its
+     reference is published again where its segment has it by then
+     (`ClosedFormSolver::stale_pins`); nothing is aimed again. A pin with
+     no such partner (`pair_ne555`) is not looked at. A pin whose
+     own chip's CTL moves is left to that pair's events (point 14's CTL
+     group), and a partition is looked at only from its last aim until its
+     pins are found off their references, so a board of many 555s pays
+     nothing for the ones at rest.
    - **Stepped** (W1b point 6; the promotion of point 6). A step that shows
      a crossing is bisected onto it, landing within 1e-9 V past the
      threshold, and every step re-reads its readers. Crossing times carry
@@ -4307,7 +4331,8 @@ records").
        supply on a hub rail is W1f's.
 6. **Partitions** (W1c points 2-3). OUT (logic index 1) and DIS (5) are the
    output-capable pins: each free one joins every free supply pin. TRIG,
-   RST, THR and CV join nothing through the 555.
+   RST, THR and CV join nothing through the 555; the ladder's two resistors
+   join CV to a free supply pin as any resistor does.
    - With an ideal supply (pins 8 and 1 fixed), the timing network
      partitions by its own resistors and capacitor. An astable's or
      monostable's timing partition holds one capacitor and is closed-form,
@@ -4532,6 +4557,146 @@ SLFS022K (March 2026), section 6.4, Table 6-1, page 13. The core does. Classic
 seeds OUT high (4.9 V) at its load and falls one step later, so a counter on
 OUT reads one rising edge that the part never makes. Not followed;
 test/core/sine-read-by-chips.test.ts holds the core to the table.
+14. **CTL (pin 5).** Classic leaves the pin alone; the core models it, so the
+    two differ by the ladder's draw (`vS / 15 kohm`) on every board and by
+    the thresholds on a board that loads or drives the pin.
+    - **The ladder.** Three equal resistors from VCC to GND make both
+      references (TI SLFS022K, rev. March 2026, section 6.2, page 10; 5 kohm
+      each, Philips NE/SA/SE555, 31 August 1994, page 347, R7 to R9). The
+      compiler stamps them as 5 kohm and 10 kohm, so CTL reads `2/3 vS`
+      behind 3.33 kohm. The node between the lower two is internal and
+      unloaded: the lower reference is half of CTL, exactly.
+    - **The references.** THR resets above `V(5) - V(1)`, TRIG sets below
+      half of it (SLFS022K section 4, page 3; `ne555::references`). With
+      nothing else on the pin's net they are the thirds of `vS` point 2
+      states, to the bit: no watch, partition or event changes on such a
+      board, and its edges are those of a build without the ladder.
+    - **CTL still** (fixed or static). The watches of point 5 stand at its
+      published voltage, re-aimed when its partition re-solves, as a supply's.
+    - **CTL moving and the pin still.** The watch is CTL's, at the pin's
+      voltage over its share (`ne555::control_thresholds`).
+    - **Both in one-capacitor partitions.** Each keeps its closed form, and
+      the crossing is the first root of their difference, a sum of two
+      exponentials and the rail's own terms (`rails::ExpSum`,
+      `closed_form::control_crossing`). The two are always aimed at the same
+      instant and published together (`add_control_peers`): a comparator
+      never reads one side from before an event and the other from after it.
+      Exact only where both follow the same known rail or none, pin 1 stands
+      still and no signal moves either; otherwise `partition::build` steps
+      both.
+      A CTL whose capacitor has settled (under 1 pV left, on no moving rail)
+      stands still from its last aim on, and costs what a bare one does: an
+      event on a pin leaves it alone, and the crossing is a plain logarithm.
+      It is followed again from the instant anything re-solves its partition.
+      The chip's other pin is still brought to the event's instant, for the
+      chip reads both. What only a CTL ties to a changed partition is aimed
+      again, never solved again; crossings against CTL are searched once, at
+      the end of the instant (`PartitionSolver::finish_schedules`), after a
+      bound that takes no exponential has let most of them go
+      (`ExpSum::stays_clear`); and where the other pin stands still, a rail
+      move has the chip read only if it may have changed sides
+      (`closed_form::Face`). The catalog SAP-1 does within 1 % of the solves,
+      crossings and chip reads it did before CTL was modelled
+      (`ne555-control-cost.test.ts`).
+    - **Stepped.** The pin is watched against CTL's trial at the trial's own
+      instant, as against a moving supply.
+    - **A signal.** Where a generator tied to the datum (directly or through
+      other sources) moves CTL, TRIG or THR of a 555 whose CTL is wired with a
+      ramp or a sine, or moves pin 1 itself with a ramp, everything its comparators read is
+      an unknown of one Stepped partition (`PartitionBuild::control_signal`),
+      so that one solution holds both sides of each comparison at every
+      instant. A net a source fixes outright, a steady one too, has no unknown
+      to give: `Engine::load` puts each such input behind a 1 ohm tap of its
+      own, and pin 1 where a ramp moves it (`expand_control_taps`; the
+      comparators draw nothing, so a tap drops nothing, pin 1's current still
+      flows in the pin, and the caller's nodes and devices keep their
+      numbers). On an ideal supply the partition takes the exact
+      step (`linexp`) and samples it: the crossing is looked for on the exact
+      solution, the step halved until its quarter points agree with a parabola
+      through its ends and middle (`follows`), and a crest that passes the
+      threshold and comes back within the step is found at its turning point
+      (`interior_crossing`). A step cut at one crossing is searched again for
+      the others, since two chips may share it and a straight line between its
+      ends does not say which came first. TRIG is watched both ways: climbing
+      back past half of CTL it lets a THR already over CTL reset the output. A
+      sine is sampled at least 8 times a period. On a
+      `bench_psu` or battery the ordinary stepper does it, at least 16 steps a
+      period, landing 1 uV past the threshold (`SWEPT_RAIL_MARGIN_V`) because
+      the rail is solved again after the step. Edges agree with the drawn
+      waveforms' own crossings to 0.1 us in the tests of
+      `ne555-control-pin.test.ts`, whatever the frames, and between frame
+      sizes to about 10 us at worst on a supply that is itself solved. Such a
+      555 costs tens of times what a free-running one does. No board without a
+      waveform source is tapped, and on one that has a source, a tap no signal
+      reaches is one more static node. Without one a board is joined and
+      sampled only under **One partition** below. A generator with neither pin tied to the
+      datum (riding on a divider) is a branch of its partition instead, which
+      the ordinary stepper takes with no such search: in long frames an edge
+      there can come late or be missed.
+    - **One partition.** CTL and a TRIG or THR that would each be stepped in a
+      partition of its own (one on the rail and one not, a diode in the timing
+      path) are joined into one (`build_joined`) and searched like the ones
+      beside a signal. Apart, a step of CTL had the chip compare it with TRIG
+      as TRIG stood at its last step, which set the output for a few tenths of
+      a us, and chips sharing a CTL took each other through millions of steps.
+      Joining two makes a third stepped, so the search repeats until nothing
+      changes: the partitions do not depend on the order of the chips.
+    - **Joined, not connected.** No current passes between the circuits of a
+      joined partition, so what `partition::build` declines beside a hub rail,
+      an IC's free supply or a sliding chip is judged on each circuit as it is
+      wired (`state_circuit`): the joining never makes a board fail to load. A
+      thermistor wired to the hub rail itself, or a winding or thermistor
+      wired to an IC's free supply, still declines as it does without a 555.
+      A kernel the rail does not reach is left out of the rail's band
+      (`kernels_off_rail`), and a state other than a capacitor's is carried
+      through a sliding chip's two states where both read it alike
+      (`other_states_alike`).
+    - **Ringing.** A winding against a capacitor can pass a threshold and come
+      back between the samples of a long exact step. While such a ring moves a
+      watched node by more than 0.1 mV against its threshold, a step is at
+      most an eighth of its period (`ring_reach`); once it has died away the
+      steps are as long as before. On a solved supply the ordinary stepper
+      follows it, and a joined board with a ring that does not die away runs
+      up to five times slower than it did apart.
+    - **Pin 1 off ground.** A pin 1 behind a resistor moves by up to a
+      microvolt or so when OUT switches, so a swept comparator lands 1 uV past
+      there too. A load OUT sinks through that resistor moves it by
+      millivolts, enough to undo the comparison that switched OUT: such a
+      board has no consistent state and stops with -7, as with CTL open. A
+      ramp that takes the supply out of the chip's window and back turns the
+      drive off and on with no driver committed, so `ramp_crossing_at` brings
+      the partitions it drives up to that instant and solves them again.
+    - **Power-on.** CTL's capacitor holds it at 0 V, where a timing capacitor
+      also stands, and that one's ESR holds THR above it: 2.5 mV for the app's
+      1 ohm behind 2 kohm on 5 V. Read as a reset, that turns DIS on, which
+      takes the current and the 2.5 mV away and sets the latch again, with no
+      time passing: the full breadboard computer stopped at load with -7. A
+      real 555 is far too slow for it, and its upper comparator's NPN
+      Darlington inputs carry nothing that near pin 1. So while CTL stands
+      under `CTL_POWER_ON_V` (0.2 V, a chosen value), at load or later, a reset
+      waits until THR is that far above it (`reset_waits`): OUT is high from
+      the first instant with no pulse for a counter behind it, unless THR is
+      that far up already (a pin on the supply). It is looked for where THR
+      gets there and where CTL crosses 0.2 V (`pin_thresholds`,
+      `control_thresholds`, `power_on_thresholds`,
+      `closed_form::control_crossing`). TRIG's inputs are
+      PNP and work down to pin 1: a set does not wait.
+    - **One instant.** Elsewhere a comparator is not asked to change its mind
+      twice in one instant on less than `CTL_RESOLUTION_V` (1 mV): a stepped
+      partition's seed set and reset it for ever. Nor on less than that at all
+      while CTL is under 1 mV. The 555 is read again as CTL leaves, which RST's
+      release needs: it reads CTL as it was at its last crossing.
+    - **ESR limit.** Once CTL is past 0.2 V a reset that takes more than half
+      of it off TRIG sets the chip again. So a drop of more than 0.1 V across
+      the timing capacitor's own resistance (20 ohm at 5 mA) can have no
+      consistent state beside a CTL capacitor, and stops with -7: from 0.2 V
+      at load, under it where THR is just over CTL as that passes 0.2 V. An ESR beside an open CTL
+      does so only from a third of the supply.
+    - **CTL on ground.** The upper reference is 0 V and nothing is below half
+      of it, so OUT stays LOW. It powers up set like any other, and resets once
+      THR stands 0.2 V above ground (45 us with 11 kohm and 100 nF). Before
+      this point such a board oscillated.
+
 
 ## Kernel semantics: rails and sources (W1f)
 

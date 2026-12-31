@@ -152,9 +152,9 @@ export function eepromCarryImages(from: SimCircuit, to: SimCircuit, images: Read
   return out;
 }
 
-/** Synthetic records (section anchors, ratings, thermal models) are no component of their own. */
+/** Synthetic records (section anchors, ratings, thermal models, a 555's ladder) are no component of their own. */
 function isComponent(id: string): boolean {
-  return !/^(section_anchor|rating|thermal):/.test(id);
+  return !/^(section_anchor|rating|thermal|ne555_ladder):/.test(id);
 }
 
 function netOf(nets: readonly Net[], componentId: string, pinId: string | undefined): Net | undefined {

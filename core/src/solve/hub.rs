@@ -648,12 +648,12 @@ impl PartitionedSolver {
         }
         self.node_watch_parts = (vec![Vec::new(); node_count]).into();
         for (_, ic) in &self.ics {
-            for supply in [ic.vcc.node, ic.gnd.node] {
-                if !live[supply] {
+            for (i, pin) in ic.logic.iter().enumerate() {
+                if !partition::is_watched_read_pin(ic, i) {
                     continue;
                 }
-                for (i, pin) in ic.logic.iter().enumerate() {
-                    if !partition::is_watched_read_pin(ic, i) {
+                for supply in digital::ne555::threshold_nodes(ic, i) {
+                    if !live[supply] {
                         continue;
                     }
                     if let Some((p, _)) = self.local_index[pin.node] {
@@ -768,7 +768,7 @@ impl PartitionedSolver {
         // that moves with the rail on that node's published line, as one on
         // the rail itself is (F1v23 finding 4).
         let on_static_hub = |node: usize| self.local_index[node].is_some_and(|(p, _)| hub_parts[p] && self.partition_kinds[p] == PartitionKind::Static);
-        let watched_ics: Vec<u32> = (0..self.ics.len() as u32).filter(|&i| rail_ics.contains(&i) || { let ic = &self.ics[i as usize].1; on_static_hub(ic.vcc.node) || on_static_hub(ic.gnd.node) }).collect();
+        let watched_ics: Vec<u32> = (0..self.ics.len() as u32).filter(|&i| rail_ics.contains(&i) || { let ic = &self.ics[i as usize].1; on_static_hub(ic.vcc.node) || on_static_hub(ic.gnd.node) || (ic.ctl && [digital::NE555_CV, digital::NE555_TRIG, digital::NE555_THR].iter().any(|&i| on_static_hub(ic.logic[i].node))) }).collect();
         for &i in &watched_ics {
             let ic = &self.ics[i as usize].1;
             for (li, pin) in ic.logic.iter().enumerate() {
@@ -1032,12 +1032,14 @@ impl PartitionedSolver {
     }
 
     /// The IC supply nodes on static hub partitions, as `(node, a, s)`: a
-    /// threshold read against one moves with the rail along its line.
+    /// threshold read against one moves with the rail along its line. A wired
+    /// 555 CTL, and the pins it is compared with, are such nodes too.
     fn rail_followers(&self) -> Vec<(usize, f64, f64)> {
         let rail = self.hub.as_ref().unwrap().node;
         let mut out: Vec<(usize, f64, f64)> = Vec::new();
         for (_, ic) in &self.ics {
-            for node in [ic.vcc.node, ic.gnd.node] {
+            let control = [digital::NE555_CV, digital::NE555_TRIG, digital::NE555_THR];
+            for node in [ic.vcc.node, ic.gnd.node].into_iter().chain(control.into_iter().filter(|_| ic.ctl).map(|i| ic.logic[i].node)) {
                 if node == rail || self.fixed_node[node] || out.iter().any(|f| f.0 == node) {
                     continue;
                 }
@@ -2423,12 +2425,12 @@ impl PartitionedSolver {
             let hub = self.hub.as_ref().unwrap();
             (hub.cf_hubs.clone(), hub.reaim_cf.clone(), self.stepped.hub_partitions())
         };
-        let mut list: Vec<usize> = cf.iter().chain(&plain).chain(&stepped).copied().collect();
+        let mut cf: Vec<usize> = cf.into_iter().chain(plain).collect();
+        self.closed_form.add_control_peers(&mut cf);
+        let mut list: Vec<usize> = cf.iter().chain(&stepped).copied().collect();
         list.sort_unstable();
         self.begin_dynamic_writes_list(&list);
-        for p in cf.into_iter().chain(plain) {
-            readers.extend(self.closed_form.reaim(p, now, &self.live_params, &mut self.voltages, &mut self.currents));
-        }
+        self.closed_form.reaim_all(&cf, now, &self.live_params, &mut self.voltages, &mut self.currents, readers);
         self.stepped.republish_hubs(&self.live_params, &mut self.voltages, &mut self.currents);
         self.end_dynamic_writes();
     }
@@ -2536,12 +2538,11 @@ impl PartitionedSolver {
             let hub = self.hub.as_ref().unwrap();
             hub.cf_hubs.iter().chain(&hub.reaim_cf).copied().collect()
         };
+        self.closed_form.add_control_peers(&mut list);
         list.sort_unstable();
         list.dedup();
         self.begin_dynamic_writes_list(&list);
-        for &p in &list {
-            readers.extend(self.closed_form.reaim(p, now, &self.live_params, &mut self.voltages, &mut self.currents));
-        }
+        self.closed_form.reaim_all(&list, now, &self.live_params, &mut self.voltages, &mut self.currents, readers);
         self.end_dynamic_writes();
     }
 
@@ -3242,6 +3243,8 @@ impl PartitionedSolver {
             past_stepped.dedup();
             flipped_cf.sort_unstable();
             flipped_cf.dedup();
+            let own = flipped_cf.len();
+            self.closed_form.add_control_peers(&mut flipped_cf);
             // Move coalescing: a re-solve stands on the exact rail (one at
             // the held rail could stay past a band narrower than the budget,
             // and the loop would not settle), so the loop now owes its
@@ -3252,7 +3255,7 @@ impl PartitionedSolver {
             }
             if !flipped_cf.is_empty() {
                 self.begin_dynamic_writes_list(&flipped_cf);
-                readers.extend(self.closed_form.resolve_dirty(&flipped_cf, now, drivers, &self.live_params, &mut self.voltages, &mut self.currents)?);
+                self.closed_form.resolve_dirty_into(&flipped_cf, own, now, drivers, &self.live_params, &mut self.voltages, &mut self.currents, readers)?;
                 self.end_dynamic_writes();
             }
             if fresh {
@@ -4482,11 +4485,8 @@ impl PartitionedSolver {
                 }
             }
             for (_, ic) in self.ics.iter() {
-                if !(moved[ic.vcc.node] || moved[ic.gnd.node]) {
-                    continue;
-                }
                 for (i, pin) in ic.logic.iter().enumerate() {
-                    if let (true, Some((p, _))) = (partition::is_watched_read_pin(ic, i), self.local_index[pin.node]) {
+                    if let (true, Some((p, _))) = (partition::is_watched_read_pin(ic, i) && digital::ne555::threshold_nodes(ic, i).any(|n| moved[n]), self.local_index[pin.node]) {
                         if matches!(self.partition_kinds[p], PartitionKind::ClosedForm | PartitionKind::Stepped) {
                             dirty.push(PartitionId(p as u32));
                         }
@@ -4734,12 +4734,24 @@ impl PartitionedSolver {
         if self.wave.sources[w].sine && now >= self.wave.sources[w].watch_until {
             self.schedule_sine_watches(w, now);
         }
+        let drivers = Rc::clone(&self.driver_snapshot);
+        // A chip the ramp powers up or down starts or stops driving here with
+        // no driver committed: each partition it drives catches up to here as
+        // the chip stood, as to an edge, and re-solves from here.
+        let turned = self.partitions_ramp_power_turns(now);
+        if !turned.is_empty() {
+            let on_cc = self.stepped.catch_up_on_cc_rail(&turned, now, &drivers, &self.live_params, &self.voltages);
+            self.on_error(on_cc)?;
+            let result = self.stepped.catch_up(&turned, now, &drivers, &self.live_params, &self.voltages);
+            self.on_error(result)?;
+            let held = self.take_stepped_holds();
+            self.on_error(held)?;
+        }
         self.refresh_ramps(now);
         for k in self.wave_entries[w].clone() {
             let node = self.wave.resolved[k as usize].child_node;
             readers.extend(self.node_ic_readers[node].iter().map(|&d| DeviceId(d)));
         }
-        let drivers = Rc::clone(&self.driver_snapshot);
         self.static_solver.set_inputs_bounded(false);
         let result = self.static_solver.resolve_dirty_into(&[], now, &drivers, &mut readers);
         self.on_error(result)?;
@@ -4747,7 +4759,29 @@ impl PartitionedSolver {
         self.on_error(held)?;
         let published = self.finish_publish(now);
         self.on_error(published)?;
-        Ok((Vec::new(), readers))
+        Ok((turned.into_iter().map(|p| PartitionId(p as u32)).collect(), readers))
+    }
+
+    /// The stepped partitions driven by a chip whose supply a running ramp
+    /// takes across an edge of its power window between the published
+    /// instant and `now`.
+    fn partitions_ramp_power_turns(&self, now: f64) -> Vec<usize> {
+        let mut turned = Vec::new();
+        for (_, ic) in &self.ics {
+            let supply = [ic.vcc.node, ic.gnd.node];
+            if !supply.iter().any(|&n| self.wave.ramping[n]) {
+                continue;
+            }
+            let was = supply.map(|n| self.voltages[n]);
+            let is = supply.map(|n| self.wave.value(n, now, &self.voltages).unwrap_or(self.voltages[n]));
+            if digital::power::powered(ic, was[0], was[1]) != digital::power::powered(ic, is[0], is[1]) {
+                let parts = ic.logic.iter().filter_map(|pin| self.local_index[pin.node]).map(|(p, _)| p);
+                turned.extend(parts.filter(|&p| self.partition_kinds[p] == PartitionKind::Stepped));
+            }
+        }
+        turned.sort_unstable();
+        turned.dedup();
+        turned
     }
 
     /// Every waveform source's digital slot (Readouts: never `NaN`).

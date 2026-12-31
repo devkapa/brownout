@@ -63,6 +63,7 @@
 import { CoreEngine, type CoreParamChange } from "../../../src/core/engine.js";
 import { CoreUnsupportedError } from "../../../src/core/errors.js";
 import { CORE_IMPLEMENTED_KINDS } from "../../../src/core/kinds.js";
+import { netVOnBoard, withNe555Ladder, withoutNe555Ladder } from "./ne555-ladder.js";
 import { HeadlessRunner, type HeadlessRunOptions } from "../../../src/host/headless.js";
 import type { SimCircuit } from "../../../src/sim/engine/sim-engine.js";
 
@@ -148,7 +149,7 @@ export function replayStimuliOnClassic(
   phases: readonly StimulusPhase[],
   fixedStepS: number = STIMULUS_FIXED_STEP_S,
 ): StimulusStepSample[] {
-  let working = structuredClone(circuit);
+  let working = structuredClone(withNe555Ladder(circuit));
   const runner = new HeadlessRunner();
   const samples: StimulusStepSample[] = [];
 
@@ -164,8 +165,8 @@ export function replayStimuliOnClassic(
         samples.push({
           phaseIndex,
           simTime: sample.simTime,
-          netV: sample.netV,
-          elementI: sample.elementI,
+          netV: netVOnBoard(circuit, sample.netV),
+          elementI: withoutNe555Ladder(sample.elementI),
           digitalState: { ...runner.engine.digitalState },
         });
       },

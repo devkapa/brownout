@@ -515,9 +515,17 @@ function supplyReturnUnion(
 }
 
 export function findSectionAnchors(circuit: SimCircuit, built: CoreNodeBuild): SectionAnchor[] {
-  const { find } = supplyReturnUnion(circuit, built);
+  const { find, parent, waiting } = supplyReturnUnion(circuit, built);
   const nodeOf = (componentId: string, pinId: string): number | undefined =>
     built.pinNode.get(corePinKey(componentId, pinId));
+  // A 555 left waiting is still unpowered, but its CTL ladder (compile/ne555.ts) is two resistors whatever its supply
+  // does, so the nodes it ties are one section: anchored apart, its loose lead would stand at 0 V and draw VCC through
+  // the ladder into nothing.
+  for (const { id, kind } of circuit.components) {
+    if (kind !== "ne555" || !waiting.has(id)) continue;
+    const [vcc, ...rest] = ["8", "5", "1"].map((pin) => nodeOf(id, pin)).filter((node) => node !== undefined);
+    for (const node of rest) parent[find(node)] = find(vcc!);
+  }
 
   const groundRoot = find(0);
   const anchors = new Map<number, SectionAnchor>();
