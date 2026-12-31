@@ -721,8 +721,10 @@ impl IcEvaluator {
             match result {
                 None => {
                     // A set under way is off: with its supply back the chip
-                    // starts on it again.
-                    if state.wait.take().is_some() {
+                    // starts on it again. One whose HIGH has just come, and
+                    // dragged the supply down, is done.
+                    let low = live.is_none_or(|d| d[entry.output_drivers[0].0 as usize].committed() == Some(Mode::Low));
+                    if state.wait.take().is_some() && low {
                         push_level(out, live, entry.output_drivers[0], Mode::Low, DelaySet::uniform(0.0));
                         push_level(out, live, entry.output_drivers[1], Mode::Low, DelaySet::uniform(0.0));
                     }
@@ -2333,7 +2335,7 @@ impl DeviceEvaluator for IcEvaluator {
         let nodes = digital::ne555::depth_nodes(ic);
         let told = match seen {
             Seen::Ahead(volts) => state.told(now, volts.map(|v| digital::ne555::trigger_depth(ic, v))),
-            Seen::Stepped { steps, come, turned } => state.read(ic, now, nodes.map(|n| voltages[n]), (steps, come, turned)),
+            Seen::Stepped { steps, come, held, turned } => state.read(ic, now, nodes.map(|n| voltages[n]), (steps, come, held, turned)),
         };
         // LOW takes back what they were told before.
         let ask = |level, delays| entry.output_drivers[..2].iter().map(move |&driver| DriverRequest::Level { driver, level, delays });

@@ -72,6 +72,8 @@ pub fn delays(lh: f64) -> crate::drivers::DelaySet {
 pub const LOOKS_S: [f64; 14] = [0.0, 2e-9, 8e-9, 20e-9, 40e-9, 70e-9, SET_DELAY_MIN_S, 160e-9, 220e-9, 300e-9, 400e-9, 530e-9, 700e-9, 1000e-9];
 /// The least time between two reads of a TRIG that has to be stepped to, s.
 const READ_STEP_S: f64 = 2e-9;
+/// How near two instants are one to a set, s.
+const LANDED_S: f64 = 1e-12;
 /// How far TRIG has to move against its reference at once, as a share of the
 /// supply, by what is outside its partition: 1 ns or less of a set.
 const STEP_DEPTH: f64 = 1e-4;
@@ -226,8 +228,9 @@ pub enum Seen<'a> {
     Ahead(&'a [[f64; 4]; LOOKS_S.len()]),
     /// One of them takes the solver's steps to know: the steps committed at
     /// this instant, how far the partition of each has come (`None` for one
-    /// not in any), and whether a source took a new line at this instant.
-    Stepped { steps: &'a [Stretch], come: [Option<f64>; 4], turned: bool },
+    /// not in any), which of the others stand between events, and whether a
+    /// source took a new line at this instant.
+    Stepped { steps: &'a [Stretch], come: [Option<f64>; 4], held: [bool; 4], turned: bool },
 }
 
 /// A set under way: the latch has turned, OUT and DIS have not followed.
@@ -400,14 +403,17 @@ impl Ne555State {
 
     /// TRIG, or what it stands against, is in a partition that is stepped:
     /// the answer is a [`Seen::Stepped`], beside the voltages published now.
-    pub fn read(&mut self, ic: &IcRecord, now: f64, volts: [f64; 4], (steps, come, turned): (&[Stretch], [Option<f64>; 4], bool)) -> Told {
+    pub fn read(&mut self, ic: &IcRecord, now: f64, volts: [f64; 4], (steps, come, held, turned): (&[Stretch], [Option<f64>; 4], [bool; 4], bool)) -> Told {
         let Some(w) = &mut self.wait else { return Told::Same };
         let at = come.into_iter().flatten().fold(now, f64::min);
+        // One a rounding behind is there: brought on again at each of a run of
+        // crossings that close, it would never get past them.
+        let behind = |t: f64, by: f64| by - t > LANDED_S;
         let here = trigger_depth(ic, volts);
         match &mut w.ahead {
             Ahead::Read { .. } => {}
             Ahead::Told { due, .. } if now >= *due => return Told::Same,
-            Ahead::New { sampled } if at < now && !*sampled => {
+            Ahead::New { sampled } if behind(at, now) && !*sampled => {
                 *sampled = true;
                 return Told::Sample;
             }
@@ -423,13 +429,13 @@ impl Ne555State {
         let was = w.volts;
         // Something outside its partitions has moved, or begun to, and they
         // took no step to here for it.
-        let outside = std::array::from_fn(|k| if come[k].is_some() { was[k] } else { volts[k] });
+        let outside = std::array::from_fn(|k| if come[k].is_none() && held[k] { volts[k] } else { was[k] });
         let turned = turned || (trigger_depth(ic, outside) - trigger_depth(ic, was)).abs() > STEP_DEPTH;
         if turned {
             (*corner, *pace) = (now, 0.0);
         }
         // Two partitions are followed where both have come to the same point.
-        if !*sampled && at < now && (turned || come.into_iter().flatten().any(|t| t > at)) {
+        if !*sampled && behind(at, now) && (turned || come.into_iter().flatten().any(|t| behind(at, t))) {
             *sampled = true;
             return Told::Sample;
         }

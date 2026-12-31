@@ -1155,6 +1155,11 @@ impl PartitionSolver for MultiHubSolver {
         self.parts[if s == u32::MAX { 0 } else { s as usize }].stepped_at(node)
     }
 
+    fn source_moves(&self, node: usize) -> bool {
+        let s = self.node_section.get(node).copied().unwrap_or(u32::MAX);
+        self.parts[if s == u32::MAX { 0 } else { s as usize }].source_moves(node)
+    }
+
     fn stretches(&self, device: DeviceId) -> &[crate::digital::ne555::Stretch] {
         self.parts[self.device_owner(device.0 as usize)].stretches(device)
     }

@@ -914,6 +914,9 @@ pub struct Kernel<S: PartitionSolver, E: DeviceEvaluator> {
     /// Whether the instant in progress applied a live waveform source edge:
     /// scheduled input, so progress whatever it turned back.
     instant_source: bool,
+    /// Set by a source that took a new line at this instant (an edge or a
+    /// corner, not a crossing on its way), for the 555 sets under way.
+    instant_turn: bool,
     /// Ruling R86: the host step in flight ([`HOST_STEP_EVENT_CAP`]), kept
     /// while a budgeted advance yields inside it; the event cap; the wall
     /// time spent inside budgeted advances, and where the progress window
@@ -984,6 +987,7 @@ impl<S: PartitionSolver + Clone, E: DeviceEvaluator + Clone> Clone for Kernel<S,
             instant_other: self.instant_other.clone(),
             instant_redrive: self.instant_redrive.clone(),
             instant_source: self.instant_source.clone(),
+            instant_turn: self.instant_turn,
             host_step: self.host_step.clone(),
             event_cap: self.event_cap.clone(),
             busy_ms: self.busy_ms.clone(),
@@ -1068,6 +1072,7 @@ impl<S: PartitionSolver, E: DeviceEvaluator> Kernel<S, E> {
             instant_other: false,
             instant_redrive: false,
             instant_source: false,
+            instant_turn: false,
             host_step: None,
             event_cap: HOST_STEP_EVENT_CAP,
             busy_ms: 0.0,
@@ -1436,7 +1441,7 @@ impl<S: PartitionSolver, E: DeviceEvaluator> Kernel<S, E> {
             let seen = if told {
                 Seen::Ahead(&ahead)
             } else {
-                Seen::Stepped { steps: self.solver.stretches(device), come: stepped, turned: self.instant_source }
+                Seen::Stepped { steps: self.solver.stretches(device), come: stepped, held: nodes.map(|n| !self.solver.source_moves(n as usize)), turned: self.instant_turn }
             };
             self.evaluator.fall_ahead(device, now, self.solver.voltages(), seen, &self.drivers, &mut answers);
             for answer in answers {
@@ -1627,6 +1632,7 @@ impl<S: PartitionSolver, E: DeviceEvaluator> Kernel<S, E> {
                 EventKind::Source { device, version } => {
                     if self.solver.source_current(device, version) {
                         self.instant_source = true;
+                        self.instant_turn |= version & crate::solve::live::WATCH_BIT == 0;
                         let (dirty_partitions, readers) = self.solver.source_edge(device, version, self.time).map_err(KernelError::SolveFailed)?;
                         dirty.extend(dirty_partitions);
                         directly_affected.extend(readers);
@@ -2216,6 +2222,7 @@ impl<S: PartitionSolver, E: DeviceEvaluator> Kernel<S, E> {
             self.instant_rail = false;
             self.instant_other = false;
             self.instant_source = false;
+            self.instant_turn = false;
             self.instant_redrive = false;
 
             // W2b: the samples before this instant are final on the state

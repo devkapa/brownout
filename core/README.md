@@ -4287,13 +4287,19 @@ records").
    2 ns after the set or the last corner, then each time as far again as it has
    come from there and no more than 0.7 of what is left, until the end is within
    2 ns. A corner is an event that sets the partition off afresh, a source that
-   takes a new line, or a move of 1e-4 of the supply by what is outside it; the
-   partition is brought to it first. Where two of the nodes are in two stepped
+   takes a new line, or a move of 1e-4 of the supply by what is outside it and
+   no source is ramping; the partition is brought to it first. One within 1e-12 s
+   of an instant is at it: a source on CTL can close and open TRIG's crossing
+   many times in one, and a partition set off afresh at each never gets past
+   them (`runs on where a generator on CTL takes the reference back over TRIG
+   during the set`). Where two of the nodes are in two stepped
    partitions (pin 8 behind a resistor on its own capacitor), the set goes on
    only from one instant both have come to to the next.
 
    What comes out is the curve integrated over TRIG's exact path within 2 ns in
-   closed form, in any frames, and within 5 ns or so stepped plus what the
+   closed form (a generator of 1 MHz and up on TRIG read in frames of a few ns
+   can take it to 16 ns: a request is kept while it is within 1 ns, and a peak
+   between two of the 14 instants with it), and within 5 ns or so stepped plus what the
    solver's own voltages are off: 10 mV just after a step into an RC of tens of
    ns is another 10 to 40 ns near the reference, where the curve is steepest.
    A TRIG that comes back up counts for as far as it went. The curve is read

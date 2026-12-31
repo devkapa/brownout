@@ -362,6 +362,28 @@ describe("the NE555's switching delay", () => {
     expect(Math.abs(rise - want), `${rise} s, not ${want}`).toBeLessThan(6e-9);
   });
 
+  it("runs on where a generator on CTL takes the reference back over TRIG during the set", () => {
+    // Pin 8 behind a resistor, TRIG on an RC and CTL on a triangle: the crossings close while the set is under way.
+    const seen = [10, 1000].flatMap((rs) =>
+      [5e5, 5.6e5, 6.2e5, 6.8e5, 7.4e5, 8e5, 8.6e5, 9.2e5, 9.8e5].map((frequency) => {
+        const pulse = (id: string, v1: number, v2: number, td: number) => P(id, "pulse_gen", ["pos", "neg"], { v1, v2, td, tr: 1e-9, tf: 1e-9, pw: 1, per: 2 });
+        const c = circuit(
+          [supply, chip("t"), R("rs", rs), pulse("rst", 0, 4, 1e-6), R("rl", 10_000), pulse("a", 5, 1.5, 4e-6), R("rq", 1000), C("cq", 3e-11), P("k", "signal_gen", ["pos", "neg"], { waveform: "triangle", offset: 3.3, amplitude: 0.8, frequency, phaseDeg: 0, rSource: 0 })],
+          [W("v.neg", "t.1", "t.6", "rst.neg", "rl.b", "a.neg", "cq.b", "k.neg"), W("v.pos", "rs.a"), W("rs.b", "t.8"), W("rst.pos", "t.4"), W("t.3", "rl.a"), W("a.pos", "rq.a"), W("rq.b", "cq.a", "t.2"), W("k.pos", "t.5")],
+        );
+        const e = new CoreEngine();
+        e.load(c);
+        e.enableTrace(true);
+        e.advance(8e-6);
+        const failure = e.lastAdvanceFailure?.message ?? null;
+        const out = e.readTrace().some((x) => x.key === "t" && x.value === 1 && x.t > 4e-6);
+        e.dispose();
+        return { rs, frequency, failure, out };
+      }),
+    );
+    expect(seen.filter((x) => x.failure !== null || !x.out)).toEqual([]);
+  });
+
   it("goes on with a stepped set across an edit made just before its end", () => {
     const parts = [supply, chip("t"), P("g", "pulse_gen", ["pos", "neg"], { v1: 5, v2: 1.2, td: 1e-5, tr: 1e-9, tf: 1e-9, pw: 1, per: 2 }), R("rq", 1000), C("cq", 1e-10), P("rst", "pulse_gen", ["pos", "neg"], { v1: 0, v2: 4, td: 1e-6, tr: 1e-9, tf: 1e-9, pw: 1, per: 2 }), R("rl", 10_000)];
     const wires = [W("v.pos", "t.8"), W("v.neg", "t.1", "t.6", "g.neg", "cq.b", "rst.neg", "rl.b"), W("g.pos", "rq.a"), W("rq.b", "cq.a", "t.2"), W("rst.pos", "t.4"), W("t.3", "rl.a")];

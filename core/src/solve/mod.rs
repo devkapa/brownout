@@ -965,6 +965,11 @@ pub trait PartitionSolver {
         None
     }
 
+    /// Whether a source's ramp or sine moves the fixed node `node` now.
+    fn source_moves(&self, _node: usize) -> bool {
+        false
+    }
+
     /// The steps taken at this instant by the partitions that hold a pin the
     /// NE555 `device`'s set delay goes by, in the order they were.
     fn stretches(&self, _device: DeviceId) -> &[digital::ne555::Stretch] {
@@ -1388,6 +1393,10 @@ impl PartitionSolver for Box<dyn PartitionSolver> {
 
     fn stepped_at(&self, node: usize) -> Option<f64> {
         (**self).stepped_at(node)
+    }
+
+    fn source_moves(&self, node: usize) -> bool {
+        (**self).source_moves(node)
     }
 
     fn stretches(&self, device: DeviceId) -> &[digital::ne555::Stretch] {
@@ -8280,6 +8289,10 @@ impl PartitionSolver for PartitionedSolver {
     fn stepped_at(&self, node: usize) -> Option<f64> {
         let (p, _) = self.local_index[node]?;
         (self.partition_kinds[p] == PartitionKind::Stepped).then(|| self.stepped.committed(p).map(|(t, _)| t)).flatten()
+    }
+
+    fn source_moves(&self, node: usize) -> bool {
+        self.wave.ramping[node]
     }
 
     fn stretches(&self, device: DeviceId) -> &[digital::ne555::Stretch] {
