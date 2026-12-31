@@ -4303,18 +4303,21 @@ citations are at `3b22a3e` ("Kind codes and records").
       junction hold as they are (`JunctionLaw::monotone_slope`,
       `curve_vtn`).
     - **The value.** `params.rs` (`rs_r`, `rs_g`, `rs_b`; `rs1`, `rs2`) as
-      authored. Else the library's `specs.rs` for the die: a part named by
-      `catalogUid` while the component's `color` and `vf` are still its own
-      (the same colour or none, `vf` within 0.5 V); else the library `led` of
-      that colour, within 0.5 V; else the one nearest in `vf`, which tells
-      the material. An Inspector recolours an LED by its params alone, so its
-      uid does not say what it is. The channels of an `rgb_led` (red, green,
-      blue) and a `bicolor_led` (`color1`, `color2`) are looked up as `led`s;
-      a `seg7` has its own part's `rs`.
+      authored. Else the library's `specs.rs` for the die. The voltage tells
+      the material first: the choice is among the library `led`s within 0.5 V
+      of `vf`, by the nearest hue and then the nearest `vf` (the nearest `vf`
+      alone when none is in reach, or the colour is missing or not known).
+      Hue and not name, since one colour has many: "amber", `#ff8800` and a
+      drawing's tint of it. An `led`'s own part, named by `catalogUid`, is
+      kept while it is in reach and within 15 degrees of its hue, or either
+      colour is not known. An Inspector recolours an LED by its params alone, so its uid
+      does not say what it is. The channels of an `rgb_led` (red, green,
+      blue) and a `bicolor_led` (`color1`, `color2`) are looked up as `led`s,
+      and their own part's `rs` is not read; a `seg7` has its own part's.
     - The library's value is times `if_max / iRated`: a part re-rated by
       `iRated` is a die of another area, and `Is` scales with that area
       already. At most half of `vf` is across it at `iRated`. A named part
-      without one has 0. Both engines resolve it in
+      without one has 0 while its colour and `vf` are its own. Both engines resolve it in
       `src/sim/engine/led-resistance.ts`, and the record carries the result.
     - **The catalog's values** are fits of `V(I) = V20 + vtn ln(I / 20 mA) +
       rs (I - 20 mA)`, `n = 2`, to typical datasheet curves; for each part,

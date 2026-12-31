@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { CoreEngine } from "../../src/core/engine.js";
 import { initCore } from "../../src/core/wasm.js";
+import { getPartLibrary, resetPartLibrary, setPartLibrary } from "../../src/parts/part-library.js";
 import { SimEngine, type SimCircuit } from "../../src/sim/engine/sim-engine.js";
 
 /**
@@ -138,6 +139,35 @@ describe.each(Object.keys(engines))("LED series resistance: %s", (name) => {
     const bicolor = (params: Record<string, number | string>) =>
       read(across(3.5, { ...part("d", "bicolor_led", ["a1", "a2", "k"], params), catalogUid: "led-bicolor" }, "a1", "k")).element;
     expect(bicolor({ color1: "blue", vf1: 3 }) / blue).toBeCloseTo(1, 5);
+  });
+
+  it("knows a colour by any of its names, and a material through its voltage's spread", () => {
+    // Each pair is one material written two ways. 0.3 V over Vf, where the resistance sets the current.
+    const current = (color: string, vf: number, uid?: string): number =>
+      read(across(vf + 0.3, { ...led(color, vf), ...(uid ? { catalogUid: uid } : {}) }, "a", "k")).element;
+    for (const [uid, color, name, vf] of [
+      ["led-amber", "#ff8800", "amber", 2], ["led-yellow", "#ffcc00", "yellow", 2.04],
+      ["led-green", "green", "#4aff4a", 2.1], ["led-red", "red", "#ff4a4a", 2],
+      [undefined, "green", "#22c55e", 2.1], [undefined, "#ff8800", "#f59e0b", 2],
+    ] as const) {
+      expect(current(name, vf, uid) / current(color, vf, uid), `${name} at ${vf} V`).toBeCloseTo(1, 5);
+    }
+    const bicolor = (vf2: number): number => read(across(vf2 + 0.3,
+      part("d", "bicolor_led", ["a1", "a2", "k"], { color1: "#ff4a4a", color2: "#4aff4a", vf1: 1.8, vf2 }), "a2", "k")).element;
+    expect(bicolor(2.1) / bicolor(1.9)).toBeCloseTo(1, 5);
+  });
+
+  it("takes a host's LED part that has no default params", () => {
+    const { default_params: _, ...bare } = getPartLibrary().find((p) => p.uid === "led-blue")!;
+    // Its own specs object: a part is known by that, and led-blue must not answer for it.
+    const host = { ...bare, uid: "led-host", electrical_specs: { ...bare.electrical_specs } };
+    setPartLibrary([...getPartLibrary(), host as unknown as ReturnType<typeof getPartLibrary>[number]]);
+    try {
+      const amps = (uid: string) => read(across(3.5, { ...led("blue", 3), catalogUid: uid }, "a", "k")).element;
+      expect(amps("led-host") / amps("led-blue")).toBeCloseTo(1, 5);
+    } finally {
+      resetPartLibrary();
+    }
   });
 
   it("an authored rs wins, 0 is none, and iRated re-rates the catalog's", () => {

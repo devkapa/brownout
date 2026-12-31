@@ -17,58 +17,95 @@ const NO_RESISTANCE: Die = { rs: 0, ifMax: undefined };
 /** Two forward voltages further apart than this are two materials, not the spread of one (V). */
 const SAME_DIE_VOLTS = 0.5;
 
-/** The colours of an `rgb_led`'s dice; a `bicolor_led` names its own. */
-const RGB_COLORS: Record<string, string> = { vf_r: "red", vf_g: "green", vf_b: "blue" };
+/** An LED within this of its part's hue is still that part's colour (degrees). */
+const SAME_HUE = 15;
 
-function colorOf(value: unknown): string {
-  return String(value ?? "").trim().toLowerCase();
+/** The hues LEDs are named by, degrees; -1 is white. */
+const NAMED_HUES: Record<string, number> = {
+  red: 0, orange: 39, amber: 32, yellow: 48, lime: 120, green: 120, blue: 240, white: -1,
+};
+
+/** A colour's hue in degrees, -1 for a white or a grey, undefined for no colour or one not known. */
+function hueOf(value: unknown): number | undefined {
+  const text = String(value ?? "").trim().toLowerCase();
+  if (Object.hasOwn(NAMED_HUES, text)) return NAMED_HUES[text];
+  let hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/.exec(text)?.[1];
+  if (!hex) return undefined;
+  if (hex.length === 3) hex = hex.replace(/./g, "$&$&");
+  const [r, g, b] = [0, 2, 4].map((at) => parseInt(hex.slice(at, at + 2), 16)) as [number, number, number];
+  const max = Math.max(r, g, b);
+  const span = max - Math.min(r, g, b);
+  if (span <= 0.15 * max) return -1;
+  const sextant = max === r ? (g - b) / span : max === g ? 2 + (b - r) / span : 4 + (r - g) / span;
+  return (60 * sextant + 360) % 360;
 }
 
-let dieCache = new Map<ElectricalSpecs | undefined, Map<string, Die>>();
-let dieCacheVersion = 0;
+/** How far apart two hues are, 0 to 180 degrees; a white is 180 from every hue. */
+function hueDistance(a: number, b: number): number {
+  if (a < 0 || b < 0) return a === b ? 0 : 180;
+  const off = Math.abs(a - b);
+  return Math.min(off, 360 - off);
+}
 
 /**
  * The die an LED of this colour and forward voltage is made of. Those two are
  * params and can be edited apart from the part they came with (a red LED
  * recoloured blue is still a `led-red` with new params), so the part's own
- * resistance holds only while they are still its own. Otherwise the library
- * LED of that colour, or, for a colour or a voltage the library does not
- * have, the one nearest in voltage: the voltage tells the material.
+ * resistance holds only while they are still its own. The voltage tells the
+ * material first: the choice is among the library LEDs within
+ * `SAME_DIE_VOLTS` of it, by the nearest hue and then the nearest voltage.
+ * By hue and not by name, since one colour has many: "amber", "#ff8800" and
+ * a drawing's tint of it. With no LED in reach, or no known colour, the one
+ * nearest in voltage.
  */
-function dieFor(own: ElectricalSpecs | undefined, color: string, vf: number): Die {
-  if (dieCacheVersion !== getPartLibraryVersion()) {
-    dieCache = new Map();
-    dieCacheVersion = getPartLibraryVersion();
-  }
-  let byLook = dieCache.get(own);
-  if (!byLook) dieCache.set(own, (byLook = new Map()));
-  const key = `${color}|${vf}`;
-  let die = byLook.get(key);
-  if (!die) byLook.set(key, (die = findDie(own, color, vf)));
-  return die;
-}
-
-function findDie(own: ElectricalSpecs | undefined, color: string, vf: number): Die {
-  let sameColor: Die | undefined;
-  let nearest = NO_RESISTANCE;
-  let nearestVolts = Infinity;
+function findDie(own: ElectricalSpecs | undefined, color: unknown, vf: number): Die {
+  const hue = hueOf(color);
+  let best = NO_RESISTANCE;
+  let bestHueOff = Infinity;
+  let bestVolts = Infinity;
   for (const part of getPartLibrary()) {
     const specs = part.electrical_specs;
     if (part.kind !== "led" || !specs) continue;
-    const off = Math.abs(Number(specs.vf ?? part.default_params.vf ?? 1.8) - vf);
-    const partColor = colorOf(part.default_params.color);
-    if (specs === own && off <= SAME_DIE_VOLTS && (color === "" || partColor === "" || partColor === color)) {
+    const volts = Math.abs(Number(specs.vf ?? part.default_params?.vf ?? 1.8) - vf);
+    const inReach = volts <= SAME_DIE_VOLTS;
+    const partHue = hueOf(part.default_params?.color);
+    if (specs === own && inReach && (hue === undefined || partHue === undefined || hueDistance(hue, partHue) <= SAME_HUE)) {
       return { rs: specs.rs ?? 0, ifMax: specs.if_max };
     }
     if (specs.rs === undefined) continue;
-    const die = { rs: specs.rs, ifMax: specs.if_max };
-    if (color !== "" && partColor === color && off <= SAME_DIE_VOLTS) sameColor ??= die;
-    if (off < nearestVolts) {
-      nearest = die;
-      nearestVolts = off;
+    // Out of reach sorts behind every hue; an unknown hue on either side behind every known one in reach.
+    const hueOff = !inReach ? 1000 : hue === undefined || partHue === undefined ? 360 : hueDistance(hue, partHue);
+    if (hueOff < bestHueOff || (hueOff === bestHueOff && volts < bestVolts)) {
+      best = { rs: specs.rs, ifMax: specs.if_max };
+      bestHueOff = hueOff;
+      bestVolts = volts;
     }
   }
-  return sameColor ?? nearest;
+  return best;
+}
+
+/** A component's dice, one per channel, with what they were found from. */
+interface Memo {
+  version: number;
+  own: ElectricalSpecs | undefined;
+  color: unknown;
+  vf: number;
+  die: Die;
+}
+
+// The classic engine asks on every stamp. The memo is checked against what
+// it was found from, so an in-place edit is seen.
+const memos = new WeakMap<object, Memo[]>();
+
+function dieFor(comp: object, channel: number, own: ElectricalSpecs | undefined, color: unknown, vf: number): Die {
+  const version = getPartLibraryVersion();
+  let channels = memos.get(comp);
+  if (!channels) memos.set(comp, (channels = []));
+  const hit = channels[channel];
+  if (hit && hit.version === version && hit.own === own && hit.color === color && hit.vf === vf) return hit.die;
+  const die = findDie(own, color, vf);
+  channels[channel] = { version, own, color, vf, die };
+  return die;
 }
 
 /**
@@ -93,15 +130,26 @@ type Params = { params: Record<string, unknown>; catalogUid?: string };
  */
 export function ledSeriesResistance(comp: Params, specs: ElectricalSpecs | undefined, vf25: number, iRated: number): number {
   const { rs, color } = comp.params;
-  const die = rs !== undefined ? NO_RESISTANCE : dieFor(comp.catalogUid ? specs : undefined, colorOf(color), vf25);
+  const die = rs !== undefined ? NO_RESISTANCE : dieFor(comp, 0, comp.catalogUid ? specs : undefined, color, vf25);
   return resolve(rs, die, iRated, vf25);
 }
 
+/** The channels of an `rgb_led` and a `bicolor_led`, by their voltage params. A `bicolor_led` names its colours. */
+const CHANNELS: Record<string, { at: number; rs: string; color?: string; colorParam?: string }> = {
+  vf_r: { at: 0, rs: "rs_r", color: "red" },
+  vf_g: { at: 1, rs: "rs_g", color: "green" },
+  vf_b: { at: 2, rs: "rs_b", color: "blue" },
+  vf1: { at: 0, rs: "rs1", colorParam: "color1" },
+  vf2: { at: 1, rs: "rs2", colorParam: "color2" },
+};
+
 /** One channel of an `rgb_led` or `bicolor_led`, named by its voltage param: `rs_r` beside `vf_r`, `rs1` beside `vf1`. */
 export function ledChannelResistance(comp: Params, vfParam: string, vf25: number, iRated: number): number {
-  const rs = comp.params[vfParam.replace("vf", "rs")];
-  const color = RGB_COLORS[vfParam] ?? comp.params[vfParam.replace("vf", "color")];
-  return resolve(rs, rs !== undefined ? NO_RESISTANCE : dieFor(undefined, colorOf(color), vf25), iRated, vf25);
+  const channel = CHANNELS[vfParam]!;
+  const rs = comp.params[channel.rs];
+  if (rs !== undefined) return resolve(rs, NO_RESISTANCE, iRated, vf25);
+  const color = channel.color ?? comp.params[channel.colorParam!];
+  return resolve(undefined, dieFor(comp, channel.at, undefined, color, vf25), iRated, vf25);
 }
 
 /** A 7-segment display's segment: the display's own part's value. */

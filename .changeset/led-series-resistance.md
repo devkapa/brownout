@@ -2,7 +2,7 @@
 "brownout": minor
 ---
 
-LEDs have a series resistance, on both engines. An LED was a bare exponential, so its forward voltage barely rose past 20 mA: a red LED held at 2.0 V carried 0.96 A, where its datasheet says 0.1 A. Each LED in the bundled library now has the resistance of its datasheet curve: 1.6 ohm for red, 3.7 for yellow and amber, 5.8 for green, 10 for blue and white, and 19 for each segment of a 7-segment display. The resistance follows the LED's own colour and forward voltage, so an LED recoloured by its params has its new colour's. `rs` on an `led` or 7-segment (`rs_r`, `rs_g`, `rs_b` on an `rgb_led`, `rs1`, `rs2` on a `bicolor_led`) sets it by hand, and `electrical_specs.rs` sets it for a library part; 0, or a named library part without one, is the old law.
+LEDs have a series resistance, on both engines. An LED was a bare exponential, so its forward voltage barely rose past 20 mA: a red LED held at 2.0 V carried 0.96 A, where its datasheet says 0.1 A. Each LED in the bundled library now has the resistance of its datasheet curve: 1.6 ohm for red, 3.7 for yellow and amber, 5.8 for green, 10 for blue and white, and 19 for each segment of a 7-segment display. The resistance follows the LED's own colour and forward voltage, so an LED recoloured by its params has its new colour's. `rs` on an `led` or 7-segment (`rs_r`, `rs_g`, `rs_b` on an `rgb_led`, `rs1`, `rs2` on a `bicolor_led`) sets it by hand, and 0 is the old law. `electrical_specs.rs` sets it for an `led` or 7-segment library part, and a named one without it keeps the old law while its colour and voltage are the part's own; RGB and bicolour LEDs take each colour's value from the library's `led`s.
 
 What changes on an existing circuit:
 
