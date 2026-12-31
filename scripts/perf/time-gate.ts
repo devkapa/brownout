@@ -32,7 +32,8 @@
  * build that was slower on that board read 1.180 to 1.225 there, 1.192 at the
  * median, where the one it was fixed in read 1.130: its limit is between.
  *
- * BROWNOUT_SAP1_BOARDS adds the battery SAP-1, which is not in this repo.
+ * BROWNOUT_SAP1_BOARDS adds the SAP-1 on a battery and on a bench supply, which
+ * is not in this repo.
  */
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -147,6 +148,43 @@ function timers(supply: { kind: "battery_pack" | "voltage_source"; params: Recor
   return { id: "timers", components, wires } as unknown as SimCircuit;
 }
 
+/**
+ * A clocked board on a bench supply: twelve counters, only the first at speed
+ * and each next one a sixteenth as fast, every output into an LED. What the
+ * core asks of the supply and of every output at each clock edge costs this
+ * board more than the edge itself.
+ */
+function counterChain(): SimCircuit {
+  const components: { id: string; kind: string; params: Record<string, number | string>; pins: { id: string }[] }[] = [
+    { id: "gnd", kind: "ground", params: {}, pins: [{ id: "gnd" }] },
+    { id: "psu", kind: "bench_psu", params: { voltage: 5, iLimit: 2 }, pins: [{ id: "pos" }, { id: "neg" }] },
+    { id: "clk", kind: "clock", params: { frequency: 5000, duty: 0.5 }, pins: [{ id: "out" }, { id: "gnd" }] },
+  ];
+  const wires: { from_component: string; from_pin: string; to_component: string; to_pin: string }[] = [];
+  const wire = (from: [string, string], to: [string, string]) => wires.push({ from_component: from[0], from_pin: from[1], to_component: to[0], to_pin: to[1] });
+  wire(["psu", "neg"], ["gnd", "gnd"]);
+  wire(["clk", "gnd"], ["psu", "neg"]);
+  const outputs = ["qa", "qb", "qc", "qd", "rco"];
+  const [high, low] = [["vcc", "/clr", "/load", "enp"], ["gnd", "a", "b", "c", "d"]];
+  for (let i = 0; i < 12; i++) {
+    const u = `count${i}`;
+    components.push({ id: u, kind: "74ls161", params: {}, pins: [...high, ...low, ...outputs, "clk", "ent"].map((id) => ({ id })) });
+    for (const pin of high) wire([u, pin], ["psu", "pos"]);
+    for (const pin of low) wire([u, pin], ["psu", "neg"]);
+    wire([u, "clk"], ["clk", "out"]);
+    wire([u, "ent"], i === 0 ? ["psu", "pos"] : [`count${i - 1}`, "rco"]);
+    for (const pin of outputs) {
+      const [r, d] = [`r${i}_${pin}`, `d${i}_${pin}`];
+      components.push({ id: r, kind: "resistor", params: { resistance: 1000 }, pins: [{ id: "a" }, { id: "b" }] });
+      components.push({ id: d, kind: "led", params: { color: "red", vf: 1.8 }, pins: [{ id: "a" }, { id: "k" }] });
+      wire([u, pin], [r, "a"]);
+      wire([r, "b"], [d, "a"]);
+      wire([d, "k"], ["psu", "neg"]);
+    }
+  }
+  return { id: "counter-chain", components, wires } as unknown as SimCircuit;
+}
+
 function boards(): Board[] {
   const pack = (ohms: number) => ({ kind: "battery_pack" as const, params: { voltage: 5, ...(ohms > 0 ? { rInternal: ohms } : {}) } });
   const out: Board[] = [
@@ -154,15 +192,19 @@ function boards(): Board[] {
     { name: "counter and 555s, stiff pack", circuit: timers(pack(0), 1e-4), frames: 1, limit: 1.1, alive: ["count", "qa"] },
     { name: "counter and slow 555s, pack", circuit: timers(pack(0.9), 1e-2), frames: 1, limit: 1, alive: ["count", "qa"] },
     { name: "counter and 555s, ideal", circuit: timers({ kind: "voltage_source", params: { voltage: 5 } }, 1e-4), frames: 5, limit: 1.18, alive: ["count", "qa"] },
+    { name: "counter chain, bench supply", circuit: counterChain(), frames: 1, limit: 0.65, alive: ["count0", "qa"] },
   ];
   const dir = process.env.BROWNOUT_SAP1_BOARDS;
   const file = dir === undefined ? undefined : path.join(dir, "sap1-max-ideal-running-catalog.sim.json");
   if (file !== undefined && fs.existsSync(file)) {
-    const circuit = withAppCatalogUids(withProgramInRam(loadSap1(file)));
-    const supply = circuit.components.find((c) => c.id === "PSU1");
-    if (supply === undefined) throw new Error("time-gate: the SAP-1 has no PSU1");
-    Object.assign(supply, { kind: "battery_pack", params: { voltage: 5 } });
-    out.push({ name: "SAP-1 on a battery", circuit, frames: 1, limit: 1.05, alive: ["U39", "3"] });
+    const sap1 = (supply: { kind: string; params: Record<string, number> }) => {
+      const circuit = withAppCatalogUids(withProgramInRam(loadSap1(file)));
+      const psu = circuit.components.find((c) => c.id === "PSU1");
+      if (psu === undefined) throw new Error("time-gate: the SAP-1 has no PSU1");
+      return Object.assign(circuit, { components: circuit.components.map((c) => (c === psu ? { ...c, ...supply } : c)) });
+    };
+    out.push({ name: "SAP-1 on a battery", circuit: sap1({ kind: "battery_pack", params: { voltage: 5 } }), frames: 1, limit: 1.05, alive: ["U39", "3"] });
+    out.push({ name: "SAP-1 on a bench supply", circuit: sap1({ kind: "bench_psu", params: { voltage: 5, iLimit: 2 } }), frames: 1, limit: 0.84, alive: ["U39", "3"] });
   }
   return out;
 }

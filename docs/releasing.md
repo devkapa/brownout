@@ -43,15 +43,15 @@ marks portable.
 Right after the build they run `pnpm run test:time`, the processor-time gate
 (`scripts/perf/time-gate.ts`): this build against `brownout-base`, a published
 version pinned in `devDependencies`, side by side on the runner, on small
-boards of 555s. The counted-work tests see how often the engine works; this
+boards of 555s and a chain of counters on a bench supply. The counted-work tests see how often the engine works; this
 sees what each time costs. Each board has its own limit against
 the pin, 4 to 7 % over what was last accepted. One process can read several
 per cent off the next on the same two builds, so a board that comes near its
 limit, on either side, is measured again in five fresh processes, and their
 median decides. Move the pin only to bank a faster release, or when a slower
 one is accepted on purpose, and set the limits again when you do; set
-`BROWNOUT_SAP1_BOARDS` locally to add the battery SAP-1, whose board is not in
-this repo.
+`BROWNOUT_SAP1_BOARDS` locally to add the SAP-1 on a battery and on a bench
+supply, whose board is not in this repo.
 
 ### What actually stops a bad release
 
