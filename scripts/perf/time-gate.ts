@@ -22,15 +22,19 @@
  * neighbours see the same speed, and the few slices a switch falls between
  * are outliers to a median. It repeats within 1 to 2 %, where whole runs
  * compared by their medians or their least moved by up to 12 %. The control
- * should read 1; what it reads off it is the noise. A board over the limit is
- * measured again for twice as long, and fails only if it is over both times.
- * That does not help where the ratio is settled as a process starts, by how
- * its code was compiled: the ideal-supply board read 1.005 to 1.170 from one
- * process to the next on the same two builds, so its limit stands clear of
- * that.
+ * should read 1; what it reads off it is the noise.
+ *
+ * What stays is settled as a process starts, by how its code was compiled: on
+ * the same two builds the ideal-supply board read 1.005 to 1.170 from one
+ * process to the next, and measuring for longer reads the same again. So a
+ * board that comes within `NEAR` of its limit, on either side, is measured
+ * again in `PROCESSES` fresh processes, and the median of those decides. A
+ * build that was slower on that board read 1.180 to 1.225 there, 1.192 at the
+ * median, where the one it was fixed in read 1.130: its limit is between.
  *
  * BROWNOUT_SAP1_BOARDS adds the battery SAP-1, which is not in this repo.
  */
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -41,6 +45,10 @@ import { loadSap1, withAppCatalogUids, withProgramInRam } from "./boards.js";
 const FRAME_S = 1 / 60;
 /** Slices left out of the figure while each side's code is still compiling. */
 const WARM_SLICES = 5;
+/** A reading over this share of the limit is not taken from one process: one can read a sixth under the next. */
+const NEAR = 0.85;
+/** Odd, so that the median is one of the readings. */
+const PROCESSES = 5;
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
 interface Engine {
@@ -59,7 +67,7 @@ interface Board {
   /** Simulated frames a slice takes: enough for some milliseconds of work, and no whole number of the clock's 16 counts. */
   frames: number;
   /**
-   * The most of the base's time it may take: 7 % over what was accepted when
+   * The most of the base's time it may take: 4 to 7 % over what was accepted when
    * the pin or this figure was last set, or 1.05 where that is the promise
    * itself. The base's own strong and weak spots are in it, so moving the pin
    * sets every one again.
@@ -145,7 +153,7 @@ function boards(): Board[] {
     { name: "555 clocks, battery", circuit: fixture("78-battery-555-clocks-161"), frames: 4, limit: 0.6, alive: ["c1", "qa"] },
     { name: "counter and 555s, stiff pack", circuit: timers(pack(0), 1e-4), frames: 1, limit: 1.1, alive: ["count", "qa"] },
     { name: "counter and slow 555s, pack", circuit: timers(pack(0.9), 1e-2), frames: 1, limit: 1, alive: ["count", "qa"] },
-    { name: "counter and 555s, ideal", circuit: timers({ kind: "voltage_source", params: { voltage: 5 } }, 1e-4), frames: 5, limit: 1.22, alive: ["count", "qa"] },
+    { name: "counter and 555s, ideal", circuit: timers({ kind: "voltage_source", params: { voltage: 5 } }, 1e-4), frames: 5, limit: 1.18, alive: ["count", "qa"] },
   ];
   const dir = process.env.BROWNOUT_SAP1_BOARDS;
   const file = dir === undefined ? undefined : path.join(dir, "sap1-max-ideal-running-catalog.sim.json");
@@ -196,33 +204,52 @@ function compare(base: EngineClass, cand: EngineClass, b: Board, seconds: number
   }
 }
 
+/** The candidate's ratio to the base on one board, read in a process of its own. */
+function freshRatio(b: Board, args: string[]): number {
+  const run = spawnSync(process.execPath, [...process.execArgv, fileURLToPath(import.meta.url), ...args, `--only=${b.name}`], { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
+  const ratio = Number(/^ratio (\S+)$/m.exec(run.stdout ?? "")?.[1]);
+  if (run.status !== 0 || !(ratio > 0)) throw new Error(`time-gate: ${b.name}: a fresh process gave no reading (exit ${run.status ?? run.signal})`);
+  return ratio;
+}
+
 async function main(): Promise<void> {
   let baseDir = path.join(repoRoot, "node_modules", "brownout-base");
   let candDir = repoRoot;
   let seconds = 8;
+  let only: string | undefined;
   for (const arg of process.argv.slice(2)) {
     const [flag, value = ""] = arg.split("=", 2) as [string, string?];
     if (arg === "--") continue;
     if (flag === "--base") baseDir = path.resolve(value);
     else if (flag === "--cand") candDir = path.resolve(value);
     else if (flag === "--seconds") seconds = Number(value);
+    else if (flag === "--only") only = value;
     else throw new Error(`time-gate: unknown flag ${arg}`);
   }
   if (!(seconds > 0)) throw new Error("time-gate: --seconds must be positive");
+  const [base, cand] = [await engineOf(baseDir), await engineOf(candDir)];
+  if (only !== undefined) {
+    // A fresh process of the run below: one board, its ratio, no verdict.
+    const b = boards().find((x) => x.name === only);
+    if (b === undefined) throw new Error(`time-gate: no board ${only}`);
+    console.log(`ratio ${compare(base, cand, b, seconds).ratio}`);
+    return;
+  }
   const version = (dir: string) => (JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8")) as { version: string }).version;
   console.log(`time gate: ${version(candDir)} against ${version(baseDir)}`);
-  const [base, cand] = [await engineOf(baseDir), await engineOf(candDir)];
-  let over = 0;
+  const over: string[] = [];
   for (const b of boards()) {
-    for (const length of [seconds, 2 * seconds]) {
-      const m = compare(base, cand, b, length);
-      const slow = !(m.ratio <= b.limit);
-      console.log(`  ${b.name.padEnd(29)} ${m.ratio.toFixed(3)}x of ${b.limit.toFixed(2)} (control ${m.control.toFixed(3)}x, base ${m.base.toFixed(0)} ms per simulated s, ${m.slices} slices)${slow ? "  OVER" : ""}`);
-      if (!slow) break;
-      if (length !== seconds) over++;
-    }
+    const m = compare(base, cand, b, seconds);
+    const near = !(m.ratio <= NEAR * b.limit);
+    console.log(`  ${b.name.padEnd(29)} ${m.ratio.toFixed(3)}x of ${b.limit.toFixed(2)} (control ${m.control.toFixed(3)}x, base ${m.base.toFixed(0)} ms per simulated s, ${m.slices} slices)${near ? "  close" : ""}`);
+    if (!near) continue;
+    const again = Array.from({ length: PROCESSES }, () => freshRatio(b, [`--base=${baseDir}`, `--cand=${candDir}`, `--seconds=${seconds}`]));
+    const ratio = median(again);
+    const slow = !(ratio <= b.limit);
+    console.log(`    ${PROCESSES} fresh processes: ${again.map((r) => r.toFixed(3)).join(" ")}, median ${ratio.toFixed(3)}x${slow ? "  OVER" : ""}`);
+    if (slow) over.push(b.name);
   }
-  if (over > 0) throw new Error(`time-gate: ${over} board${over === 1 ? "" : "s"} over the limit twice`);
+  if (over.length > 0) throw new Error(`time-gate: over the limit: ${over.join(", ")}`);
 }
 
 main().catch((err: unknown) => {
