@@ -308,10 +308,11 @@ impl SetWait {
     /// How far the set has come at `now`, as it was told.
     fn at(&self, now: f64) -> Under {
         let mut under = self.under;
-        if let Ahead::Told { depths, .. } = self.ahead {
-            under.follow(&path(&depths), now - self.since);
-        } else {
-            under.stay(now - self.since);
+        let over = if let Ahead::Told { depths, .. } = self.ahead { under.follow(&path(&depths), now - self.since) } else { under.stay(now - self.since) };
+        // Done, and OUT's request, left where it was, still up to
+        // [`RETOLD_S`] off.
+        if over.is_some() {
+            under.done = 1.0;
         }
         under
     }
