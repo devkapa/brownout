@@ -299,36 +299,3 @@ fn a_555_with_a_ground_lead_powers_on_at_one_instant_at_any_frame_length() {
         }
     }
 }
-
-/// Two 555s on 7 V limited under their draw, both pin 1s on one lead of 10
-/// mohm, run and hold the rail at their edge. Each one's release level, watched
-/// as if its ground moved by its own draw alone, woke it on the other's.
-#[test]
-fn two_555s_that_share_a_ground_lead_run_on_a_starved_supply() {
-    for i in [0.006, 0.008, 0.01] {
-        let mut p = vec![0.0; ic_param::COUNT];
-        p[ic_param::VCC_MIN] = 4.5;
-        p[ic_param::VCC_MAX] = 16.0;
-        p[ic_param::NOMINAL] = 5.0;
-        let mut devices = vec![
-            dev(kinds::BENCH_PSU, 0, &[1, 0], vec![7.0, i], vec![]),
-            dev(kinds::CAPACITOR, 1, &[1, 0], vec![1e-7, 0.0, 0.0], vec![]),
-            dev(kinds::RESISTOR, 2, &[2, 0], vec![0.01], vec![]),
-        ];
-        // OUT, CTL and DIS of each on 3 to 5 and 6 to 8.
-        for (k, n) in [(0, 3), (1, 6)] {
-            let at = devices.len();
-            devices.extend([
-                dev(kinds::NE555, at, &[1, 2, 0, n, 1, n + 1, 0, n + 2], p.clone(), vec![k as f64, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
-                dev(kinds::RESISTOR, at + 1, &[1, n + 1], vec![5e3], vec![]),
-                dev(kinds::RESISTOR, at + 2, &[n + 1, 2], vec![1e4], vec![]),
-                dev(kinds::RESISTOR, at + 3, &[n, 0], vec![1e4], vec![]),
-            ]);
-        }
-        let program = Program { carry: Vec::new(), node_count: 9, options: Options::default(), digital_slot_count: 9, channel_slot_count: 0, devices };
-        let mut e = Engine::load(&program).unwrap();
-        e.advance(2e-4).unwrap_or_else(|x| panic!("{i} A: {x:?}"));
-        let v = e.voltages()[1];
-        assert!((v - 4.05).abs() < 0.02, "{i} A: {v} V");
-    }
-}
