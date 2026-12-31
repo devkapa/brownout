@@ -705,9 +705,9 @@ export function ne555Phases(model: Ne555TimingModel, horizonS: number, triggers:
   let t = 0;
   let v = model.startVolts ?? 0;
   /** The phase that starts now, and where its capacitor is once DIS has followed. */
-  const start = (high: boolean): { readonly phase: Omit<Ne555Phase, "t1">; readonly from: number; readonly at: number } => {
+  const start = (high: boolean, lets = setS): { readonly phase: Omit<Ne555Phase, "t1">; readonly from: number; readonly at: number } => {
     const [side, before] = high ? [sides.high, sides.low] : [sides.low, sides.high];
-    const lagS = phases.length === 0 ? 0 : high ? setS : resetS;
+    const lagS = phases.length === 0 ? 0 : high ? lets : resetS;
     const phase = { high, t0: t, v0: v, ...side, lagS, lagTauS: before.tauS, lagVInf: before.vInf };
     return { phase, from: t + lagS, at: lagS === 0 ? v : rcVoltageAt(v, before.vInf, before.tauS, lagS) };
   };
@@ -728,7 +728,12 @@ export function ne555Phases(model: Ne555TimingModel, horizonS: number, triggers:
 
   const trigLowAt = (time: number): boolean => triggers.reduce((low, e) => (e.t <= time ? e.low : low), false);
   for (;;) {
-    const up = start(true);
+    // RESET let go of a discharged capacitor: its trigger is at ground, not on its way through the reference.
+    const released = phases.length === 1 && model.releaseS !== undefined;
+    if (released && !(terminalAt(model.discharge, v) - model.vGnd < 0.05 * model.vS)) {
+      throw new Error("ne555Phases: RESET lets go of a capacitor that is not discharged, whose set delay this model does not cover.");
+    }
+    const up = released ? start(true, model.delays?.setS() ?? 0) : start(true);
     const natural = up.from + rcCrossingTime(up.at, vcAtTerminal(model.charge, vU), model.charge.vInf, tauC);
     let stop = natural;
     if (trigLowAt(natural)) {
