@@ -29,7 +29,7 @@
  * process to the next, and measuring for longer reads the same again. So a
  * board that comes within `NEAR` of its limit, on either side, is measured
  * again in `PROCESSES` fresh processes, and the median of those decides. A
- * build 13 % slower on that board read 1.180 to 1.225 there, 1.192 at the
+ * build that was slower on that board read 1.180 to 1.225 there, 1.192 at the
  * median, where the one it was fixed in read 1.130: its limit is between.
  *
  * BROWNOUT_SAP1_BOARDS adds the battery SAP-1, which is not in this repo.
@@ -45,8 +45,8 @@ import { loadSap1, withAppCatalogUids, withProgramInRam } from "./boards.js";
 const FRAME_S = 1 / 60;
 /** Slices left out of the figure while each side's code is still compiling. */
 const WARM_SLICES = 5;
-/** A reading over this share of the limit is not taken from one process. It is the spread between them. */
-const NEAR = 0.93;
+/** A reading over this share of the limit is not taken from one process: one can read a sixth under the next. */
+const NEAR = 0.85;
 /** Odd, so that the median is one of the readings. */
 const PROCESSES = 5;
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -67,7 +67,7 @@ interface Board {
   /** Simulated frames a slice takes: enough for some milliseconds of work, and no whole number of the clock's 16 counts. */
   frames: number;
   /**
-   * The most of the base's time it may take: 7 % over what was accepted when
+   * The most of the base's time it may take: 4 to 7 % over what was accepted when
    * the pin or this figure was last set, or 1.05 where that is the promise
    * itself. The base's own strong and weak spots are in it, so moving the pin
    * sets every one again.

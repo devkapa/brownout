@@ -45,7 +45,7 @@ Right after the build they run `pnpm run test:time`, the processor-time gate
 version pinned in `devDependencies`, side by side on the runner, on small
 boards of 555s. The counted-work tests see how often the engine works; this
 sees what each time costs. Each board has its own limit against
-the pin, about 7 % over what was last accepted. One process can read several
+the pin, 4 to 7 % over what was last accepted. One process can read several
 per cent off the next on the same two builds, so a board that comes near its
 limit, on either side, is measured again in five fresh processes, and their
 median decides. Move the pin only to bank a faster release, or when a slower
