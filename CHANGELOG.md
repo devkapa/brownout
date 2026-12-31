@@ -1,5 +1,34 @@
 # brownout
 
+## 0.11.0-next.4
+
+### Minor Changes
+
+- 7d8c3c2: On the Rust/WASM core, the NE555's CTL pin (pin 5) works. It read 0 V; it now sits at two thirds of the supply behind 3.33 kohm, as the chip's internal divider puts it (5 kohm to pin 8, 10 kohm to pin 1), and it sets both thresholds: THR resets above CTL and TRIG sets below half of it. A resistor, a capacitor or a voltage on the pin therefore changes the timing, as it does on the bench (pulse-width and frequency modulation, for example). Crossings against a CTL that its own capacitor moves are found from both capacitors' exact curves, with no small steps. Where a signal generator's sine or ramp moves CTL, TRIG or THR, the pins are solved together and every edge lands where the waveforms cross, whatever frames the engine is advanced in; such a 555 costs tens of times what a free-running one does. With no signal on those pins, a 555 with nothing on CTL costs what it did, and so does one with only a bypass capacitor there, once that has charged. One with a capacitor on CTL and another on TRIG or THR is also solved together, in small steps, where their two curves are not both exact against the same supply: a diode, a thermistor or an inductor in the timing path; a bench supply or battery that feeds one of the two while a separate source feeds the other; or a pin 1 that is not held at a steady voltage, on a resistor for example.
+
+  What changes on an existing circuit:
+
+  - Every 555 draws the divider's current from its supply: 0.33 mA at 5 V, 0.6 mA at 9 V.
+  - **A 555 whose CTL is wired straight to ground no longer oscillates: its output goes low at power-on and stays there, as a real one's does.** The wire used to have no effect. If a saved circuit has it, remove it or put the usual 10 nF capacitor in its place.
+  - With nothing on CTL the timing is the same as before. With only a bypass capacitor it is the same once the capacitor has charged (about 0.1 ms for 10 nF); the first pulse after power-on can move by up to that much. The output is high from power-on until the timing capacitor first reaches CTL, as before. A timing capacitor with so much series resistance that more than 0.1 V drops across it as it charges (20 ohm at 5 mA) can stop the simulation beside a CTL capacitor. A capacitor with a leakage resistance lowers CTL by its share (0.03 % for 10 Mohm) and the edges move with it.
+  - Any chip powered from a signal generator's ramp now starts and stops driving at the instant the ramp crosses its supply limits, whatever frames the engine is advanced in. A long frame could carry its output on past that instant (0.38 V on a capacitor in the worst board measured).
+
+  The classic engine is unchanged: it does not model the pin.
+
+- 2a73500: On the Rust/WASM core, the NE555 takes time to switch. Its output and its discharge pin go low 500 ns after THR or RESET asks for it (the typical figure of the Philips datasheet; assumed for RESET, which no datasheet gives), and high 115 ns to 1.4 us after TRIG does, by how far TRIG goes below its threshold (the 25 C curve of TI's NE555 datasheet). They used to switch at once.
+
+  What changes on an existing circuit:
+
+  - Every 555 clock runs a little slower. With Ra no larger than Rb the period grows by about 3 us: 0.3 % at 1 kHz, 3 % at 10 kHz and about 25 % at 100 kHz. A larger Ra adds more (9 us at ten times Rb). The formula `1.44 / ((Ra + 2 Rb) C)` never included it.
+  - A 555 whose TRIG passes back over a third of the supply while THR is still over two thirds chatters, about a million switches a second, as a real one does, until its capacitor has discharged. The core used to stop with an error there and hand the circuit to the classic engine. Each switch is simulated, so such a circuit runs slower than real time while it lasts.
+  - Two 555s that share a TRIG and a signal on CTL, and one whose TRIG moves faster than about 1 V/us against a signal on CTL, no longer stop the core.
+  - A 555 with its output wired straight back to TRIG and THR oscillates at its own delay once it is let run. Loaded in that state it is still declined.
+
+### Patch Changes
+
+- 1a0f22f: On the Rust/WASM core, a chip no longer misses its threshold when another chip on the same node switches within a femtosecond of it. Two 74HC14 inputs on one capacitor, powered from two supplies a few nanovolts apart, could leave one output standing at its old level after a fast edge.
+- 2eab0ee: On the Rust/WASM core, a 555 whose TRIG is fed from OUT through its own resistor and capacitor, with THR on another capacitor, keeps running. Where TRIG's capacitor charges in a few microseconds and has no series resistance, on an ideal or bench supply, the output could go high after one pulse and stay there: when THR reached its threshold the chip still read TRIG at the instant of its last switch. Its edges now land where the two capacitors' curves put them. A 555 with TRIG and THR on one capacitor is unchanged.
+
 ## 0.11.0-next.3
 
 ### Minor Changes
