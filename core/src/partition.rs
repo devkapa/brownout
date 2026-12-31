@@ -954,9 +954,10 @@ fn build_joined(program: &Program, tied: &mut Vec<(usize, usize)>) -> Result<Par
     // watched against a supply that moves between events, because the
     // closed-form crossing is solved once for a fixed threshold. A free
     // supply in a Stepped partition is exactly that (a Static one only moves
-    // at events, and the watch is re-aimed then). So a ClosedForm partition
-    // holding a watched read pin of an IC with such a supply is promoted to
-    // Stepped, where the watch follows the supply (`solve::stepped`).
+    // at events, and the watch is re-aimed then), and so is one a source
+    // ramps. So a ClosedForm partition holding a watched read pin of an IC
+    // with such a supply is promoted to Stepped, where the watch follows the
+    // supply (`solve::stepped`).
     // One pass is enough: a promoted partition holds no free IC supply
     // (that would already have made it Stepped above), so the promotion
     // never creates a new Stepped supply for a later IC, and it never turns
@@ -966,9 +967,9 @@ fn build_joined(program: &Program, tied: &mut Vec<(usize, usize)>) -> Result<Par
             continue;
         }
         let ic = digital::IcRecord::from_device(device);
-        let supply_in_stepped =
-            [ic.vcc.node, ic.gnd.node].iter().any(|&node| matches!(local_index[node], Some((p, _)) if kinds_by_partition[p] == PartitionKind::Stepped));
-        if !supply_in_stepped {
+        let supply_moves =
+            [ic.vcc.node, ic.gnd.node].iter().any(|&node| ramp_node[node] || matches!(local_index[node], Some((p, _)) if kinds_by_partition[p] == PartitionKind::Stepped));
+        if !supply_moves {
             continue;
         }
         for i in 0..ic.logic.len() {

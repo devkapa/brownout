@@ -619,6 +619,7 @@ impl PartitionedSolver {
                 watch_gen: 0,
                 sine,
                 watch_until: start,
+                watch_held: Vec::new(),
             });
         }
         wave.refresh_ramping();
@@ -654,11 +655,13 @@ impl PartitionedSolver {
                 if !partition::is_watched_read_pin(ic, i) {
                     continue;
                 }
-                for supply in digital::ne555::threshold_nodes(ic, i) {
+                let from_supply = self.watched_from_supply(ic, i);
+                let watched = from_supply.unwrap_or(pin.node);
+                for supply in digital::ne555::threshold_nodes(ic, i).chain(from_supply.map(|_| pin.node)) {
                     if !live[supply] {
                         continue;
                     }
-                    if let Some((p, _)) = self.local_index[pin.node] {
+                    if let Some((p, _)) = self.local_index[watched] {
                         if matches!(self.partition_kinds[p], PartitionKind::ClosedForm | PartitionKind::Stepped) && !self.node_watch_parts[supply].contains(&(p as u32)) {
                             self.node_watch_parts[supply].push(p as u32);
                         }
@@ -686,10 +689,14 @@ impl PartitionedSolver {
                 }
             }
             let mut parts: Vec<usize> = (0..node_count).filter(|&n| in_tree[n]).flat_map(|n| self.node_parts[n].iter().map(|&p| p as usize)).collect();
+            for n in (0..node_count).filter(|&n| in_tree[n]) {
+                self.node_parts[n].iter().for_each(|&p| self.stepped.add_wave_feed(p as usize, Some(n), w));
+            }
             // A Norton drive moves no node: it is a stamp of the partition
             // that holds its free pins.
             if src.drive {
                 parts.extend(program.devices[src.device].pins.iter().filter_map(|pin| self.local_index[pin.node].map(|(p, _)| p)));
+                parts.iter().for_each(|&p| self.stepped.add_wave_feed(p, None, w));
             }
             parts.sort_unstable();
             parts.dedup();
@@ -3101,7 +3108,10 @@ impl PartitionedSolver {
             // before the edit, on the rail the source held, survived it; the
             // host's next stop clamped the rail 0.22 ms up the capacitor with
             // its 555's power judged at the old rail, never on, to 749.6 V.
-            if !regime_changed && self.host_edit && self.hub.as_ref().is_some_and(|h| h.state.reg == Regime::Cc && h.c_rail > 0.0 && h.state.cap_seg != seg_before) {
+            // So does a pass whose rail switched an IC: the trials it planned
+            // read the draws from before the switch.
+            let switched = flipped_now && !regime_changed;
+            if !regime_changed && (self.host_edit || switched) && self.hub.as_ref().is_some_and(|h| h.state.reg == Regime::Cc && h.c_rail > 0.0 && h.state.cap_seg != seg_before) {
                 replan.extend(self.stepped.hub_partitions().into_iter().filter(|&p| !jumped.contains(&p) && self.stepped.committed(p).is_some_and(|(t, _)| t == now)));
             }
             self.sync_hub_cache_band();
@@ -3301,16 +3311,24 @@ impl PartitionedSolver {
                 self.stepped.reaim.clear();
                 readers.extend(stepped?);
                 self.end_dynamic_writes();
+                // Left with the stepped solver, a chip it held off here was
+                // still free in the owner's table, whose release watch never
+                // saw it.
+                self.take_stepped_holds()?;
             }
             replan.retain(|p| !past_stepped.contains(p));
             if !replan.is_empty() {
                 self.begin_dynamic_writes_list(&replan);
                 let pre = Rc::clone(&self.driver_snapshot);
+                if switched {
+                    replan.iter().for_each(|&p| self.stepped.restore_plan_start(p));
+                }
                 self.sync_stepped_cc(now);
                 let planned = self.stepped.replan(&replan, now, &pre, drivers, &self.live_params, &mut self.voltages, &mut self.currents, readers);
                 self.stepped.cc = None;
                 planned?;
                 self.end_dynamic_writes();
+                self.take_stepped_holds()?;
             }
             if past_static.is_empty() && past_stepped.is_empty() && flipped_cf.is_empty() {
                 self.drain_contributions();
@@ -3638,6 +3656,31 @@ impl PartitionedSolver {
         windows
     }
 
+    /// [`Self::rail_power_edges`]' levels for the rail ICs whose gnd a
+    /// partition holds, at the gnd it has now, which moves by the chip's own
+    /// draw alone until its power changes. With no watch on them a 555 with its
+    /// pin 1 on a lead, on a supply in current limit, powered on at whatever
+    /// event came next: up to 0.3 us late, or at the host's next stop. Several
+    /// chips whose levels fall together are let go together (README, "Not
+    /// solved").
+    fn lead_power_edges(&self, windows: &mut Vec<f64>) {
+        let hub = self.hub.as_ref().unwrap();
+        for &pos in &hub.rail_ics {
+            let (d, ic) = &self.ics[pos as usize];
+            let gnd = ic.gnd.node;
+            if ic.vcc.node != hub.node || gnd == hub.node || self.fixed_node[gnd] {
+                continue;
+            }
+            let (vg, hold) = (self.voltages[gnd], self.power_hold(*d));
+            if hold.is_free() {
+                let (lo, hi) = digital::levels::power_window(ic);
+                windows.extend([vg + lo, vg + hi].into_iter().filter(|w| w.is_finite()));
+            } else if hold.kind == digital::power::HoldKind::Off {
+                windows.extend(hold.release.map(|r| vg + r.level));
+            }
+        }
+    }
+
     /// The threshold functions of the implied trajectory at `now`.
     fn rail_watches(&self, now: f64) -> Vec<Watch> {
         let hub = self.hub.as_ref().unwrap();
@@ -3653,8 +3696,13 @@ impl PartitionedSolver {
         // back the same line rounded differently (its slope is a finite
         // difference), and a watch counted from `u` would land that rounding
         // away from its threshold.
-        // Power windows of the ICs whose vcc is the rail and gnd fixed.
-        let windows = self.rail_power_edges();
+        // Power windows of the ICs whose vcc is the rail and gnd fixed, and on
+        // a PSU's rail capacitor of those whose gnd is not (a ground lead's few
+        // ohm).
+        let mut windows = self.rail_power_edges();
+        if hub.state.cap_seg.is_some() && matches!(hub.kind, HubKind::Psu { .. }) {
+            self.lead_power_edges(&mut windows);
+        }
         let cf_motion = |coef: f64| -> Vec<Motion> {
             terms.iter().map(|t| Motion::Exp { coef: coef * t.b_at(u), vc0: t.vc, inf: t.inf, f: t.f }).collect()
         };
@@ -4234,12 +4282,28 @@ impl PartitionedSolver {
                     }
                 }
             } else if edge.moves_boundary && ramp_changed {
+                // A step planned before the corner had the thresholds it moves
+                // standing still, or on the line before.
+                dirty.extend(self.node_watch_parts[node].iter().map(|&p| PartitionId(p)));
                 // RAMP6 (R178): a corner where only the slope changes (a
                 // ramp's start, or an end the reads already published)
                 // re-aims a rule-2a capacitor on the node all the same.
                 self.reaim_fixed_pair_caps(node, now);
                 // RAMP10 (B): and re-drives the slow devices on it.
                 self.note_ramp_corner(node, now);
+            }
+        }
+        // Another source that moves is read where it is now, by a chip on both,
+        // and was watched against this one's nodes as they stood, or along the
+        // line that ends here.
+        if self.wave.sources.iter().enumerate().any(|(u, s)| u != w && s.moving()) {
+            self.refresh_ramps(now);
+            if edge.moves_boundary {
+                let mut moved = vec![false; self.voltages.len()];
+                for &k in &self.wave_entries[w] {
+                    moved[self.wave.resolved[k as usize].child_node] = true;
+                }
+                self.rewatch_ramps(&moved, Some(w), now);
             }
         }
         // A ramp corner changes the slope the stepped partitions follow: they
@@ -4411,6 +4475,82 @@ impl PartitionedSolver {
         self.hub.as_ref().is_some_and(|h| h.state.cap_seg.is_some() || h.state.cell_path.is_some()) || !self.rail_fixed_between_solves() || self.rail_on_line()
     }
 
+    /// [`PartitionSolver::catch_up_to_edit`]: the stepped partitions an edit
+    /// of `triples` is about to change, brought to `now` on the switches and
+    /// voltages they had (W1b rule 6, as [`Self::source_edge_at`] brings the
+    /// ones a waveform edge moves). Between two whole advances every one of
+    /// them stands at `now` already. Re-solved without this, a step in
+    /// flight ran from its start on the edited circuit: 5 V through 1k had
+    /// charged 1 uF to 1.6 V, and setting the source to 0 V there left 0 V.
+    pub(super) fn catch_up_to_edit_at(&mut self, triples: &[(usize, usize, f64)], now: f64) -> Result<Vec<PartitionId>, String> {
+        let mut moves = vec![false; self.voltages.len()];
+        let mut ids = BTreeSet::new();
+        for &(d, _, _) in triples {
+            if let Some(Owner::Stepped(p)) = self.switches.get(&d).map(|s| &s.owner) {
+                ids.insert(*p);
+            }
+        }
+        for r in &self.wave.resolved {
+            if moves[r.parent_node] || (self.device_kinds[r.device_index] == kinds::VOLTAGE_SOURCE && triples.iter().any(|&(d, _, _)| d == r.device_index)) {
+                moves[r.child_node] = true;
+            }
+        }
+        if moves.contains(&true) {
+            ids.extend((0..self.fixed_reads.len()).filter(|&p| self.fixed_reads[p].iter().any(|&n| moves[n as usize])));
+            ids.extend(self.watchers_of(&moves));
+        }
+        let ids: Vec<usize> = ids.into_iter().filter(|&p| self.partition_kinds[p] == PartitionKind::Stepped && self.stepped.committed(p).is_some_and(|(t, _)| t < now)).collect();
+        if !ids.is_empty() {
+            let drivers = Rc::clone(&self.driver_snapshot);
+            let on_cc = self.stepped.catch_up_on_cc_rail(&ids, now, &drivers, &self.live_params, &self.voltages);
+            self.on_error(on_cc)?;
+            let result = self.stepped.catch_up(&ids, now, &drivers, &self.live_params, &self.voltages);
+            self.on_error(result)?;
+            let held = self.take_stepped_holds();
+            self.on_error(held)?;
+        }
+        Ok(ids.into_iter().map(|p| PartitionId(p as u32)).collect())
+    }
+
+    /// The partitions watching a chip's read pin against a threshold that
+    /// follows one of the nodes `moved` marks.
+    fn watchers_of(&self, moved: &[bool]) -> Vec<usize> {
+        let mut out = Vec::new();
+        for (_, ic) in self.ics.iter() {
+            for (i, pin) in ic.logic.iter().enumerate() {
+                if let (true, Some((p, _))) = (partition::is_watched_read_pin(ic, i) && digital::ne555::threshold_nodes(ic, i).any(|n| moved[n]), self.local_index[pin.node]) {
+                    out.push(p);
+                }
+            }
+        }
+        out
+    }
+
+    /// Schedules the readers' crossings again on every running ramp or sine
+    /// but source `but`'s whose node, or another pin of whose reader, is among
+    /// those `moved` marks: the crossings scheduled so far are for the
+    /// voltages before.
+    fn rewatch_ramps(&mut self, moved: &[bool], but: Option<usize>, now: f64) {
+        for w in 0..self.wave.sources.len() {
+            if !self.wave.sources[w].moving() || but == Some(w) {
+                continue;
+            }
+            let stale = self.wave_entries[w].iter().any(|&k| {
+                let node = self.wave.resolved[k as usize].child_node;
+                self.node_ic_readers[node].iter().any(|&d| {
+                    moved[node] || self.ic_position.get(d as usize).filter(|&&p| p != u32::MAX).is_some_and(|&p| {
+                        let ic = &self.ics[p as usize].1;
+                        moved[ic.vcc.node] || moved[ic.gnd.node] || ic.logic.iter().any(|pin| moved[pin.node])
+                    })
+                })
+            });
+            if stale {
+                Rc::make_mut(&mut self.wave).sources[w].watch_gen += 1;
+                self.schedule_ramp_watches(w, now);
+            }
+        }
+    }
+
     /// W2c, live V (ruling R57 D12 (a)): a `voltage_source`'s new `V` as a
     /// source edge at `now`. Every node the source fixes, and every node a
     /// source stacked on it fixes, takes its new value in the published array
@@ -4433,6 +4573,10 @@ impl PartitionedSolver {
                 wave.constant[d] = v;
             }
         }
+        // The solvers read a node a generator moves off their own handle on
+        // the sources: without this they kept the old `V` in series with it
+        // until its next corner.
+        self.sync_ramps();
         let node_count = self.voltages.len();
         let mut moved = vec![false; node_count];
         let mut changed: Vec<usize> = Vec::new();
@@ -4491,15 +4635,9 @@ impl PartitionedSolver {
                     readers.extend(ics.into_iter().map(|d| DeviceId(d as u32)));
                 }
             }
-            for (_, ic) in self.ics.iter() {
-                for (i, pin) in ic.logic.iter().enumerate() {
-                    if let (true, Some((p, _))) = (partition::is_watched_read_pin(ic, i) && digital::ne555::threshold_nodes(ic, i).any(|n| moved[n]), self.local_index[pin.node]) {
-                        if matches!(self.partition_kinds[p], PartitionKind::ClosedForm | PartitionKind::Stepped) {
-                            dirty.push(PartitionId(p as u32));
-                        }
-                    }
-                }
-            }
+            let watchers = self.watchers_of(&moved);
+            dirty.extend(watchers.into_iter().filter(|&p| matches!(self.partition_kinds[p], PartitionKind::ClosedForm | PartitionKind::Stepped)).map(|p| PartitionId(p as u32)));
+            self.rewatch_ramps(&moved, None, now);
             if let Some(hub) = self.hub.as_mut() {
                 if changed.iter().any(|&n| hub.direct_nodes[n]) {
                     hub.dirty = true;
@@ -4576,7 +4714,7 @@ impl PartitionedSolver {
         let Some(ramp) = src.ramp else { return };
         let (device, version) = (src.device, live::WATCH_BIT | src.watch_gen);
         let (t0, t1) = (ramp.t0, ramp.t0 + ramp.len);
-        let mut times = Vec::new();
+        let (mut times, held) = self.moving_reference_watches(w, now, t1);
         for k in &self.wave_entries[w] {
             let node = self.wave.resolved[*k as usize].child_node;
             if !self.wave.ramping[node] {
@@ -4601,8 +4739,134 @@ impl PartitionedSolver {
         }
         times.sort_by(f64::total_cmp);
         times.dedup();
+        self.hold_watch_nodes(w, held);
         for t in times {
             self.pending_schedule.push((t, EventKind::Source { device: DeviceId(device as u32), version }));
+        }
+    }
+
+    /// The crossings, from `now` to at most `until`, of a chip's inputs
+    /// against thresholds that source `w` moves: a supply ramp takes a
+    /// comparator's reference past an input that stands still, and past one
+    /// that moves as well. Each is a root of the two's difference, landed
+    /// 1e-9 V past it. An input in a stepped partition is that partition's own
+    /// to watch (`ThresholdEnv`), as is a closed form's.
+    ///
+    /// Also returns the nodes no source moves that the roots took as standing
+    /// where they are now, with their voltages.
+    ///
+    /// Worked out no further than where a ramp on any of them ends: that is an
+    /// edge, and an edge has the other sources' crossings worked out again. A
+    /// chip that a sine moves as well as a ramp is left to the sine, whose
+    /// watches come a period at a time.
+    fn moving_reference_watches(&self, w: usize, now: f64, until: f64) -> (Vec<f64>, Vec<(usize, f64)>) {
+        let (mut times, mut held) = (Vec::new(), Vec::new());
+        let moves = |n: usize| self.wave.ramping[n];
+        let by_sine = |n: usize| self.wave.sine_term(n).is_some();
+        let mut chips: Vec<u32> = self.wave_entries[w].iter().map(|&k| self.wave.resolved[k as usize].child_node).filter(|&n| moves(n)).flat_map(|n| self.node_ic_readers[n].iter().copied()).collect();
+        chips.sort_unstable();
+        chips.dedup();
+        let mut volts: Vec<f64> = Vec::new();
+        for d in chips {
+            let Some(&pos) = self.ic_position.get(d as usize).filter(|&&p| p != u32::MAX) else { continue };
+            let ic = &self.ics[pos as usize].1;
+            let (vcc, gnd) = (ic.vcc.node, ic.gnd.node);
+            // Each difference to follow: the nodes it reads, and the values
+            // of its thresholds at an array.
+            type Levels<'a> = Box<dyn Fn(&[f64]) -> Vec<f64> + 'a>;
+            let mut follow: Vec<(Vec<usize>, Levels)> = Vec::new();
+            if moves(vcc) && moves(gnd) {
+                let hold = self.power_hold(d as usize);
+                let (lo, hi) = digital::levels::power_window(ic);
+                let edges: Vec<f64> = if hold.is_free() { vec![lo, hi] } else { hold.release.map(|r| r.level).into_iter().collect() };
+                follow.push((vec![vcc, gnd], Box::new(move |v| edges.iter().filter(|e| e.is_finite()).map(|e| v[vcc] - v[gnd] - e).collect())));
+            }
+            for (li, pin) in ic.logic.iter().enumerate() {
+                let node = pin.node;
+                let mut nodes: Vec<usize> = if digital::is_ne555(ic.kind) { digital::ne555::threshold_nodes(ic, li).collect() } else { vec![vcc, gnd] };
+                if !partition::is_watched_read_pin(ic, li) || (digital::is_ne555(ic.kind) && li == digital::NE555_CV) || !nodes.iter().any(|&n| moves(n)) {
+                    continue;
+                }
+                nodes.push(node);
+                let dynamic = |n: usize| self.local_index[n].is_some_and(|(p, _)| self.partition_kinds[p] != PartitionKind::Static);
+                if nodes.iter().any(|&n| dynamic(n)) {
+                    continue;
+                }
+                let levels: Levels = if digital::is_ne555(ic.kind) {
+                    Box::new(move |v| digital::ne555::pin_thresholds(ic, li, v, false, 0.0).iter().map(|t| v[node] - t.value).collect())
+                } else {
+                    Box::new(move |v| digital::levels::watch_thresholds(ic, &digital::power::ic_power(ic, v[vcc], v[gnd]), pin).iter().map(|t| v[node] - t).collect())
+                };
+                follow.push((nodes, levels));
+            }
+            for (nodes, levels) in follow {
+                if !self.wave.sources[w].sine && nodes.iter().any(|&n| by_sine(n)) {
+                    continue;
+                }
+                if volts.is_empty() {
+                    volts.clone_from(&self.voltages);
+                }
+                let mut end = until;
+                let mut bend = 0.0;
+                for &n in &nodes {
+                    if let Some((b, omega, ..)) = self.wave.sine_motion(n, now) {
+                        bend += (b * omega * omega).abs();
+                    } else if let Some((_, ends)) = self.wave.node_ramp(n) {
+                        end = end.min(ends);
+                    } else if !moves(n) && self.moves_unseen(n) {
+                        held.push((n, self.voltages[n]));
+                    }
+                }
+                let mut at = |t: f64| {
+                    for &n in &nodes {
+                        if let Some(v) = self.wave.value(n, t, &self.voltages) {
+                            volts[n] = v;
+                        }
+                    }
+                    levels(&volts)
+                };
+                let count = at(now).len();
+                for k in 0..count {
+                    let mut gap = |t: f64| at(t).get(k).copied().unwrap_or(f64::NAN);
+                    for side in [1.0, -1.0] {
+                        live::crossings(&mut |t| side * gap(t) - closed_form::CROSS_NUDGE_V, now, end, bend, &mut times);
+                    }
+                }
+                for &n in &nodes {
+                    volts[n] = self.voltages[n];
+                }
+            }
+        }
+        times.retain(|&t| crate::kernel::accepts_crossing(t, now));
+        held.sort_unstable_by_key(|h| h.0);
+        held.dedup_by_key(|h| h.0);
+        (times, held)
+    }
+
+    /// Whether `node` can stand elsewhere later with no edge of a source on
+    /// it: any node but the datum and the forest's.
+    fn moves_unseen(&self, node: usize) -> bool {
+        node != 0 && self.wave.fixer.get(node).is_none_or(|&k| k == u32::MAX)
+    }
+
+    /// Notes what source `w`'s crossing watches took as standing still
+    /// ([`Self::rewatch_held`]).
+    fn hold_watch_nodes(&mut self, w: usize, held: Vec<(usize, f64)>) {
+        if self.wave.sources[w].watch_held != held {
+            Rc::make_mut(&mut self.wave).sources[w].watch_held = held;
+        }
+    }
+
+    /// Works a moving source's crossing watches out again where a node they
+    /// took as standing still no longer does: an input on a divider that a
+    /// switch or a driver has moved since.
+    pub(super) fn rewatch_held(&mut self, now: f64) {
+        for w in 0..self.wave.sources.len() {
+            let src = &self.wave.sources[w];
+            if src.moving() && src.watch_held.iter().any(|&(n, v)| self.voltages[n].to_bits() != v.to_bits()) {
+                Rc::make_mut(&mut self.wave).sources[w].watch_gen += 1;
+                self.schedule_ramp_watches(w, now);
+            }
         }
     }
 
@@ -4628,22 +4892,26 @@ impl PartitionedSolver {
             } else {
                 vec![lo]
             };
-            if ic.vcc.node == node {
+            if ic.vcc.node == node && !self.wave.ramping[ic.gnd.node] {
                 thresholds.extend(edges.iter().map(|e| vg + e));
             }
-            if ic.gnd.node == node {
+            if ic.gnd.node == node && !self.wave.ramping[ic.vcc.node] {
                 thresholds.extend(edges.iter().map(|e| vv - e));
+            }
+            // A pin whose threshold moves too is `moving_reference_watches`'.
+            if self.wave.ramping[ic.vcc.node] || self.wave.ramping[ic.gnd.node] {
+                continue;
             }
             if digital::is_ne555(ic.kind) {
                 for li in [digital::NE555_TRIG, digital::NE555_RST, digital::NE555_THR] {
-                    if ic.logic[li].node == node {
+                    if ic.logic[li].node == node && self.watched_from_supply(ic, li).is_none() {
                         thresholds.extend(digital::ne555::watch_thresholds(li, vv, vg).iter().map(|t| t.value));
                     }
                 }
             } else {
                 let power = digital::power::ic_power(ic, vv, vg);
                 for (li, pin) in ic.logic.iter().enumerate() {
-                    if pin.node == node && partition::is_watched_read_pin(ic, li) {
+                    if pin.node == node && partition::is_watched_read_pin(ic, li) && self.watched_from_supply(ic, li).is_none() {
                         thresholds.extend(digital::levels::watch_thresholds(ic, &power, pin));
                     }
                 }
@@ -4698,7 +4966,8 @@ impl PartitionedSolver {
             return;
         }
         let until = now + 1.0 / g.params[crate::kinds::signal_gen_param::FREQUENCY];
-        let mut times = vec![until];
+        let (mut times, held) = self.moving_reference_watches(w, now, until);
+        times.push(until);
         for k in &self.wave_entries[w] {
             let node = self.wave.resolved[*k as usize].child_node;
             let Some((sw, sign)) = self.wave.sine_term(node).filter(|&(sw, _)| sw == w) else { continue };
@@ -4729,6 +4998,7 @@ impl PartitionedSolver {
         times.sort_by(f64::total_cmp);
         times.dedup();
         Rc::make_mut(&mut self.wave).sources[w].watch_until = until;
+        self.hold_watch_nodes(w, held);
         for t in times {
             self.pending_schedule.push((t, EventKind::Source { device: DeviceId(device as u32), version }));
         }

@@ -66,6 +66,16 @@ pub(crate) const REL: f64 = 1e-3;
 /// not a move (Rails point 3), so this one re-solves at every move.
 pub(crate) const NARROWEST_BAND: f64 = rails::RAIL_MOVE_EPS;
 
+/// How often a free supply's bound assumes its forms' slopes again from the
+/// last assumption's image before it gives the band up (`SupplyBound::eval`),
+/// in a stepped partition.
+pub(crate) const CLOSE_TRIES: usize = 4;
+
+/// The same in a static partition: a chip sliding there is balanced by the
+/// solve itself, and the duty it publishes has no bound here, so where the
+/// first assumption does not close, the partition solves at every move.
+pub(crate) const CLOSE_TRIES_STATIC: usize = 1;
+
 /// A kernel partition's shape for the band (N4 item 1b): every kernel a
 /// junction-shaped kind (`DeviceKernel::junction_law`) moved after the
 /// stamped junctions, whose bound (`f'' <= f' / vtn`) then holds for it as
@@ -1654,6 +1664,8 @@ pub(crate) struct SupplyBound {
     /// The solve's rounding floor, added to every quantity's bound (the
     /// branches carry theirs).
     floor: Floors,
+    /// `CLOSE_TRIES`, or `CLOSE_TRIES_STATIC`.
+    tries: usize,
 }
 
 /// The bounds over one half-width: on each node's `|x''|`, each junction's
@@ -1783,13 +1795,25 @@ impl SupplyBound {
             let delta = self.deltas(&self.spans(b, &y))?;
             y = apply_q(&self.forms, &owner, &delta, &y_s, &y).iter().map(|v| v + floor).collect();
         }
-        let y0: Vec<f64> = y.iter().map(|v| 1.25 * v + floor).collect();
-        let span0 = self.spans(b, &y0);
-        let delta = self.deltas(&span0)?;
-        let y1 = apply_q(&self.forms, &owner, &delta, &y_s, &y0);
-        if !y1.iter().zip(&y0).all(|(a, z)| a < z) {
-            return None;
-        }
+        let mut tries = 0;
+        let (y0, span0, delta, y1) = loop {
+            let y0: Vec<f64> = y.iter().map(|v| 1.25 * v + floor).collect();
+            let span0 = self.spans(b, &y0);
+            let delta = self.deltas(&span0)?;
+            let y1 = apply_q(&self.forms, &owner, &delta, &y_s, &y0);
+            if y1.iter().zip(&y0).all(|(a, z)| a < z) {
+                break (y0, span0, delta, y1);
+            }
+            // A form nearly still at the solve moves by what the others' spans
+            // do to it, a product of two of the assumed slopes: it grows by
+            // 1.25^2 where its assumption grew by 1.25, however narrow the
+            // band. Assumed from that image it closes, the others standing.
+            tries += 1;
+            if tries == self.tries {
+                return None;
+            }
+            y = y1;
+        };
         // Each element's second-order injection over the band, its ranges
         // from `y0` and its rates from `y1`.
         let mut eta = Vec::with_capacity(self.elems.len());
@@ -1908,7 +1932,7 @@ impl SupplyBound {
 /// Jacobian, `ic` its IC stamps). Always `Some`: where the bound cannot be
 /// formed the band is the narrowest.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn supply_band(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, bnd: &Bnd, x: &[f64], u: f64, sens: &RailSens, ic: &IcSupply, floors: Floors, wide: bool) -> (Option<f64>, Option<f64>) {
+pub(crate) fn supply_band(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, bnd: &Bnd, x: &[f64], u: f64, sens: &RailSens, ic: &IcSupply, floors: Floors, tries: usize, wide: bool) -> (Option<f64>, Option<f64>) {
     let owned;
     let shape = match kernels_as_junctions(shape) {
         Ok(Some(s)) => {
@@ -1922,6 +1946,7 @@ pub(crate) fn supply_band(shape: &DynShape, live_params: &HashMap<usize, Vec<f64
     if let Some(sb) = bound.as_mut() {
         branch_floors(shape, &floors, sb.branches.iter_mut().map(|br| (br.device, &mut br.floor)));
         sb.floor = floors;
+        sb.tries = tries;
     }
     #[cfg(test)]
     hook::record_supply(&shape.nodes, u, bound.clone());
@@ -2029,7 +2054,7 @@ fn supply_bound(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, bnd: &
     let r_form: Vec<(usize, f64)> = sens.jac[n * size..n * size + n].iter().copied().enumerate().collect();
     let draw_t = read(&r_form, &elems);
     let d = vec![0.0; forms.len()];
-    let mut bound = SupplyBound { s: sens.s.clone(), x: x.to_vec(), elems, forms, junctions, branches, draw_t, draw: (sens.i, sens.g), d, floor: Floors::default() };
+    let mut bound = SupplyBound { s: sens.s.clone(), x: x.to_vec(), elems, forms, junctions, branches, draw_t, draw: (sens.i, sens.g), d, floor: Floors::default(), tries: CLOSE_TRIES };
     if !sens.res.is_empty() {
         let mut m_r = sens.res.clone();
         lu_j.solve(&mut m_r).ok()?;
@@ -2539,6 +2564,7 @@ impl crate::snapshot::HeapBytes for SupplyBound {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.draw, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.d, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.floor, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.tries, w); }
         n
     }
 }

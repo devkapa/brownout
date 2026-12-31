@@ -1762,6 +1762,16 @@ event like every set, which ends the host step in flight (R86).
   and the solution caches (static and closed-form) take a new epoch: no
   key holds a constant node. Every slow device is driven afresh at the
   settle, as at load.
+- **A generator in series.** A node that a running ramp or sine moves is read
+  off the sources themselves (Rails point 7), through a handle each solver
+  holds: a set hands them the new one (`sync_ramps`). Its readers' crossings
+  are worked out ahead along the line (Sources point 3), so they are worked
+  out again where the set moves the node or the reader's own supply
+  (`rewatch_ramps`).
+- **Inside a step.** After an `advance_for` that yielded, the engine's time
+  lies inside a stepped partition's step. Every live param, a switch's too,
+  first brings the stepped partitions it changes to that time on the circuit
+  as it was (`catch_up_to_edit`, W1b rule 6).
 - **IC power.** A set decides the power of each IC whose supply it moves
   as a reload onto the new `V` does. An IC on constant supplies takes its
   `output_sag` power afresh at the new values (and back at a rollback):
@@ -2749,8 +2759,13 @@ their own, and the source KCL does with W1a point 2's branch fold.
    a rail landed at the power edge and re-solved a drift width under it).
    Classic rejects that step instead (its `partsHold`). Otherwise, and in an
    iterated static partition, no starving IC is `-4`, as is a probe, a check
-   or a held solve that fails. A stepped partition's Newton runs no
-   procedure: its failures stay its own (`-4` at `H_MIN`).
+   or a held solve that fails. A stepped partition's seed or step runs the
+   same procedure around its Newton (`stepped::hold_around`), on a rail in CC
+   too, where a 555 whose pin 1 is on a few ohms failed at power-on: its
+   draw lifts pin 1 by some millivolts, which takes its supply back under
+   the window (pin
+   `a_555_with_a_ground_lead_powers_on_from_a_supply_in_current_limit`). Its
+   other failures stay its own (`-4` at `H_MIN`).
 
    **Release** (rulings D1 (a), R51 (b)). Classic's H8 holds a chip for one
    host step and retries it powered at the next; so does the core, once
@@ -3112,6 +3127,68 @@ their own, and the source KCL does with W1a point 2's branch fold.
    W0/2 it sat at 0.359662). Pins:
    `a_slide_solved_flat_at_its_edge_is_solved_there_again_only_when_its_inputs_move`,
    `hg1s_cc_ramp_solves_its_slide_flat_at_the_edge_until_the_segment_is_flat`.
+
+   **A supply short of its chip's own draw** (`shorten_aim`, `AIM_HELD`).
+   A 555 on a bench supply limited to 4.2 to 4.4 mA, a few nF on the rail,
+   charges the rail to its 4.05 V edge and then draws more than the limit,
+   so it slides from the instant it powers on. Three things had it run the
+   edge differently by the host's frames (its set at 6.70 or 7.42 us, OUT
+   gone and back 1 to 40 times in 100 us):
+   - A rail pass that switched an IC planned its stepped partitions from
+     the draws before the switch, and stepped them down the wrong segment.
+     They are replanned from their plan's start, as after a host's edit.
+   - A duty balanced over the rail's settling is balanced for the draw at
+     that span's end. A stepped partition that settles sooner (CTL's
+     capacitor through the chip's divider in 2.7 us, inside 50 us) carried
+     the supply off W0 at once, and each solve again was the same one, to
+     the follow cap. A supply that leaves W0 within `AIM_HELD` (0.1) of its
+     aim's span has it cut to the time it took, `H_MIN` at least.
+   - "At its edge" is within 2.5 reached widths: the watch lands two past,
+     give or take an ulp. A supply its last solve already left there is not
+     solved again there for the draw's own move, which is for the drift's
+     watch to answer once it has carried the supply W0 off.
+
+   A ground lead (1 to 20 ohm on pin 1), a CTL capacitor or a generator on
+   TRIG added five more:
+   - Steps longer than the span: a supply that has passed the edge and left
+     W0 on the other side since the last solve is aimed over the time it
+     took, its rail's settling at most. Aimed over 10 ns on steps of 10 to
+     40 ns it swung across the edge at each, to the follow cap.
+   - An instant that changed a driver and left the draw balanced (what is
+     left of it carries the capacitor no tenth of W0 over the span) is not
+     solved again. Each corner of a generator on TRIG took two solves.
+   - A hold the stepped solver took in a rail pass is entered in the owner's
+     table there (`take_stepped_holds`). It was left out, so the chip's
+     release was never watched and it was held again at every step.
+   - A chip whose gnd a partition holds has its power edges and its release
+     level watched on a PSU's rail capacitor too, at the gnd it has now
+     (`lead_power_edges`). It powered on at the next event or host stop, up
+     to 0.3 us late.
+   - A retry on the segment brings the stepped hub partitions to now on the
+     holds they had before it probes (`hub_steps_to`). Stepped by the probe,
+     the chip drew from the capacitor all through the gap and read 30 mV
+     short of its edge.
+
+   Pins: `a_555_on_a_supply_limited_under_its_draw_slides_at_its_power_edge`,
+   `a_slide_with_a_ground_lead_and_a_ctl_capacitor_does_not_crawl`,
+   `a_555_with_a_ground_lead_powers_on_at_one_instant_at_any_frame_length`.
+   Of 740 random boards with one 555 and no other chip (3.2 to 5.6 mA, 1 to 100 nF, half with
+   a ground lead, 40% with a CTL capacitor), 2 still stop with "held 51
+   times" (1 ohm, a CTL capacitor, about 1 nF: freed and starved again every
+   0.2 ps), and 5 give a different number of OUT edges by the host's frames,
+   all with a CTL capacitor: a slide past the follow cap or the episode's 51
+   holds, whose fallback holds the chip to the end of the host's step.
+   Not solved: several chips on such a supply that meet their edges together.
+   The rail's slide moves one chip; the slide of a level of chips as one
+   (ruling R114 (a), below) is a fed node's, not the hub rail's. Two or three
+   555s sharing a ground lead of 1 to 20 ohm stop at the 51 holds on 28 of
+   65 random boards (61 before the watch), and two equal ones do on milliohm leads too, where
+   with no watch on a lead they ran in long host steps and stopped in short
+   ones. Letting them on one at a time, or not watching a lead that chips
+   share or levels within W0 / 2 of each other, lost as many boards as it
+   gained. A 555 whose OUT a 74HC14 on the same rail reads can stop too (4 of
+   120 random boards): the gate's flips move the draw, the duty follows them
+   and moves OUT back over the gate's threshold, 100 solves in 5 us.
 
    **A hold retried as a slide** (ruling R113 (2), `hold::reenter_slides`).
    A chip held on a CC rail capacitor's segment is retried only once ruling
@@ -4278,7 +4355,9 @@ records").
    on CTL or the supply, another chip's DIS on the capacitor. The chip keeps the
    share it has done, along what it was told before, and moves its request where
    that is more than 1 ns off (`RETOLD_S`); otherwise the request and its token
-   stand.
+   stand, and the set goes on along the new answer all the same
+   (`a_set_under_a_fast_trig_takes_the_same_time_at_any_host_stop`: kept to the
+   old one, whose lines had cut a peak off, it was up to 16 ns late).
 
    With any of them in a stepped partition the set goes by the steps that
    partition commits (`SteppedSolver::stretches`: the voltages at each step's
@@ -4297,9 +4376,9 @@ records").
    only from one instant both have come to to the next.
 
    What comes out is the curve integrated over TRIG's exact path within 2 ns in
-   closed form (a generator of 1 MHz and up on TRIG read in frames of a few ns
-   can take it to 16 ns: a request is kept while it is within 1 ns, and a peak
-   between two of the 14 instants with it), and within 5 ns or so stepped plus what the
+   closed form (3 ns under a triangle of 1 to 3 MHz; a sine of 3 MHz can take
+   it to 17 ns where the host stops 100 ns or more apart, its peaks being no
+   event and falling between two of the 14 instants), and within 5 ns or so stepped plus what the
    solver's own voltages are off: 10 mV just after a step into an RC of tens of
    ns is another 10 to 40 ns near the reference, where the curve is steepest.
    A TRIG that comes back up counts for as far as it went. The curve is read
@@ -4996,7 +5075,14 @@ Constants, all from P3:35-38 unless marked new:
        moves, below);
      - a partition holding a free IC supply takes a perturbation bound
        instead (`supply_band`), valid while its element system contracts
-       (a Collatz-Wielandt test that the radius is below 1). The iterated
+       (a Collatz-Wielandt test that the radius is below 1). A form nearly
+       still at the solve moves by a product of two of the slopes the test
+       assumes, so inflated with the rest its image outgrows it at any band:
+       a stepped partition's test assumes again from that image
+       (`CLOSE_TRIES`; a static one gives up, since a chip sliding in it
+       publishes a duty this bound does not cover), before which a
+       555 with its pin 1 on a few ohms was solved again every few microvolts
+       of a supply's climb (187,000 steps for 5 V, now 300). The iterated
        solve passes Newton's tolerance short of the solution (`R_out`
        restamped at the last iterate's supply converges linearly; up to
        9.6e-4 V, 0.51 of W0, on FXBv's worst board), so the solve is
@@ -5609,6 +5695,20 @@ Constants, all from P3:35-38 unless marked new:
    base build is (21.9x) and exact mode against the reference (16.2x): a
    1 mV step-controller error on the capacitor through the LED's
    exponential.
+
+   **A landing its reader has not read** (`unread_crossing`). A step lands a
+   watched crossing within `2 CROSS_TOLERANCE_V` past the threshold; the rail
+   then solves for the draw the step left and the partition is published at
+   it. A chip supplied from a node of that partition (behind a resistor on a
+   cell) reads its supply, and the threshold, moved some 1e-11 V by the
+   cell's drain: more than the landing's margin about once in 600 sets of an
+   astable. It read TRIG as not yet there while the next step's search,
+   which starts from the partition's own state, read it as behind, so the
+   set came a step (2 us) late. Where the published start is short of a
+   threshold the step's own is past, by up to W0's 100 uV, the next step is
+   cut where the published one gets past it, at least an instant (1 ps) on.
+   Pin
+   `an_astable_behind_a_resistor_on_a_battery_sets_on_time_every_period`.
 
    **The cell step** (BATRAIL, ruling R183; `Hub::cell_norton`,
    `sync_stepped_cc`). A stepped hub partition on a battery cell (`r > 0`,
@@ -6752,7 +6852,7 @@ Constants, all from P3:35-38 unless marked new:
      put to the iterated partition's hold procedure (point 1a), as if its
      Newton had seen them alternate (`StaticPartitionSolver::edge_hold`).
      Where that cannot take the landing, and always on a stepped rail
-     partition, whose Newton runs no hold procedure, the owner runs point 1a
+     partition, the owner runs point 1a
      on its own table (`exact_edge_hold`): probed held powered, probed held
      unpowered, then held off, each a re-solve of the partitions the chips
      touch. The landing itself shows they starve (the trial just under the
@@ -7047,6 +7147,55 @@ Constants, all from P3:35-38 unless marked new:
        the threshold crossing time is linear in `t` and exact (accepted only
        at `t > now + 1e-15`). The digital slot flips at the ramp midpoint,
        as on the step path;
+     - a ramp or sine on a chip's supply or pin 1 moves its thresholds, past
+       an input that stands still or moves too: the crossing watch is on the
+       difference of the two (`moving_reference_watches`), a line where both
+       ramp, and with a sine in it halved until its bend (`b w^2`) leaves one
+       root (`live::crossings`). It is worked out again at an edge of any
+       other source on those pins, and where an input it took as standing
+       still has moved (`rewatch_held`). An input in a stepped partition is
+       watched by its steps, which read the moving supply at each instant
+       (`ThresholdEnv`), and a closed-form partition holding one is promoted
+       to stepped. Before, the chip read such an input at the ramp's midpoint
+       and at the end of each `advance` only: a 555 with TRIG at 2 V on a
+       supply going 5 V to 9 V over 5 us set 1.25 us late, or 50 ns to 180
+       ns, by the host's frames
+       (`a_supply_ramp_sets_a_555_where_its_third_passes_a_still_trig`);
+     - a chip whose supply or pin 1 is in a stepped partition (behind a
+       resistor and capacitor) has the inputs no moving partition holds, on
+       a source's node, the rail or in a static partition, watched by that
+       partition's steps (`watched_from_supply`, `register_supply_watches`):
+       the watch is on the supply node, at its own voltage less the input's
+       distance past its reference, so each step reads both at one instant
+       and lands where they meet. The source leaves such a pin to it, and
+       beside a source that moves the partition steps as beside a wired
+       CTL's signal (`watch_signal`: cut at the source's corners and
+       extrema). A re-solve of a static partition that holds the input
+       re-plans it (`control_dependents`). Before, the source's crossing was
+       worked out from the supply as last published, some ns to 1 us old,
+       and an input that stood still was read at each step's end alone: of
+       700 random boards 326 set over 0.5 ns apart from their finely framed
+       run, up to 2 us, and 26 stopped with a livelock, RESET let go at a
+       crossing that pin 1, read again at that instant, put a few nV off
+       (`a_reset_on_a_source_lets_a_555_go_while_its_pin_1_moves`,
+       `a_555_behind_a_supply_filter_sets_where_its_third_meets_a_trig_on_a_source`).
+       A chip that reads while the nodes of one comparison stand at two
+       instants, because one of them is on a source that moves or in a
+       partition just stepped and another in a partition still short of now,
+       has the second stepped to now first and goes on as after any step
+       (`behind`, `bring`, in the delta cycle): a 555 whose filtered supply
+       and TRIG were sines in step set at the middle of RESET's ramp, 15 mV
+       off its reference
+       (`a_555_reads_a_filtered_supply_and_trig_at_one_instant`,
+       `a_555_stays_set_where_thr_passes_its_reference_just_after_trig_has`).
+       And a watching partition's step ends at the corner of every ramp its
+       parts or its thresholds read (`watch_feeds`, `watch_drives`): a step
+       past one did not see a crossing just before it
+       (`a_trig_that_passes_its_moving_third_just_before_its_corner_sets_the_555`,
+       `a_pin_1_ramp_sets_a_555_after_its_trigs_own_ramp_has_ended`).
+       Left: a supply on the hub rail, where the rail's own events are what
+       works the crossing out again, and a board (its pins are watched as
+       its firmware asks);
      - a capacitor or LED junction across the node and another fixed node
        (W1b rule 2a) follows the ramp (RAMP6, R178; it was `-3` before):
        a capacitor is re-aimed at each corner and follows the closed form

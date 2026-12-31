@@ -267,3 +267,138 @@ fn a_live_voltage_redecides_the_power_of_an_ic_whose_free_supply_it_moves() {
         live_against_reload(&format!("stepped free vcc at {v} V"), &q, 0, v, 10e-3, &[10e-3 + 1e-6, 10.1e-3, 12e-3]);
     }
 }
+
+/// A `signal_gen` with no resistance of its own: `shape`, 1 V about 0 at 1
+/// kHz unless the test changes it.
+fn generator(ci: usize, pos: usize, neg: usize, shape: u32) -> Device {
+    use crate::kinds::signal_gen_param as sg;
+    let mut params = vec![0.0; sg::COUNT];
+    params[sg::WAVEFORM] = shape as f64;
+    params[sg::AMPLITUDE] = 1.0;
+    params[sg::FREQUENCY] = 1000.0;
+    params[sg::DUTY] = 0.5;
+    params[sg::TR] = 3e-4;
+    params[sg::TF] = 3e-4;
+    params[sg::PW] = 1e-4;
+    params[sg::SEED] = 1.0;
+    params[sg::ENABLED] = 1.0;
+    Device { kind: kinds::SIGNAL_GEN, component_index: ci, pins: vec![pin(pos), pin(neg)], params, blob: vec![0.0] }
+}
+
+const MOVING_SHAPES: [(&str, u32); 4] = [
+    ("sine", kinds::signal_gen_param::SHAPE_SINE),
+    ("triangle", kinds::signal_gen_param::SHAPE_TRIANGLE),
+    ("ramp", kinds::signal_gen_param::SHAPE_RAMP),
+    ("pulse", kinds::signal_gen_param::SHAPE_PULSE),
+];
+
+#[test]
+fn a_live_voltage_in_series_with_a_running_generator_reaches_what_it_feeds() {
+    // 1 V and a 1 V, 1 kHz generator in series (either of them on ground),
+    // set to 3 V at 0.1 ms, on the generator's way up: into a divider, an RC,
+    // two RCs in a row and a diode. Every reader moved to the generator's
+    // next corner only (the divider's 0.47 V stayed where 1.47 V was due).
+    for (name, shape) in MOVING_SHAPES {
+        for source_on_top in [true, false] {
+            let (source, gen) = if source_on_top { ((2, 1), (1, 0)) } else { ((1, 0), (2, 1)) };
+            let p = program(7, 0, vec![
+                dev(kinds::VOLTAGE_SOURCE, 0, source.0, source.1, vec![1.0]),
+                generator(1, gen.0, gen.1, shape),
+                dev(kinds::RESISTOR, 2, 2, 3, vec![1e3]),
+                dev(kinds::RESISTOR, 3, 3, 0, vec![1e3]),
+                dev(kinds::RESISTOR, 4, 2, 4, vec![1e3]),
+                dev(kinds::CAPACITOR, 5, 4, 0, vec![1e-7, 0.0, 0.0]),
+                dev(kinds::RESISTOR, 6, 2, 5, vec![1e3]),
+                dev(kinds::CAPACITOR, 7, 5, 0, vec![1e-7, 0.0, 0.0]),
+                dev(kinds::RESISTOR, 8, 5, 6, vec![1e3]),
+                dev(kinds::CAPACITOR, 9, 6, 0, vec![1e-7, 0.0, 0.0]),
+            ]);
+            let after = [1.01e-4, 1.5e-4, 2.4e-4, 2.6e-4, 5.1e-4, 1.2e-3];
+            live_against_reload(&format!("{name}, source on top {source_on_top}"), &p, 0, 3.0, 1e-4, &after);
+            let mut e = Engine::load(&p).unwrap();
+            e.advance(1e-4).unwrap();
+            e.set_params(&[(0, 0, 3.0)]).unwrap();
+            e.advance(1.01e-4).unwrap();
+            let (top, half) = (e.voltages()[2], e.voltages()[3]);
+            assert!((half - 0.5 * top).abs() < 1e-6 && top > 1.5, "{name}, source on top {source_on_top}: the divider reads {half} under {top}");
+        }
+    }
+}
+
+#[test]
+fn a_live_voltage_moves_the_crossings_of_a_running_generator() {
+    // A 74HC14's input straight on the stack: where it crosses a threshold
+    // is worked out ahead, along the generator's line, for the voltage the
+    // source had. Set at 0.1 ms, it crosses where the new line does. The
+    // third case edits the chip's own supply, which its thresholds follow.
+    for (name, shape) in MOVING_SHAPES {
+        for (what, edited, v) in [("up", 0, 2.6), ("down", 0, 1.2), ("the supply", 2, 3.4)] {
+            let mut chip = ic(kinds::IC_74HC14, 3, 3, 0, [2, 4, 0, 5, 0, 5, 0, 5, 0, 5, 0, 5], 1e-8, 0);
+            {
+                use crate::kinds::ic_param as q;
+                let c = &mut chip.params;
+                c[q::VCC_MIN] = 2.0;
+                c[q::VCC_MAX] = 6.0;
+                c[q::FAM_FLAGS] = kinds::FAM_CMOS_RATIO as f64;
+                c[q::VIL_FIXED] = 0.0;
+                c[q::VIL] = 0.36;
+                c[q::VIH_FIXED] = 0.0;
+                c[q::VIH] = 0.54;
+            }
+            let p = program(6, 6, vec![
+                dev(kinds::VOLTAGE_SOURCE, 0, 2, 1, vec![2.0]),
+                generator(1, 1, 0, shape),
+                dev(kinds::VOLTAGE_SOURCE, 2, 3, 0, vec![4.5]),
+                chip,
+                dev(kinds::RESISTOR, 4, 4, 0, vec![1e4]),
+            ]);
+            // One long frame a run: a frame's end reads the input too, and
+            // would find a crossing the watch had missed.
+            for end in (1..40).map(|k| 1e-4 + 2.5e-5 * k as f64) {
+                live_against_reload(&format!("{name} {what} to {end:e}"), &p, edited, v, 1e-4, &[end]);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_live_voltage_set_between_two_steps_moves_nothing_before_it() {
+    // `advance_for` yields between two instants, so the edit comes in the
+    // middle of a stepped partition's step: 5 V through 1k into 1 uF, stepped,
+    // beside a 50 kHz clock whose edges are the instants. Set to 0 V there,
+    // the capacitor has charged up to that moment and falls from it.
+    let mut p = program(5, 1, vec![
+        dev(kinds::VOLTAGE_SOURCE, 0, 1, 0, vec![5.0]),
+        dev(kinds::RESISTOR, 1, 1, 2, vec![1000.0]),
+        dev(kinds::CAPACITOR, 2, 2, 0, vec![1e-6, 0.0, 0.0]),
+        Device { kind: kinds::CLOCK, component_index: 3, pins: vec![pin(3), pin(0)], params: vec![5e4, 0.5, 5.0, 0.0, 0.0], blob: vec![0.0] },
+        dev(kinds::RESISTOR, 4, 3, 0, vec![1000.0]),
+        dev(kinds::SWITCH, 5, 1, 4, vec![0.0]),
+        dev(kinds::RESISTOR, 6, 4, 2, vec![1000.0]),
+    ]);
+    // The source, or the switch between it and the 1k, in both ways the
+    // partition can be solved.
+    for (what, forced, edit) in [("stepped source", true, (0, 0.0)), ("source", false, (0, 0.0)), ("stepped switch", true, (5, 1.0)), ("switch", false, (5, 1.0))] {
+        p.options.force_stepped = forced;
+        for ticks in 40..60 {
+            let mut e = Engine::load(&p).unwrap();
+            let mut n = 0.0;
+            let mut clock = || {
+                n += 1.0;
+                n
+            };
+            let done = e.advance_for(5e-3, Some(crate::kernel::Budget { clock: &mut clock, budget_ms: ticks as f64, check_every: 1 })).unwrap();
+            assert!(!done, "yields");
+            let t = e.time();
+            let at = 5.0 * (1.0 - (-t / 1e-3).exp());
+            e.set_params(&[(edit.0, 0, edit.1)]).unwrap();
+            e.advance(t).unwrap();
+            assert!((e.voltages()[2] - at).abs() <= 2e-3 * at, "{what} at {t:e}: {} V against {at}", e.voltages()[2]);
+            // To 0 V through 1k, or to 5 V through 1k with 1k beside it.
+            let (to, tau) = if edit.0 == 0 { (0.0, 1e-3) } else { (5.0, 0.5e-3) };
+            e.advance(t + 1e-3).unwrap();
+            let want = to + (at - to) * (-1e-3 / tau as f64).exp();
+            assert!((e.voltages()[2] - want).abs() <= 2e-3 * want, "{what} at {t:e}, 1 ms on: {} V against {want}", e.voltages()[2]);
+        }
+    }
+}

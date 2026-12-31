@@ -127,6 +127,10 @@ mod carry_tests;
 #[cfg(test)]
 mod live_v_tests;
 #[cfg(test)]
+mod cc_555_tests;
+#[cfg(test)]
+mod moving_reference_tests;
+#[cfg(test)]
 mod charge_tests;
 #[cfg(test)]
 pub(crate) mod observe_tests;
@@ -497,6 +501,16 @@ pub trait PartitionSolver {
     fn apply_source_params(&mut self, triples: &[(usize, usize, f64)], now: f64) -> Result<(Vec<PartitionId>, Vec<DeviceId>), String> {
         let _ = (triples, now);
         Ok((Vec::new(), Vec::new()))
+    }
+
+    /// Brings what a batch [`Self::apply_params`] is about to change to
+    /// `now` as the circuit stood until then: after an `advance_for` that
+    /// yielded, `now` lies inside a stepped partition's step. Returns the
+    /// partitions it brought, which must be re-solved. Default nothing: no
+    /// other solver steps.
+    fn catch_up_to_edit(&mut self, triples: &[(usize, usize, f64)], now: f64) -> Result<Vec<PartitionId>, String> {
+        let _ = (triples, now);
+        Ok(Vec::new())
     }
 
     // ---- W1b step 2: dynamic partitions (closed-form/stepped) -------------
@@ -983,6 +997,17 @@ pub trait PartitionSolver {
     /// restarting from the post-event step. Default: ignored.
     fn keep_step_on_sample(&mut self, _partition: PartitionId) {}
 
+    /// Partition `partition` is about to be re-solved at this instant only
+    /// because [`Self::behind`] named it: it steps there, and goes on as after
+    /// any step. Default: ignored.
+    fn bring(&mut self, _partition: PartitionId) {}
+
+    /// The stepped partitions short of `now` that hold a node one of `readers`
+    /// compares with one that has come there: another's, or a source's that moves.
+    fn behind(&self, _readers: &[DeviceId], _now: f64) -> Vec<PartitionId> {
+        Vec::new()
+    }
+
     /// W4AVR-25: latches `supply_overvoltage` on the MCU board `device`'s
     /// `5v` (its record's pin 0) at `now` when `value > limit`, unless that
     /// key is latched already (classic `_checkMcuSupplyOvervoltage`). A
@@ -1185,6 +1210,10 @@ impl PartitionSolver for Box<dyn PartitionSolver> {
 
     fn apply_source_params(&mut self, triples: &[(usize, usize, f64)], now: f64) -> Result<(Vec<PartitionId>, Vec<DeviceId>), String> {
         (**self).apply_source_params(triples, now)
+    }
+
+    fn catch_up_to_edit(&mut self, triples: &[(usize, usize, f64)], now: f64) -> Result<Vec<PartitionId>, String> {
+        (**self).catch_up_to_edit(triples, now)
     }
 
     fn arm_observer(&mut self, observer: Option<crate::observe::Observer>) {
@@ -1405,6 +1434,14 @@ impl PartitionSolver for Box<dyn PartitionSolver> {
 
     fn keep_step_on_sample(&mut self, partition: PartitionId) {
         (**self).keep_step_on_sample(partition)
+    }
+
+    fn bring(&mut self, partition: PartitionId) {
+        (**self).bring(partition)
+    }
+
+    fn behind(&self, readers: &[DeviceId], now: f64) -> Vec<PartitionId> {
+        (**self).behind(readers, now)
     }
 
     fn latch_supply_overvoltage(&mut self, device: DeviceId, now: f64, value: f64, limit: f64) {
@@ -4158,6 +4195,10 @@ pub struct PartitionedSolver {
     /// closed-form or stepped one, with those pins' partitions in pin order
     /// as `(is_closed_form, global index)`.
     watch_dependents: crate::shared::Shared<[(u32, Vec<(bool, usize)>)]>,
+    /// For each input a chip compares across stepped partitions, or between
+    /// one and a source's node, by device: the nodes of the comparison
+    /// ([`PartitionSolver::behind`]).
+    compared: crate::shared::Shared<[(u32, Vec<usize>)]>,
     /// See [`build_control_dependents`]; empty with no wired CTL.
     control_dependents: crate::shared::Shared<[(u32, u32)]>,
 
@@ -4830,6 +4871,7 @@ impl PartitionedSolver {
             ic_driver_ids: (vec![Vec::new(); ic_count]).into(),
             ic_driver_ids_len: usize::MAX,
             watch_dependents: watch_dependents.into(),
+            compared: Vec::new().into(),
             control_dependents: control_dependents.into(),
             window: false,
             v_log: Vec::new(),
@@ -4931,6 +4973,7 @@ impl PartitionedSolver {
             debug_assert_eq!(owned, listed, "the static solver owns exactly the devices `copy_in_static` copies");
         }
         solver.register_ic_read_pin_watches();
+        solver.register_supply_watches(&pb.ramp_node);
         // After the watches: they decide whether another partition supplies
         // the battery's (`SteppedSolver::set_defer`).
         if let Some(e) = solver.exact.as_ref() {
@@ -5248,6 +5291,90 @@ impl PartitionedSolver {
                 }
             }
         }
+    }
+
+    /// The node of a stepped partition that input `li` of `ic` is watched from:
+    /// the chip's own supply (or a 555's wired CTL) moves its threshold past a
+    /// pin that no moving partition holds, one on a source's node, on the rail
+    /// or in a static partition. `None` where the pin's own partition watches
+    /// it, or no threshold of its is in a stepped one.
+    pub(super) fn watched_from_supply(&self, ic: &digital::IcRecord, li: usize) -> Option<usize> {
+        let part = |n: usize| self.local_index[n].map(|(p, _)| p);
+        let pin = ic.logic[li].node;
+        let ne555 = digital::is_ne555(ic.kind);
+        if digital::power::is_board(ic) || !partition::is_watched_read_pin(ic, li) || (ne555 && li == digital::NE555_CV) || pin == ic.vcc.node || pin == ic.gnd.node || part(pin).is_some_and(|p| self.partition_kinds[p] != PartitionKind::Static) {
+            return None;
+        }
+        // A pin against a CTL in a stepped partition is `register_control_watch`'s.
+        if ne555 && ic.ctl && li != digital::NE555_RST && part(ic.logic[digital::NE555_CV].node).is_some_and(|p| self.partition_kinds[p] != PartitionKind::Static) {
+            return None;
+        }
+        let mut nodes: Vec<usize> = if ne555 { digital::ne555::threshold_nodes(ic, li).collect() } else { vec![ic.vcc.node, ic.gnd.node] };
+        nodes.reverse();
+        nodes.into_iter().find(|&n| part(n).is_some_and(|p| self.partition_kinds[p] == PartitionKind::Stepped))
+    }
+
+    /// Watches the inputs of [`Self::watched_from_supply`], each as the supply
+    /// node's own crossing: the threshold there is that node less the pin's
+    /// distance past its reference. The source that moves such a pin leaves it
+    /// to these (`Self::reader_thresholds`): solved once for the supply as it
+    /// last stood, its crossing was up to a step's drift of the supply off, and
+    /// a 555's RESET let go at it was back under its threshold once pin 1, on
+    /// 10 ohm and 1 nF, was read at the same instant (a livelock).
+    fn register_supply_watches(&mut self, ramp_node: &[bool]) {
+        let mut compared = Vec::new();
+        for (device_index, ic) in self.ics.iter() {
+            for li in (0..ic.logic.len()).filter(|&li| partition::is_watched_read_pin(ic, li)) {
+                let mut nodes: Vec<usize> = if digital::is_ne555(ic.kind) { digital::ne555::threshold_nodes(ic, li).collect() } else { vec![ic.vcc.node, ic.gnd.node] };
+                nodes.push(ic.logic[li].node);
+                let mut parts: Vec<usize> = nodes.iter().filter_map(|&n| self.local_index[n]).map(|(p, _)| p).filter(|&p| self.partition_kinds[p] == PartitionKind::Stepped).collect();
+                parts.sort_unstable();
+                parts.dedup();
+                if parts.len() > 1 || !parts.is_empty() && nodes.iter().any(|&n| ramp_node[n]) {
+                    compared.push((*device_index as u32, nodes));
+                }
+            }
+        }
+        compared.sort_by_key(|c| c.0);
+        self.compared = compared.into();
+        let mut dependents = self.control_dependents.to_vec();
+        for i in 0..self.ics.len() {
+            let (device_index, ic) = self.ics[i].clone();
+            for li in 0..ic.logic.len() {
+                let Some(on) = self.watched_from_supply(&ic, li) else { continue };
+                let pin = ic.logic[li].node;
+                let ic = ic.clone();
+                let ne555 = digital::is_ne555(ic.kind);
+                // Whatever else the comparison reads and an event moves.
+                let part = |n: usize| self.local_index[n].map(|(p, _)| p);
+                let q = part(on).expect("a stepped partition's node");
+                for n in [pin, ic.vcc.node, ic.gnd.node] {
+                    if let Some(p) = part(n).filter(|&p| p != q && self.partition_kinds[p] != PartitionKind::ClosedForm) {
+                        if !dependents.contains(&(p as u32, q as u32)) {
+                            dependents.push((p as u32, q as u32));
+                        }
+                    }
+                }
+                for n in [ic.vcc.node, ic.gnd.node] {
+                    self.stepped.add_supply_dependency(on, n);
+                }
+                let thresholds: ThresholdFn = Box::new(move |v: &[f64]| {
+                    let mut at = if ne555 {
+                        digital::ne555::pin_thresholds(&ic, li, v, false, SWEPT_RAIL_MARGIN_V)
+                    } else {
+                        let power = digital::power::ic_power(&ic, v[ic.vcc.node], v[ic.gnd.node]);
+                        digital::levels::watch_thresholds(&ic, &power, &ic.logic[li]).iter().flat_map(|&value| [Threshold { value, rising: true }, Threshold { value, rising: false }]).collect()
+                    };
+                    at.iter_mut().for_each(|t| t.value = v[on] - (v[pin] - t.value));
+                    at
+                });
+                self.stepped.watch_node(on, DeviceId(device_index as u32), thresholds);
+                if ramp_node[pin] {
+                    self.stepped.watch_signal(on, pin);
+                }
+            }
+        }
+        self.control_dependents = dependents.into();
     }
 
     /// NE555 point 5: registers TRIG/RST/THR crossing watches, both
@@ -6909,6 +7036,9 @@ impl PartitionedSolver {
             return self.finish_publish_checked(now, self.back_drive_settling);
         }
         let lazy = self.publish_readout(now);
+        if self.wave.any_ramping() {
+            self.rewatch_held(now);
+        }
         self.drain_scheduled();
         self.maybe_schedule_bucket(now);
         if lazy {
@@ -6933,6 +7063,9 @@ impl PartitionedSolver {
         } else {
             self.publish_readout(now)
         };
+        if self.wave.any_ramping() {
+            self.rewatch_held(now);
+        }
         self.drain_scheduled();
         self.maybe_schedule_bucket(now);
         if lazy {
@@ -7027,6 +7160,9 @@ impl PartitionedSolver {
         if result.is_err() {
             self.v_hint = f64::INFINITY;
             self.i_hint = f64::INFINITY;
+            // Asked of the solve that failed, not of the next one.
+            self.stepped.bring.clear();
+            self.stepped.sample_keep.clear();
         }
         result
     }
@@ -7530,6 +7666,11 @@ impl PartitionSolver for PartitionedSolver {
     fn apply_source_params(&mut self, triples: &[(usize, usize, f64)], now: f64) -> Result<(Vec<PartitionId>, Vec<DeviceId>), String> {
         let routed = self.floating_route(triples);
         self.source_params_at(&routed, now)
+    }
+
+    fn catch_up_to_edit(&mut self, triples: &[(usize, usize, f64)], now: f64) -> Result<Vec<PartitionId>, String> {
+        let routed = self.floating_route(triples).into_owned();
+        self.catch_up_to_edit_at(&routed, now)
     }
 
     fn arm_observer(&mut self, observer: Option<crate::observe::Observer>) {
@@ -8251,6 +8392,43 @@ impl PartitionSolver for PartitionedSolver {
         if self.partition_kinds.get(p) == Some(&PartitionKind::Stepped) && !self.stepped.sample_keep.contains(&p) {
             self.stepped.sample_keep.push(p);
         }
+    }
+
+    fn bring(&mut self, partition: PartitionId) {
+        // One on the rail is part of the loop's solve there: it is re-solved.
+        let list = if self.stepped.on_hub(partition.0 as usize) { &mut self.stepped.sample_keep } else { &mut self.stepped.bring };
+        if !list.contains(&(partition.0 as usize)) {
+            list.push(partition.0 as usize);
+        }
+    }
+
+    fn behind(&self, readers: &[DeviceId], now: f64) -> Vec<PartitionId> {
+        let mut out: Vec<PartitionId> = Vec::new();
+        if self.compared.is_empty() {
+            return out;
+        }
+        for d in readers {
+            let first = self.compared.partition_point(|c| c.0 < d.0);
+            for (_, nodes) in self.compared[first..].iter().take_while(|c| c.0 == d.0) {
+                let come = |&n: &usize| self.stepped_at(n);
+                let ramps = nodes.iter().any(|n| self.wave.ramping[*n]);
+                if !ramps && !nodes.iter().any(|n| come(n).is_some_and(|t| t >= now - 1e-15)) {
+                    continue;
+                }
+                for n in nodes {
+                    let Some((p, _)) = self.local_index[*n] else { continue };
+                    // The hub's own partitions keep each other's time.
+                    if !ramps && self.stepped.on_hub(p) {
+                        continue;
+                    }
+                    let p = PartitionId(p as u32);
+                    if come(n).is_some_and(|t| t < now - 1e-15) && !out.contains(&p) {
+                        out.push(p);
+                    }
+                }
+            }
+        }
+        out
     }
 
     fn board_sampled_node(&self, node: usize) -> bool {
@@ -9622,6 +9800,7 @@ impl crate::snapshot::HeapBytes for PartitionedSolver {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.ic_driver_ids, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.ic_driver_ids_len, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.watch_dependents, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.compared, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.control_dependents, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.window, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.v_log, w); }

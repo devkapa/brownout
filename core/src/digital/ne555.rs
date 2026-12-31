@@ -308,10 +308,11 @@ impl SetWait {
     /// How far the set has come at `now`, as it was told.
     fn at(&self, now: f64) -> Under {
         let mut under = self.under;
-        if let Ahead::Told { depths, .. } = self.ahead {
-            under.follow(&path(&depths), now - self.since);
-        } else {
-            under.stay(now - self.since);
+        let over = if let Ahead::Told { depths, .. } = self.ahead { under.follow(&path(&depths), now - self.since) } else { under.stay(now - self.since) };
+        // Done, and OUT's request, left where it was, still up to
+        // [`RETOLD_S`] off.
+        if over.is_some() {
+            under.done = 1.0;
         }
         under
     }
@@ -392,13 +393,15 @@ impl Ne555State {
         let under = w.at(now);
         let mut on = under;
         let left = on.follow(&path(&depths), f64::INFINITY).unwrap_or(0.0);
-        if let Ahead::Told { due, .. } = w.ahead {
-            if (now + left - due).abs() <= RETOLD_S {
-                return Told::Same;
-            }
-        }
-        *w = SetWait { under, since: now, volts: w.volts, ahead: Ahead::Told { depths, due: now + left } };
-        Told::In(left)
+        // OUT's request stands where it is that near. What the set has done from
+        // here goes by this answer all the same: along the last one's lines a
+        // peak that fell between two of its moments would be lost.
+        let stands = match w.ahead {
+            Ahead::Told { due, .. } if (now + left - due).abs() <= RETOLD_S => Some(due),
+            _ => None,
+        };
+        *w = SetWait { under, since: now, volts: w.volts, ahead: Ahead::Told { depths, due: stands.unwrap_or(now + left) } };
+        if stands.is_some() { Told::Same } else { Told::In(left) }
     }
 
     /// TRIG, or what it stands against, is in a partition that is stepped:

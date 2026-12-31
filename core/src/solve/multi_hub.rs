@@ -706,6 +706,15 @@ impl PartitionSolver for MultiHubSolver {
         Ok((parts, readers))
     }
 
+    fn catch_up_to_edit(&mut self, triples: &[(usize, usize, f64)], now: f64) -> Result<Vec<PartitionId>, String> {
+        let mut out = Vec::new();
+        for (s, t) in self.split(triples).into_iter().enumerate().filter(|(_, t)| !t.is_empty()) {
+            let ids = self.parts[s].catch_up_to_edit(&t, now)?;
+            out.extend(self.lift(s, ids));
+        }
+        Ok(out)
+    }
+
     fn arm_observer(&mut self, observer: Option<crate::observe::Observer>) {
         for p in &mut self.parts {
             p.arm_observer(observer.clone());
@@ -1138,6 +1147,23 @@ impl PartitionSolver for MultiHubSolver {
     fn keep_step_on_sample(&mut self, partition: PartitionId) {
         let (s, l) = self.local(partition);
         self.parts[s].keep_step_on_sample(l)
+    }
+
+    fn bring(&mut self, partition: PartitionId) {
+        let (s, l) = self.local(partition);
+        self.parts[s].bring(l)
+    }
+
+    /// Each reader is asked of its own section, which reads all it compares.
+    fn behind(&self, readers: &[DeviceId], now: f64) -> Vec<PartitionId> {
+        let mut out = Vec::new();
+        for (s, part) in self.parts.iter().enumerate() {
+            let own: Vec<DeviceId> = readers.iter().copied().filter(|d| self.device_owner(d.0 as usize) == s).collect();
+            if !own.is_empty() {
+                out.extend(self.lift(s, part.behind(&own, now)));
+            }
+        }
+        out
     }
 
     fn board_sampled_node(&self, node: usize) -> bool {
