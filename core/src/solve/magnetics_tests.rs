@@ -1406,7 +1406,8 @@ const JUNCTIONS: [(u32, f64, f64); 4] = [(kinds::LED, 1.8, 2.0), (kinds::LED, 3.
 /// string conducts from 1 to 2 ms, then has 5 V at both ends. The Rosenbrock
 /// step that carried the current over its end was taken at the step floor
 /// whatever its error estimate read (2.3e9), which left up to 344 mA in the
-/// LED with 5.9 mH, and amperes that burnt it with less. Read at frames of
+/// LED of this board with 5.9 mH (49 mA at 2.5 ms in frames of 1 ms), and
+/// amperes that burnt it with less. Read at frames of
 /// 1 us, 100 us and 1 ms against the current worked by hand.
 #[test]
 fn a_coil_that_runs_out_through_a_junction_carries_nothing_after() {
@@ -1456,6 +1457,7 @@ fn a_switched_coil_runs_out_through_its_flyback_junction() {
                     e.advance(2e-3).unwrap();
                     let i0 = e.currents()[1];
                     e.set_params(&[(4, 0, 0.0)]).unwrap();
+                    let steps = e.stat(10);
                     let stops: Vec<f64> = [20e-6, 100e-6, 200e-6, 1e-3, 3e-3].iter().map(|t| 2e-3 + t).filter(|t| t - 2e-3 >= frame * 0.99).collect();
                     let want = through_junction(vf, n, l, 1.6, &|_| 0.0, 2e-3, i0, &stops);
                     for (k, &stop) in stops.iter().enumerate() {
@@ -1465,9 +1467,171 @@ fn a_switched_coil_runs_out_through_its_flyback_junction() {
                             bad.push(format!("kind {kind} vf {vf}, {l:e} H, integration {}, frame {frame:e}, {stop:.3e} s: got {got:e}, want {:e}", options.integration, want[k]));
                         }
                     }
+                    // At rest the steps grow to the host's own stops. Read
+                    // from the rounding in the blocked node's voltage, the
+                    // error held them at 10 to 40 ns (146,000 steps in this
+                    // 3 ms with 10 uH and the silicon diode).
+                    let (steps, stops) = (e.stat(10) - steps, 3e-3 / frame);
+                    if steps > 400.0 + 2.0 * stops {
+                        bad.push(format!("kind {kind} vf {vf}, {l:e} H, integration {}, frame {frame:e}: {steps} steps", options.integration));
+                    }
                 }
             }
         }
     }
     assert!(bad.is_empty(), "{} readings off, the first 20:\n{}", bad.len(), bad[..bad.len().min(20)].join("\n"));
+}
+
+/// A capacitor charges beside a blocked coil as if the coil were not there.
+/// 12 V, a resistor and a capacitor (100 kohm across it), and from the capacitor an LED, a coil and
+/// 300 ohm up to another 12 V: the LED never conducts. The coil behind it is a
+/// mode of 1e-12 S / L, and its rounding in the modal kernel was taken for a
+/// rate of the capacitor's own: 10 uF behind 10 kohm stopped at 7.5 V.
+#[test]
+fn a_capacitor_beside_a_blocked_coil_charges_to_its_own_end() {
+    let mut bad = Vec::new();
+    for (l, r, c, r2) in [(10e-6, 10e3, 10e-6, 1.0), (10e-6, 10e3, 10e-6, 300.0), (10e-6, 1e3, 10e-6, 300.0), (1e-3, 10e3, 100e-6, 300.0), (1e-3, 100e3, 100e-6, 300.0)] {
+        let mut cap = capacitor(3, 2, 0, c);
+        cap.params[1] = 0.1;
+        let devs = vec![
+            source(0, 1, 0, 12.0),
+            source(1, 5, 0, 12.0),
+            resistor(2, 6, 2, r),
+            cap,
+            junction(kinds::LED, 4, 2, 3, 1.8, 2.0),
+            inductor(5, 3, 4, l, 1.0, 0.0),
+            resistor(6, 4, 5, r2),
+            resistor(7, 2, 0, 100e3),
+            dev(kinds::SWITCH, 8, &[1, 6], vec![0.0]),
+        ];
+        let mut e = Engine::load(&program(7, devs, Options::default())).unwrap();
+        e.advance(1e-3).unwrap();
+        e.set_params(&[(8, 0, 1.0)]).unwrap();
+        let share = 100e3 / (r + 100e3);
+        for t in [0.5, 1.0, 2.0, 5.0] {
+            e.advance(1e-3 + t * r * share * c).unwrap();
+            let (got, want) = (e.voltages()[2], -12.0 * share * (-t as f64).exp_m1());
+            if (got - want).abs() > 2e-3 * want {
+                bad.push(format!("{l:e} H, {r:e} ohm, {c:e} F, {r2} ohm, {t} time constants: got {got}, want {want}"));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} readings off:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// A ring that opens a diode for a microsecond at its crests gives up what the
+/// diode carries away. 5 V switched onto 1 mH and 100 nF (100 ohm), whose node
+/// swings to 10 V; a silicon diode, 20 ohm and 10 uH take the crest into
+/// 8.122 V. An error read from the step's linear prediction alone steps over
+/// the crests (4.6 V of ring left at 1 ms). And the coil that blocks at each
+/// crest held the pair at the 10 ns floor while the ring turned over (41,000
+/// steps to 1 ms).
+#[test]
+fn a_ring_clipped_through_a_diode_and_a_coil_loses_every_crest() {
+    let (lr, rr, c, esr, l2, r2, clip) = (1e-3, 0.1, 100e-9, 0.05, 10e-6, 21.0, 8.122);
+    let vt = 8.617_333_262_145e-5 * 298.15;
+    let is = 1.0 / (0.7f64 / vt).exp_m1();
+    let f = |[i, v, j]: [f64; 3]| {
+        let j = j.max(0.0);
+        let x = v + esr * (i - j);
+        let dj = (x - clip - r2 * j - vt * (j / is).ln_1p()) / l2;
+        [(5.0 - x - rr * i) / lr, (i - j) / c, if j <= 0.0 && dj < 0.0 { 0.0 } else { dj }]
+    };
+    let (mut s, h) = ([0.0f64; 3], 1e-9);
+    let at = |s: [f64; 3], k: [f64; 3], h: f64| [s[0] + h * k[0], s[1] + h * k[1], s[2] + h * k[2]];
+    for _ in 0..1_000_000 {
+        let a = f(s);
+        let b = f(at(s, a, 0.5 * h));
+        let g = f(at(s, b, 0.5 * h));
+        let d = f(at(s, g, h));
+        for k in 0..3 {
+            s[k] += h / 6.0 * (a[k] + 2.0 * b[k] + 2.0 * g[k] + d[k]);
+        }
+        s[2] = s[2].max(0.0);
+    }
+    let ring = |i: f64, v: f64| (i * (lr / c).sqrt()).hypot(v - 5.0);
+    let want = ring(s[0], s[1]);
+    let mut cap = capacitor(4, 3, 0, c);
+    cap.params[1] = esr;
+    for frame in [100e-6, 1e-3] {
+        let devs = vec![
+            source(0, 1, 0, 5.0),
+            source(1, 6, 0, clip),
+            dev(kinds::SWITCH, 2, &[1, 2], vec![0.0]),
+            inductor(3, 2, 3, lr, rr, 0.0),
+            cap.clone(),
+            dev(kinds::DIODE, 5, &[3, 4], vec![0.7, 1.0, 1.0, 0.0, 0.0, 0.0]),
+            resistor(6, 4, 5, 20.0),
+            inductor(7, 5, 6, l2, 1.0, 0.0),
+        ];
+        let mut e = Engine::load(&program(7, devs, Options::default())).unwrap();
+        e.advance(10e-6).unwrap();
+        e.set_params(&[(2, 0, 1.0)]).unwrap();
+        let steps = e.stat(10);
+        advance_fine(&mut e, 10e-6 + 1e-3, frame);
+        let (got, steps) = (ring(e.currents()[3], e.voltages()[3]), e.stat(10) - steps);
+        assert!((got - want).abs() <= 1e-2 * want, "frame {frame:e}: {got} V of ring, want {want}");
+        assert!(steps <= 20_000.0, "frame {frame:e}: {steps} steps");
+    }
+}
+
+/// Coils beside a blocked diode carry what Kirchhoff's laws give them: 5 V
+/// into coils coupled at 0.99, two more coils and four resistors, worked by
+/// RK4 on the three free currents with the diode open. The blocked junction
+/// made a mode of 1e17 /s whose rounding grew in the coils, to 0.64 A at
+/// 0.2 ms where 21 mA flows.
+#[test]
+fn coupled_coils_beside_a_blocked_diode_carry_their_own_currents() {
+    let devs = vec![
+        source(0, 1, 0, 5.0),
+        resistor(1, 2, 3, 254.0),
+        resistor(2, 3, 4, 20.8),
+        resistor(3, 4, 2, 2220.0),
+        resistor(4, 5, 2, 77.6),
+        inductor(5, 5, 2, 24.6e-3, 6.96, 0.0),
+        inductor(6, 5, 0, 6.03e-3, 3.52, 0.0),
+        dev(kinds::COUPLED_INDUCTOR, 7, &[4, 3, 1, 2], vec![2.95e-3, 524e-6, 0.99, 1.0, 1.0]),
+        junction(kinds::SCHOTTKY_DIODE, 8, 5, 2, 0.3, 1.05),
+    ];
+    let mut e = Engine::load(&program(6, devs, Options::default())).unwrap();
+    for (t, l, l2) in [(10e-6, -0.1232e-3, 7.7218e-3), (50e-6, -2.4810e-3, 30.149e-3), (100e-6, -7.8223e-3, 47.126e-3), (200e-6, -21.212e-3, 67.453e-3)] {
+        e.advance(t).unwrap();
+        for (got, want) in [(e.currents()[5], l), (e.currents()[6], l2)] {
+            assert!((got - want).abs() <= 1e-6 + 1e-3 * f64::abs(want), "{t:e} s: {got:e} A, want {want:e}");
+        }
+    }
+}
+
+/// A ring of 20 ns to 2 us keeps its swing beside a blocked coil: 5 V switched
+/// onto 1.2 ohm, a coil and a capacitor, an LED, 20 ohm and 10 uH from the
+/// capacitor to 12 V, never conducting. The pair, which takes a slower board
+/// with a blocked coil, damps such a ring at its floor (7 mA of 33 mA left
+/// after ten periods of 628 ns).
+#[test]
+fn a_fast_ring_beside_a_blocked_coil_keeps_its_swing() {
+    for (l, c) in [(100e-9, 100e-12), (1e-6, 1e-9), (10e-6, 1e-9), (10e-6, 10e-9), (100e-6, 10e-9), (1e-3, 100e-9)] {
+        let mut cap = capacitor(4, 3, 0, c);
+        cap.params[1] = 0.05;
+        let devs = vec![
+            source(0, 1, 0, 5.0),
+            source(1, 6, 0, 12.0),
+            dev(kinds::SWITCH, 2, &[1, 2], vec![0.0]),
+            inductor(3, 7, 3, l, 0.2, 0.0),
+            cap,
+            junction(kinds::LED, 5, 3, 4, 1.8, 2.0),
+            resistor(6, 4, 5, 20.0),
+            inductor(7, 5, 6, 10e-6, 1.0, 0.0),
+            resistor(8, 2, 7, 1.0),
+        ];
+        let mut e = Engine::load(&program(8, devs, Options::default())).unwrap();
+        e.advance(1e-6).unwrap();
+        let v0 = e.voltages()[3];
+        e.set_params(&[(2, 0, 1.0)]).unwrap();
+        let decay = 1.25 / (2.0 * l);
+        let w = (1.0 / (l * c) - decay * decay).sqrt();
+        let t = 10.25 * std::f64::consts::TAU / w;
+        e.advance(1e-6 + t).unwrap();
+        let (got, want) = (e.currents()[3], (5.0 - v0) / (w * l) * (-decay * t).exp() * (w * t).sin());
+        assert!((got - want).abs() <= 5e-3 * want, "{l:e} H, {c:e} F: {got:e} A, want {want:e}");
+    }
 }

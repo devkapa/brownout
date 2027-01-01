@@ -790,6 +790,24 @@ fn tol_div() -> f64 {
 }
 
 
+/// A winding whose own rate is this many times the step floor's is no state at
+/// any step the engine takes, and the Rosenbrock step leaves its partition to
+/// the pair. It is one behind a blocked junction (1e-12 S: 1e17 /s with 10 uH),
+/// whose current only follows its node. The modal kernel's rounding on such a
+/// rate (1e-16 of it, 10 /s) is as large as the slow modes beside it: a 10 uF
+/// capacitor charging through 10 kohm next to one stopped at 7.5 V of 10.9 V.
+/// And the node's voltage is the solve's rounding over 1e-12 S, which the
+/// defect read as an error and held the steps to 10 to 40 ns. The pair solves
+/// the winding as the algebraic equation it is. At this limit the rounding is
+/// 1e-5 /s. A conducting junction's winding is far under it (2.5e9 /s with
+/// 10 uH at 1 uA).
+const ALGEBRAIC_RATE: f64 = 1e3;
+/// But a ring this fast against the step floor (radians in 10 ns: periods
+/// under 4 us) stays with the Rosenbrock step, which takes it exactly. The pair
+/// follows it at the floor, where backward Euler damps it: 10 uH and 1 nF
+/// (628 ns) kept 7 mA of 33 mA after ten periods.
+const FAST_RING: f64 = 0.015;
+
 /// The junctions' and kernels' Newton companions at `x`.
 fn stamp_devices(shape: &DynShape, size: usize, a: &mut [f64], b: &mut [f64], x: &[f64], bnd: &Bnd) {
     crate::solve::stamp_junctions(&shape.junctions, size, a, b, x, bnd);
@@ -814,9 +832,9 @@ fn regime(g: f64) -> bool {
 /// capacitor voltage 100 uV + 1e-3 |v|), returned as a ratio (at most 1 to
 /// accept). `None` declines the step to the trapezoid pair: a moving
 /// boundary, a system the modal kernel cannot certify, an end Newton that
-/// does not converge, or a device stamp entry that crossed 1e-9 S (a
-/// junction switching inside the step: the trapezoid pair and its crossing
-/// search take the edge).
+/// does not converge, a winding too fast to be a state ([`ALGEBRAIC_RATE`]), or a
+/// device stamp entry that crossed 1e-9 S (a junction switching inside the
+/// step: the trapezoid pair and its crossing search take the edge).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn attempt_rosenbrock(
     cache: &mut Option<Box<ExactSys>>,
@@ -856,6 +874,10 @@ pub(super) fn attempt_rosenbrock(
     }
     let sys = cache.as_deref_mut()?;
     sys.modal.as_ref()?;
+    let algebraic = (shape.capacitors.len()..n).any(|k| sys.a[k * n + k].abs() * H_MIN > ALGEBRAIC_RATE);
+    if algebraic && sys.rings().first().is_none_or(|w| w * H_MIN < FAST_RING) {
+        return None;
+    }
     // The unknowns at zero states and the forcing at `bnd`, the devices'
     // companions held at the start.
     let instant = |sys: &ExactSys, bnd: &Bnd| -> Option<(Vec<f64>, Vec<f64>)> {

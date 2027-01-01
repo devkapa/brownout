@@ -112,6 +112,8 @@ thread_local! {
     /// read (N18's tests judge its rate against the exact law at them).
     pub(crate) static DRAW_RATE_STATE: std::cell::RefCell<Vec<f64>> = const { std::cell::RefCell::new(Vec::new()) };
 }
+/// The shortest step whose two halves are both TR-BDF2 ([`take_step`]).
+const FLOOR_EXIT_H: f64 = 4.1 * H_MIN;
 pub const H_MAX: f64 = 1e-2;
 pub const ACTIVE_H_MAX: f64 = 2e-3;
 pub const QUIET_FRACTION: f64 = 0.1;
@@ -8802,6 +8804,7 @@ impl SteppedSolver {
             && !held_here
             && linexp::rosenbrock_qualifies(&part.shape, &ic_ctx, part.vc.len())
             && !ics.iter().any(|(_, ic)| in_p(ic.vcc.node) || in_p(ic.gnd.node) || ic.logic.iter().any(|pin| in_p(pin.node)));
+        let winding_junction = rosenbrock_ok;
         let mut rosenbrock_taken = false;
         let mut rosenbrock_tries = 0;
         // W3-D1f measurement (test builds): `W3D1F_FIXED_H` steps an iterated
@@ -9031,6 +9034,14 @@ impl SteppedSolver {
             if rosenbrock_tries > 0 {
                 part.h = part.h.min(h);
             }
+        }
+        // A winding's partition does not stay at the floor on the floor's own
+        // estimate: that step is backward Euler, first order, and a coil
+        // whose current turns over (moving 7 uA in 10 ns) failed it by 9 nA
+        // for as long as the turn lasted. The next trial is the shortest
+        // whose halves are TR-BDF2 too; it is shortened again if it fails.
+        if trb && winding_junction && !rosenbrock_taken && ratio > 1.0 && h <= H_MIN * 1.01 {
+            part.h = FLOOR_EXIT_H;
         }
         // EDGE: the next step is held to the allowance of every crossing its
         // watched nodes approach (`crossing_time_ratio`): `h` scaled by the
