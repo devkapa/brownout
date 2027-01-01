@@ -1363,3 +1363,111 @@ fn a_winding_freewheeling_through_a_diode_publishes_currents_that_sum_at_every_s
         assert!(*worst <= 1.0, "{what}: {worst:.3} W0 on {} at {:e}", at.1, at.0);
     }
 }
+
+/// A junction's `[vf, n]`, rated 20 mA at `vf`, as a device between two nodes.
+fn junction(kind: u32, ci: usize, a: usize, k: usize, vf: f64, n: f64) -> Device {
+    let mut params = vec![vf, n, 0.02, 0.0, 0.0, 0.0];
+    if kind == kinds::LED {
+        params.push(0.0);
+    }
+    dev(kind, ci, &[a, k], params)
+}
+
+/// A coil's current through a junction, worked outside the engine: `L di/dt =
+/// drive(t) - r i - n Vt ln(1 + i / Is)` by RK4 from `i` at `t`, held at 0
+/// once it runs out (the junction blocks). `drive` is constant between stops.
+fn through_junction(vf: f64, n: f64, l: f64, r: f64, drive: &dyn Fn(f64) -> f64, mut t: f64, mut i: f64, stops: &[f64]) -> Vec<f64> {
+    let vtn = n * 8.617_333_262_145e-5 * 298.15;
+    let is = 0.02 / (vf / vtn).exp_m1();
+    let mut out = Vec::new();
+    for &stop in stops {
+        let v = drive(0.5 * (t + stop));
+        let f = |i: f64| (v - r * i - vtn * (i.max(0.0) / is).ln_1p()) / l;
+        let k = ((stop - t) / (l / r / 200.0).min(1e-7)).ceil().max(1.0);
+        let h = (stop - t) / k;
+        for _ in 0..k as u64 {
+            let k1 = f(i);
+            let k2 = f(i + 0.5 * h * k1);
+            let k3 = f(i + 0.5 * h * k2);
+            let k4 = f(i + h * k3);
+            i = (i + h / 6.0 * (k1 + 2.0 * k2 + 2.0 * k3 + k4)).max(0.0);
+        }
+        t = stop;
+        out.push(i);
+    }
+    out
+}
+
+const JUNCTIONS: [(u32, f64, f64); 4] = [(kinds::LED, 1.8, 2.0), (kinds::LED, 3.2, 2.0), (kinds::DIODE, 0.7, 1.0), (kinds::SCHOTTKY_DIODE, 0.3, 1.05)];
+
+/// A coil's current that runs out through a junction stays out: the junction
+/// blocks, and the coil holds no current of its own. A 5 V supply, 486 ohm, a
+/// junction and a coil (1.6 ohm) into a 0/5 V, 500 Hz square generator: the
+/// string conducts from 1 to 2 ms, then has 5 V at both ends. The Rosenbrock
+/// step that carried the current over its end was taken at the step floor
+/// whatever its error estimate read (2.3e9), which left up to 344 mA in the
+/// LED with 5.9 mH, and amperes that burnt it with less. Read at frames of
+/// 1 us, 100 us and 1 ms against the current worked by hand.
+#[test]
+fn a_coil_that_runs_out_through_a_junction_carries_nothing_after() {
+    use crate::kinds::signal_gen_param as sg;
+    let mut bad = Vec::new();
+    for (kind, vf, n) in JUNCTIONS {
+        for l in [100e-6, 1e-3, 5.9e-3, 22e-3] {
+            let stops: Vec<f64> = (1..=40).map(|k| k as f64 * 100e-6).collect();
+            let square = |t: f64| if (t * 1e3) as u64 % 2 == 0 { 0.0 } else { 5.0 };
+            let want = through_junction(vf, n, l, 486.0 + 1.6, &square, 0.0, 0.0, &stops);
+            for options in [Options::default(), trap()] {
+                for (frame, every) in [(1e-6, 1), (100e-6, 1), (1e-3, 10)] {
+                    if frame == 1e-6 && l != 5.9e-3 {
+                        continue;
+                    }
+                    let mut gen = wave_source(0, 4, sg::SHAPE_SQUARE, 2.5, 500.0);
+                    gen.params[sg::OFFSET] = 2.5;
+                    let devs = vec![gen, source(1, 1, 0, 5.0), resistor(2, 1, 2, 486.0), inductor(3, 3, 4, l, 1.6, 0.0), junction(kind, 4, 2, 3, vf, n)];
+                    let mut e = Engine::load(&program(5, devs, options)).unwrap();
+                    for (k, &stop) in stops.iter().enumerate().filter(|(k, _)| (k + 1) % every == 0) {
+                        advance_fine(&mut e, stop, frame);
+                        let got = e.currents()[3];
+                        if (got - want[k]).abs() > 1e-8 + 2e-3 * want[k].abs() {
+                            bad.push(format!("kind {kind} vf {vf}, {l:e} H, integration {}, frame {frame:e}, {stop:.1e} s: got {got:e}, want {:e}", options.integration, want[k]));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} readings off, the first 20:\n{}", bad.len(), bad[..bad.len().min(20)].join("\n"));
+}
+
+/// The same end reached by a switched coil and its flyback junction: 5 V
+/// across a coil (1.6 ohm), 47 ohm and a switch, the junction across the
+/// coil. The switch opens at 2 ms and the coil's current runs out through the
+/// junction; a 100 uH coil then read kiloamperes.
+#[test]
+fn a_switched_coil_runs_out_through_its_flyback_junction() {
+    let mut bad = Vec::new();
+    for (kind, vf, n) in JUNCTIONS {
+        for l in [10e-6, 100e-6, 1e-3, 5.9e-3, 22e-3] {
+            for options in [Options::default(), trap()] {
+                for frame in [20e-6, 1e-3] {
+                    let devs = vec![source(0, 1, 0, 5.0), inductor(1, 1, 2, l, 1.6, 0.0), junction(kind, 2, 2, 1, vf, n), resistor(3, 2, 3, 47.0), dev(kinds::SWITCH, 4, &[3, 0], vec![1.0])];
+                    let mut e = Engine::load(&program(4, devs, options)).unwrap();
+                    e.advance(2e-3).unwrap();
+                    let i0 = e.currents()[1];
+                    e.set_params(&[(4, 0, 0.0)]).unwrap();
+                    let stops: Vec<f64> = [20e-6, 100e-6, 200e-6, 1e-3, 3e-3].iter().map(|t| 2e-3 + t).filter(|t| t - 2e-3 >= frame * 0.99).collect();
+                    let want = through_junction(vf, n, l, 1.6, &|_| 0.0, 2e-3, i0, &stops);
+                    for (k, &stop) in stops.iter().enumerate() {
+                        advance_fine(&mut e, stop, frame);
+                        let got = e.currents()[1];
+                        if (got - want[k]).abs() > 1e-8 + 2e-3 * want[k].abs() {
+                            bad.push(format!("kind {kind} vf {vf}, {l:e} H, integration {}, frame {frame:e}, {stop:.3e} s: got {got:e}, want {:e}", options.integration, want[k]));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} readings off, the first 20:\n{}", bad.len(), bad[..bad.len().min(20)].join("\n"));
+}

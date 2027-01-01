@@ -8877,13 +8877,7 @@ impl SteppedSolver {
                 }
                 if rosenbrock_ok {
                     match linexp::attempt_rosenbrock(&mut part.linexp, &part.shape, live_params, &ic_ctx, voltages.len(), part.t, h, &vc0, &x0, &mut part.newton_iterations) {
-                        // LINEXP6: at the floor there is no smaller step, so the
-                        // Rosenbrock step is taken there as the pair is (R78 (a)):
-                        // the freewheel's knee (its diode handing the winding
-                        // current to the core-loss path, a 20 ns decay) crawled
-                        // at the floor through a rejected Rosenbrock step and a
-                        // pair per step, 18 pairs a period on the motor.
-                        Some((step, r)) if r <= 1.0 || h <= H_MIN * 1.01 => {
+                        Some((step, r)) if r <= 1.0 => {
                             #[cfg(test)]
                             linexp::ROSENBROCK_STEPS.with(|c| c.set(c.get() + 1));
                             path = census::PATH_ROSENBROCK;
@@ -8894,6 +8888,16 @@ impl SteppedSolver {
                             rosenbrock_taken = true;
                             break;
                         }
+                        // At the floor there is no smaller step to shorten to,
+                        // and the pair takes it: never this one on a failed
+                        // estimate. A winding's current that runs out through
+                        // a junction ends on the blocked junction's 1e-12 S.
+                        // The step, linearised on the junction still
+                        // conducting, overran the end by 0.3 uA; its defect
+                        // there was 2e9 times the tolerance, and correcting by
+                        // it left 59 mA in an LED with 5 V at both ends. The
+                        // pair solves its end on the junction's own law.
+                        Some(_) if h <= H_MIN * 1.01 => rosenbrock_ok = false,
                         Some((_, r)) => {
                             h = (h * next_step_factor(r, Method::Be).clamp(0.2, 0.9)).max(H_MIN);
                             rosenbrock_tries += 1;
