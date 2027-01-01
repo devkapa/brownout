@@ -8,6 +8,7 @@
 use crate::engine::Engine;
 use crate::kinds;
 use crate::program::{Device, Options, PinRecord, Program};
+use crate::solve::stepped::LINEXP_STEPS;
 
 fn dev(kind: u32, ci: usize, pins: &[usize], params: Vec<f64>) -> Device {
     Device { kind, component_index: ci, pins: pins.iter().map(|&node| PinRecord { node, flags: 0, open_hash: 0, dead_hash: 0 }).collect(), params, blob: vec![] }
@@ -114,5 +115,119 @@ fn a_node_only_windings_lead_to_keeps_its_currents_within_w0_in_any_frame() {
             let off = worst(board, frames, 1e-3);
             assert!(off <= 1.0, "{}, {frames} frames a stretch: {off:e} W0", board.what);
         }
+    }
+}
+
+/// The joints' laws are taken out of the system before its modes are found,
+/// so these boards take the exact step, and to far more digits than W0's.
+#[test]
+fn a_node_only_windings_lead_to_takes_the_exact_step() {
+    for board in &BOARDS {
+        LINEXP_STEPS.with(|c| c.set(0));
+        let off = worst(board, 1, 1e-6);
+        assert!(off <= 1.0, "{}: {off:e} of 1e-6", board.what);
+        let steps = LINEXP_STEPS.with(|c| c.get());
+        assert!((4..=40).contains(&steps), "{}: {steps} exact steps over four stretches", board.what);
+    }
+}
+
+#[track_caller]
+fn near(what: &str, got: f64, want: f64, share: f64) {
+    assert!((got - want).abs() <= 1e-9 + share * want.abs(), "{what}: got {got:e}, want {want:e}");
+}
+
+/// 5 V, R1 100 ohm, L1 10 mH, the joint (node 3), L2 30 mH, R2 100 ohm,
+/// ground, and a closed switch from the joint to ground. L1 carries `I = 5 /
+/// 100` and L2 nothing when the switch opens at 20 ms (past all of them).
+/// The joint's law then holds the two equal, and the flux round the loop is
+/// what it was: `i(0) = L1 I / (L1 + L2)`. From there one RL, `tau = (L1 +
+/// L2) / (R1 + R2)`, to `5 / 200`; the joint's voltage is `(R2 i + L2 i')`.
+#[test]
+fn a_switch_opening_at_the_joint_shares_the_flux_between_the_windings() {
+    let devices = vec![
+        dev(kinds::VOLTAGE_SOURCE, 0, &[1, 0], vec![5.0]),
+        dev(kinds::RESISTOR, 1, &[1, 2], vec![100.0]),
+        dev(kinds::INDUCTOR, 2, &[2, 3], vec![10e-3, 0.0, 0.0]),
+        dev(kinds::INDUCTOR, 3, &[3, 4], vec![30e-3, 0.0, 0.0]),
+        dev(kinds::RESISTOR, 4, &[4, 0], vec![100.0]),
+        dev(kinds::SWITCH, 5, &[3, 0], vec![1.0]),
+    ];
+    let mut e = load(5, devices);
+    e.advance(20e-3).unwrap();
+    near("L1 before", e.currents()[2], 0.05, 1e-4);
+    e.set_params(&[(5, 0, 0.0)]).unwrap();
+    let (tau, i0, i1) = (40e-3 / 200.0, 0.05 * 10.0 / 40.0, 5.0 / 200.0);
+    for dt in [1e-6, 0.3 * tau, 2.0 * tau, 20.0 * tau] {
+        e.advance(20e-3 + dt).unwrap();
+        let (i, di) = (i1 + (i0 - i1) * (-dt / tau).exp(), (i1 - i0) / tau * (-dt / tau).exp());
+        near(&format!("L1 {dt:e} after"), e.currents()[2], i, 1e-4);
+        near(&format!("L2 {dt:e} after"), e.currents()[3], i, 1e-4);
+        near(&format!("the joint {dt:e} after"), e.voltages()[3], 100.0 * i + 30e-3 * di, 1e-4);
+    }
+}
+
+/// 20 mA into a joint (node 1) of two windings, each through its resistor to
+/// ground: 10 mH with 100 ohm and 10 mH with 300 ohm. The windings carry
+/// the source's whole current from the start, shared as their inductances let
+/// it, `i1(0) = I L2 / (L1 + L2)`, and then move to the resistors' share,
+/// `I R2 / (R1 + R2)`, with `tau = (L1 + L2) / (R1 + R2)`.
+#[test]
+fn a_current_source_at_the_joint_is_carried_by_the_windings() {
+    let (r1, r2, l1, l2, i) = (100.0, 300.0, 10e-3, 10e-3, 0.02);
+    for frames in [1, 5] {
+        let devices = vec![
+            dev(kinds::CURRENT_SOURCE, 0, &[1, 0], vec![i, 0.0]),
+            dev(kinds::INDUCTOR, 1, &[1, 2], vec![l1, 0.0, 0.0]),
+            dev(kinds::RESISTOR, 2, &[2, 0], vec![r1]),
+            dev(kinds::INDUCTOR, 3, &[1, 3], vec![l2, 0.0, 0.0]),
+            dev(kinds::RESISTOR, 4, &[3, 0], vec![r2]),
+        ];
+        let mut e = load(4, devices);
+        let (tau, start, end) = ((l1 + l2) / (r1 + r2), i * l2 / (l1 + l2), i * r2 / (r1 + r2));
+        let mut from = 0.0;
+        for t in [1e-6, 0.5 * tau, 2.0 * tau, 30.0 * tau] {
+            (1..=frames).for_each(|f| e.advance(from + (t - from) * f as f64 / frames as f64).unwrap());
+            from = t;
+            let (i1, di1) = (end + (start - end) * (-t / tau).exp(), (end - start) / tau * (-t / tau).exp());
+            near(&format!("L1 at {t:e}"), e.currents()[1], i1, 1e-6);
+            near(&format!("L2 at {t:e}"), e.currents()[3], i - i1, 1e-6);
+            near(&format!("the joint at {t:e}"), e.voltages()[1], r1 * i1 + l1 * di1, 1e-6);
+        }
+    }
+}
+
+/// A source, 100 ohm, 10 mH, the joint, 30 mH to ground: one RL of 40 mH. On
+/// 5 V its charge is `I (t - tau (1 - e^(-t / tau)))`; on `5 sin(w t)` its
+/// current is `5 / |Z| (sin(w t - phi) + sin(phi) e^(-t / tau))`.
+#[test]
+fn a_joint_reads_right_under_a_sine_and_in_the_charge() {
+    let rest = || {
+        [
+            dev(kinds::RESISTOR, 1, &[1, 2], vec![100.0]),
+            dev(kinds::INDUCTOR, 2, &[2, 3], vec![10e-3, 0.0, 0.0]),
+            dev(kinds::INDUCTOR, 3, &[3, 0], vec![30e-3, 0.0, 0.0]),
+        ]
+    };
+    let tau: f64 = 40e-3 / 100.0;
+    let mut e = load(4, [dev(kinds::VOLTAGE_SOURCE, 0, &[1, 0], vec![5.0])].into_iter().chain(rest()).collect());
+    e.charge_arm(&[1]).unwrap();
+    for (from, to) in [(0.0, 0.3e-3), (0.3e-3, 5e-3)] {
+        e.advance(to).unwrap();
+        let q = |t: f64| 0.05 * (t - tau * (1.0 - (-t / tau).exp()));
+        near(&format!("the charge to {to:e}"), 1e3 * e.take_charge()[2], 1e3 * (q(to) - q(from)), 1e-6);
+    }
+
+    use crate::kinds::signal_gen_param as sg;
+    let mut sine = vec![0.0; sg::COUNT];
+    sine[sg::WAVEFORM] = sg::SHAPE_SINE as f64;
+    (sine[sg::AMPLITUDE], sine[sg::FREQUENCY], sine[sg::DUTY], sine[sg::ENABLED]) = (5.0, 1000.0, 0.5, 1.0);
+    (sine[sg::TR], sine[sg::TF], sine[sg::PW], sine[sg::SEED]) = (1e-6, 1e-6, 5e-4, 1.0);
+    let source = Device { blob: vec![0.0], ..dev(kinds::SIGNAL_GEN, 0, &[1, 0], sine) };
+    let mut e = load(4, [source].into_iter().chain(rest()).collect());
+    let w = 2.0 * std::f64::consts::PI * 1000.0;
+    let (z, phi) = ((100.0f64).hypot(w * 40e-3), (w * 40e-3 / 100.0).atan());
+    for t in [0.13e-3, 1.1e-3, 7.7e-3] {
+        e.advance(t).unwrap();
+        near(&format!("under the sine at {t:e}"), e.currents()[2], 5.0 / z * ((w * t - phi).sin() + phi.sin() * (-t / tau).exp()), 1e-6);
     }
 }
