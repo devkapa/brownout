@@ -85,6 +85,12 @@ struct Cut {
     /// group's nodes. One island of each is not in `islands` (its law follows
     /// from the others'); the shunts settle the group's mean voltage.
     adrift: Vec<Vec<usize>>,
+    /// The windings that no current can flow in, having no way back: those to
+    /// a free end, and those alone between two parts of the board.
+    dead: Vec<usize>,
+    /// The factor `U` of the energy, `s' W s = |U s|^2`, as each state's
+    /// `(row's diagonal, its entry on the next state)`.
+    root: Vec<(f64, f64)>,
     /// `n x islands`, row-major.
     reach: Vec<f64>,
     /// `(c' reach)^-1`.
@@ -139,7 +145,14 @@ impl Cut {
             let coils = windings.iter().filter(|(_, a, b)| on(a) != on(b)).map(|&(k, a, _)| (k, if on(a) { 1.0 } else { -1.0 })).collect();
             islands.push((nodes, coils));
         }
-        (!islands.is_empty()).then(|| (Cut { islands, adrift, reach: Vec::new(), stiff: Vec::new(), grounded: vec![0.0; n * n], forced: vec![0.0; n] }, ground))
+        // A winding no loop runs through: without it its ends are apart.
+        let dead = (0..windings.len()).filter(|&w| {
+            let mut rest = up.clone();
+            windings.iter().enumerate().filter(|(j, _)| *j != w).for_each(|(_, (_, a, b))| join(&mut rest, a, b));
+            root(&rest, at(windings[w].1)) != root(&rest, at(windings[w].2))
+        });
+        let dead = dead.map(|w| windings[w].0).collect();
+        (!islands.is_empty()).then(|| (Cut { islands, adrift, dead, root: energy_root(shape), reach: Vec::new(), stiff: Vec::new(), grounded: vec![0.0; n * n], forced: vec![0.0; n] }, ground))
     }
 
     /// `reach` and `stiff` from the shape's own derivative at an island's volt.
@@ -180,9 +193,62 @@ impl Cut {
         v.iter_mut().zip(self.reach.chunks_exact(volts.len())).for_each(|(x, row)| *x += scale * row.iter().zip(volts).map(|(r, u)| r * u).sum::<f64>());
     }
 
-    /// The part of `v` that carries nothing out of an island.
+    /// The part of `v` that carries nothing out of an island. Twice over: the
+    /// first pass leaves the rounding of the whole `v` in the sums, and that
+    /// is an island's volt too, so it goes from every winding together. What
+    /// is then left in a `dead` winding is made the zero it is, because the
+    /// balancing of the modes and the checks of the forcing go by ratios.
     fn lawful(&self, v: &mut [f64]) {
-        self.push(v, &self.volts(&self.sums(v)), -1.0);
+        for _ in 0..2 {
+            self.push(v, &self.volts(&self.sums(v)), -1.0);
+        }
+        self.dead.iter().for_each(|&k| v[k] = 0.0);
+    }
+
+    /// A bound on the rounding [`Cut::lawful`] leaves of a derivative whose
+    /// terms were as large as `terms`.
+    fn rounding(&self, terms: &[f64]) -> Vec<f64> {
+        let m = self.islands.len();
+        let sums: Vec<f64> = self.islands.iter().map(|(_, coils)| coils.iter().map(|&(k, _)| terms[k]).sum()).collect();
+        let volts: Vec<f64> = self.stiff.chunks_exact(m).map(|row| row.iter().zip(&sums).map(|(a, q)| a.abs() * q).sum()).collect();
+        terms.iter().zip(self.reach.chunks_exact(m)).map(|(t, row)| 16.0 * f64::EPSILON * (t + row.iter().zip(&volts).map(|(r, u)| r.abs() * u).sum::<f64>())).collect()
+    }
+
+    /// The states `v` in units of energy, `U v`: where the modes are found and
+    /// stepped. There a network of resistances is symmetric and its modes at
+    /// right angles, whatever the windings' sizes and couplings; on the
+    /// currents, two windings coupled at 0.9999 share every mode, and its
+    /// digits with it.
+    fn to_energy(&self, v: &mut [f64]) {
+        for (k, &(d, next)) in self.root.iter().enumerate() {
+            v[k] = d * v[k] + if next == 0.0 { 0.0 } else { next * v[k + 1] };
+        }
+    }
+
+    /// The states of `v` in units of energy, `U^-1 v`.
+    fn from_energy(&self, v: &mut [f64]) {
+        for (k, &(d, next)) in self.root.iter().enumerate().rev() {
+            v[k] = (v[k] - if next == 0.0 { 0.0 } else { next * v[k + 1] }) / d;
+        }
+    }
+
+    /// Unit vectors at right angles that span what [`Cut::lawful`] takes away,
+    /// `reach`, in units of energy (Gram and Schmidt, each twice over).
+    fn unlawful(&self) -> Vec<Vec<f64>> {
+        let mut out: Vec<Vec<f64>> = Vec::new();
+        let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
+        for j in 0..self.islands.len() {
+            let mut v: Vec<f64> = self.reach.iter().skip(j).step_by(self.islands.len()).copied().collect();
+            self.to_energy(&mut v);
+            for q in out.iter().chain(&out) {
+                let along = dot(q, &v);
+                v.iter_mut().zip(q).for_each(|(v, q)| *v -= along * q);
+            }
+            let size = dot(&v, &v).sqrt();
+            v.iter_mut().for_each(|v| *v /= size);
+            out.push(v);
+        }
+        out
     }
 
     /// Takes what current sources put into each adrift group, which only the
@@ -473,6 +539,23 @@ fn derive(shape: &DynShape, bnd: &Bnd, size: usize, ideal: &[Option<usize>], y: 
     }
 }
 
+/// The size of the terms [`derive`] takes each winding's rate from at the
+/// unknowns `y` and zero states: its pins' volts, which cancel where no
+/// current can flow, through its inverse inductances.
+fn reached(shape: &DynShape, bnd: &Bnd, y: &[f64]) -> Vec<f64> {
+    use crate::kinds::{coupled_param, inductor_param};
+    let pins = |a: &DynPin, b: &DynPin| pin_voltage(a, y, bnd).abs() + pin_voltage(b, y, bnd).abs();
+    let mut out = vec![0.0; shape.capacitors.len()];
+    out.extend(shape.inductors.iter().map(|l| pins(&l.pins[0], &l.pins[1]) / l.params[inductor_param::L].max(1e-30)));
+    for m in &shape.coupled {
+        let (v1, v2) = (pins(&m.pins[0], &m.pins[1]), pins(&m.pins[2], &m.pins[3]));
+        let (l1, l2, mm) = (m.params[coupled_param::L1].max(1e-12), m.params[coupled_param::L2].max(1e-12), passives::coupled_mutual(&m.params).abs());
+        let det = l1 * l2 - mm * mm;
+        out.extend([(l2 * v1 + mm * v2) / det, (l1 * v2 + mm * v1) / det]);
+    }
+    out
+}
+
 /// The energy the states `s` hold, twice over: `C v^2` of each capacitor and
 /// `i L i` of each winding and coupled pair.
 fn energy(shape: &DynShape, s: &[f64]) -> f64 {
@@ -484,6 +567,18 @@ fn energy(shape: &DynShape, s: &[f64]) -> f64 {
     caps + coils + pairs.sum::<f64>()
 }
 
+/// [`energy`]'s factor, for [`Cut::root`].
+fn energy_root(shape: &DynShape) -> Vec<(f64, f64)> {
+    use crate::kinds::{coupled_param, inductor_param};
+    let caps = shape.capacitors.iter().map(|c| (c.c.sqrt(), 0.0));
+    let coils = shape.inductors.iter().map(|l| (l.params[inductor_param::L].max(1e-30).sqrt(), 0.0));
+    let pairs = shape.coupled.iter().flat_map(|m| {
+        let (l1, l2, mm) = (m.params[coupled_param::L1].max(1e-12), m.params[coupled_param::L2].max(1e-12), passives::coupled_mutual(&m.params));
+        [(l1.sqrt(), mm / l1.sqrt()), ((l2 - mm * mm / l1).sqrt(), 0.0)]
+    });
+    caps.chain(coils).chain(pairs).collect()
+}
+
 /// How far a mode's rate may be off, relative to the rate itself: a tenth of
 /// W0's 1e-3 on the current or voltage it carries.
 const RATE_TOL: f64 = 1e-4;
@@ -491,6 +586,10 @@ const RATE_TOL: f64 = 1e-4;
 /// does not move in any run, and its rate's rounding has nothing to be
 /// relative to.
 const RATE_FLOOR: f64 = 1e-2;
+/// The same for the error that rounding might have made, which
+/// [`modes_hold`] estimates from above, beside the one it finds: of a loop
+/// without resistance, whose rate is zero, 1e-3 per second.
+const ROUND_FLOOR: f64 = 10.0;
 /// What rounding alone may leave on the real part of a rate that is zero or
 /// turns without loss, of the rate and per second (an e-fold in 11 days).
 const GROWTH_TOL: f64 = 1e-12;
@@ -505,10 +604,11 @@ const GROWTH_FLOOR: f64 = 1e-6;
 /// the modes are put back through `a`: `S^-1 a S - D` is each rate's own
 /// error on its diagonal and the modes' false coupling off it, held to
 /// [`RATE_TOL`] of the faster of the two rates, in units of stored energy
-/// (volts and amps have no common scale). And none may grow: the network is
+/// (volts and amps have no common scale; with a [`Cut`], `in_energy`, `a` is in
+/// them already). And none may grow: the network is
 /// resistances, and sources that only force. For the linear step alone; the
 /// Rosenbrock step, which builds a system a step, has [`ALGEBRAIC_RATE`].
-fn modes_hold(shape: &DynShape, md: &Modal, a: &[f64]) -> bool {
+fn modes_hold(shape: &DynShape, md: &Modal, a: &[f64], in_energy: bool) -> bool {
     let n = md.n();
     let (s, sinv, d) = (md.s(), md.s_inv(), md.d());
     let pair = |i: usize, j: usize| j < n && (d[i * n + j] != 0.0 && d[j * n + i] != 0.0);
@@ -518,7 +618,8 @@ fn modes_hold(shape: &DynShape, md: &Modal, a: &[f64]) -> bool {
         (d[i * n + i] * d[i * n + i] + turn).sqrt()
     };
     let rates: Vec<f64> = (0..n).map(|i| rate(i).max(RATE_FLOOR)).collect();
-    let size: Vec<f64> = (0..n).map(|j| energy(shape, &(0..n).map(|i| s[i * n + j]).collect::<Vec<_>>()).max(0.0).sqrt()).collect();
+    let size = |v: Vec<f64>| if in_energy { v.iter().map(|x| x * x).sum() } else { energy(shape, &v).max(0.0) };
+    let size: Vec<f64> = (0..n).map(|j| size((0..n).map(|i| s[i * n + j]).collect()).sqrt()).collect();
     if (0..n).any(|i| d[i * n + i] > GROWTH_TOL * rates[i] + GROWTH_FLOOR) {
         return false;
     }
@@ -543,7 +644,8 @@ fn modes_hold(shape: &DynShape, md: &Modal, a: &[f64]) -> bool {
                 r += sinv[i * n + k] * as_j[k];
                 mag += sinv[i * n + k].abs() * mag_j[k];
             }
-            off[i * n + j] = (r.abs() + f64::EPSILON * mag) * size[i] / size[j];
+            let round = f64::EPSILON * mag * (rates[i].max(rates[j]) / ROUND_FLOOR).min(1.0);
+            off[i * n + j] = (r.abs() + round) * size[i] / size[j];
         }
     }
     // Through a third mode `f` an error counts by `f`'s own coupling (its
@@ -567,8 +669,25 @@ fn modes_hold(shape: &DynShape, md: &Modal, a: &[f64]) -> bool {
 }
 
 impl ExactSys {
+    /// The system and its modes, `modal` staying `None` where they fail.
     #[allow(clippy::too_many_arguments)]
     fn build(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, ic: Vec<Branch>, key: Vec<f64>, size: usize, big: usize, n: usize, ideal: &[Option<usize>], zero: &Bnd, linear: bool) -> ExactSys {
+        let mut sys = ExactSys::network(shape, live_params, ic, key, size, big, n, ideal, zero, linear);
+        if sys.lu.is_none() {
+            return sys;
+        }
+        let mut eye = vec![0.0; n * n];
+        (0..n).for_each(|k| eye[k * n + k] = 1.0);
+        if let Some(md) = modal::decompose(&sys.a, &eye, n, n).ok().filter(|md| !linear || modes_hold(shape, md, &sys.a, sys.cut.is_some())) {
+            sys.ws = Some(md.workspace());
+            sys.modal = Some(md);
+        }
+        sys
+    }
+
+    /// The system without its modes, `lu` staying `None` where it fails.
+    #[allow(clippy::too_many_arguments)]
+    fn network(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, ic: Vec<Branch>, key: Vec<f64>, size: usize, big: usize, n: usize, ideal: &[Option<usize>], zero: &Bnd, linear: bool) -> ExactSys {
         let mut sys = ExactSys { key, size, big, n, lu: None, xs: vec![0.0; big * n], a: vec![0.0; n * n], modal: None, ws: None, sines: Vec::new(), betas: Vec::new(), ic, cut: None };
         let mut mat = sys.key.clone();
         if let Some((mut cut, ground)) = Cut::find(shape, live_params, &sys.ic, zero, n).filter(|_| linear) {
@@ -601,31 +720,34 @@ impl ExactSys {
             }
         }
         if let Some(cut) = sys.cut.as_deref() {
-            // `a` on the lawful states; the rest, which no step holds, decay,
-            // each island's at its own rate so that no two are one block.
-            let unit = sys.a.iter().fold(1.0f64, |w, v| w.max(v.abs()));
+            // `a` on the lawful states, in units of energy. The rest, which no
+            // step holds, decay from the network's own fastest (no entry
+            // passes that), so that they cost no digits either, and along
+            // directions at right angles, which keeps `a` symmetric, each at
+            // its own rate, which keeps them from being one block.
+            let state = |k: usize| {
+                let mut e: Vec<f64> = (0..n).map(|i| f64::from(i == k)).collect();
+                cut.from_energy(&mut e);
+                e
+            };
             for k in 0..n {
-                e.iter_mut().for_each(|v| *v = 0.0);
-                e[k] = 1.0;
-                let mut decay = cut.sums(&e);
-                decay.iter_mut().enumerate().for_each(|(j, q)| *q *= unit * (1 + j) as f64);
+                let mut e = state(k);
                 cut.lawful(&mut e);
                 let mut col: Vec<f64> = cut.grounded.chunks_exact(n).map(|row| row.iter().zip(&e).map(|(a, v)| a * v).sum()).collect();
                 cut.lawful(&mut col);
-                cut.push(&mut col, &cut.volts(&decay), -1.0);
+                cut.to_energy(&mut col);
                 (0..n).for_each(|r| sys.a[r * n + k] = col[r]);
+            }
+            let fastest = sys.a.iter().fold(1.0f64, |w, v| w.max(v.abs()));
+            for (j, q) in cut.unlawful().iter().enumerate() {
+                let rate = fastest * (1 + j) as f64;
+                (0..n * n).for_each(|x| sys.a[x] -= rate * q[x / n] * q[x % n]);
             }
         }
         if !sys.a.iter().chain(&sys.xs).all(|v| v.is_finite()) {
             return sys;
         }
-        let mut eye = vec![0.0; n * n];
-        (0..n).for_each(|k| eye[k * n + k] = 1.0);
-        if let Some(md) = modal::decompose(&sys.a, &eye, n, n).ok().filter(|md| !linear || modes_hold(shape, md, &sys.a)) {
-            sys.ws = Some(md.workspace());
-            sys.modal = Some(md);
-            sys.lu = Some(lu);
-        }
+        sys.lu = Some(lu);
         sys
     }
 
@@ -638,6 +760,12 @@ impl ExactSys {
 
     /// The unknowns at zero states and the forcing `b(t)` at `bnd`.
     fn instant(&self, shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, bnd: &Bnd, ideal: &[Option<usize>]) -> Option<(Vec<f64>, Vec<f64>)> {
+        self.instant_rounded(shape, live_params, bnd, ideal).map(|(y, b, _)| (y, b))
+    }
+
+    /// [`ExactSys::instant`], and with a [`Cut`] a bound on the forcing's rounding.
+    #[allow(clippy::type_complexity)]
+    fn instant_rounded(&self, shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, bnd: &Bnd, ideal: &[Option<usize>]) -> Option<(Vec<f64>, Vec<f64>, Vec<f64>)> {
         let (mut mat, mut y) = (vec![0.0; self.big * self.big], vec![0.0; self.big]);
         let zeros = vec![0.0; self.n];
         assemble(shape, live_params, &self.ic, bnd, self.size, self.big, ideal, &zeros, true, &mut mat, &mut y);
@@ -645,20 +773,28 @@ impl ExactSys {
         self.lu.as_ref()?.solve(&mut y).ok()?;
         let (mut b, mut io) = (vec![0.0; self.n], vec![0.0; self.n]);
         derive(shape, bnd, self.size, ideal, &y, &zeros, &mut b, &mut io);
+        let mut round = vec![0.0; self.n];
         if let Some(cut) = self.cut.as_deref() {
+            let mut terms = reached(shape, bnd, &y);
             cut.float(&mut y, &b, &sunk);
-            b.iter_mut().zip(cut.grounded.chunks_exact(self.n)).for_each(|(b, row)| *b += row.iter().zip(&cut.forced).map(|(a, s)| a * s).sum::<f64>());
+            for ((b, t), row) in b.iter_mut().zip(&mut terms).zip(cut.grounded.chunks_exact(self.n)) {
+                row.iter().zip(&cut.forced).for_each(|(a, s)| (*b, *t) = (*b + a * s, *t + (a * s).abs()));
+            }
             cut.lawful(&mut b);
+            cut.to_energy(&mut b);
+            round = cut.rounding(&terms);
+            (0..self.n).for_each(|k| round[k] = cut.root[k].0 * round[k] + cut.root[k].1.abs() * round.get(k + 1).unwrap_or(&0.0));
         }
-        b.iter().all(|v| v.is_finite()).then_some((y, b))
+        b.iter().all(|v| v.is_finite()).then_some((y, b, round))
     }
 
     /// The modal states of `s`: itself, or with a [`Cut`] what is left of it
-    /// on the lawful states beside the forced currents.
+    /// on the lawful states beside the forced currents, in units of energy.
     fn modal_states(&self, s: &[f64]) -> Vec<f64> {
         let mut z = s.to_vec();
         if let Some(cut) = self.cut.as_deref() {
             cut.lawful(&mut z);
+            cut.to_energy(&mut z);
         }
         z
     }
@@ -683,6 +819,9 @@ impl ExactSys {
     fn result(&self, shape: &DynShape, bnd: &Bnd, ideal: &[Option<usize>], y0: &[f64], mut s: Vec<f64>) -> StepResult {
         let n = self.n;
         if let Some(cut) = self.cut.as_deref() {
+            cut.from_energy(&mut s);
+            // The modes keep the joints' laws only to their own digits.
+            cut.lawful(&mut s);
             s.iter_mut().zip(&cut.forced).for_each(|(s, f)| *s += f);
         }
         let mut y = y0.to_vec();
@@ -826,10 +965,12 @@ pub(super) fn attempt(cache: &mut Option<Box<ExactSys>>, shape: &DynShape, live_
     let tm = t0 + 0.5 * h;
     let at = |t: f64| ic_ctx.bnd.at_time(ic_ctx.ramps, t);
     let drive = drive_over(shape, &ic_ctx.bnd, ic_ctx.ramps, t0, t1)?;
-    let (y0a, b0) = sys.instant(shape, live_params, &at(t0), &ideal)?;
-    let (y1, b1) = sys.instant(shape, live_params, &at(t1), &ideal)?;
-    let (ym, bm) = sys.instant(shape, live_params, &at(tm), &ideal)?;
+    let (y0a, b0, r0) = sys.instant_rounded(shape, live_params, &at(t0), &ideal)?;
+    let (y1, b1, r1) = sys.instant_rounded(shape, live_params, &at(t1), &ideal)?;
+    let (ym, bm, rm) = sys.instant_rounded(shape, live_params, &at(tm), &ideal)?;
     let _ = y0a;
+    // What the instants' own rounding excuses in the checks below.
+    let slack: Vec<f64> = (0..n).map(|k| r0[k] + r1[k] + rm[k]).collect();
     let (mut s1, mut sm) = (vec![0.0; n], vec![0.0; n]);
     match drive {
         Drive::Line => {
@@ -841,7 +982,7 @@ pub(super) fn attempt(cache: &mut Option<Box<ExactSys>>, shape: &DynShape, live_
             // boundary really is straight over the step).
             for k in 0..n {
                 let lin = 0.5 * (b0[k] + b1[k]);
-                if (bm[k] - lin).abs() > 1e-9 * (bm[k].abs() + b0[k].abs() + b1[k].abs()) + 1e-300 {
+                if (bm[k] - lin).abs() > 1e-9 * (bm[k].abs() + b0[k].abs() + b1[k].abs()) + slack[k] + 1e-300 {
                     return None;
                 }
             }
@@ -896,7 +1037,7 @@ pub(super) fn attempt(cache: &mut Option<Box<ExactSys>>, shape: &DynShape, live_
                         let src = &ramps.sources[*w];
                         rec += beta[k] * (src.value_at(t) - src.value_at(t0));
                     }
-                    if (bt[k] - rec).abs() > 1e-9 * (bt[k].abs() + b0[k].abs() + rec.abs()) + 1e-300 {
+                    if (bt[k] - rec).abs() > 1e-9 * (bt[k].abs() + b0[k].abs() + rec.abs()) + slack[k] + 1e-300 {
                         return None;
                     }
                 }
@@ -935,6 +1076,46 @@ pub(super) fn attempt(cache: &mut Option<Box<ExactSys>>, shape: &DynShape, live_
     #[cfg(test)]
     LINEXP_STEPS.with(|c| c.set(c.get() + 1));
     Some((end, mid))
+}
+
+/// Whether capacitors without resistance, the boundary one node, close a loop:
+/// how a current divides among them is then no instant's to say.
+fn ideal_loop(shape: &DynShape, bnd: &Bnd) -> bool {
+    let mut at: Vec<usize> = (0..=shape.n).collect();
+    shape.capacitors.iter().filter(|c| c.esr == 0.0).any(|c| {
+        let [a, b] = [0, 1].map(|p| at[bnd.local(&c.pins[p]).unwrap_or(shape.n)]);
+        at.iter_mut().filter(|x| **x == a).for_each(|x| *x = b);
+        a == b
+    })
+}
+
+/// The unknowns and the `i` slots of a linear partition with a [`Cut`] at the
+/// instant of its seed, from the states `s` and the seed's own unknowns `x0`.
+/// A seed is a step of 1 ps, over which a joint's windings take up what its
+/// node shunt draws: picoamps, but through `L / 1 ps` volts (at 1 H, half the
+/// joint's own). `None` leaves the seed: no such joint, an [`ideal_loop`], or
+/// windings that carry what the joint cannot, whose jump is the next step's.
+pub(super) fn joint_instant(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, ic_ctx: &IcStampCtx, x0: &[f64], s: &[f64]) -> Option<(Vec<f64>, Vec<f64>)> {
+    if shape.inductors.is_empty() && shape.coupled.is_empty() || !qualifies(shape, ic_ctx, s.len()) {
+        return None;
+    }
+    let IcPieces { branches, guards } = ic_pieces(ic_ctx, x0).ok()?;
+    let zeros = vec![0.0; ic_ctx.bnd.values.len()];
+    let (zero, size, n) = (Bnd::new(&zeros), shape.n, s.len());
+    if !guards.is_empty() || ideal_loop(shape, &zero) || Cut::find(shape, live_params, &branches, &zero, n).is_none() {
+        return None;
+    }
+    let ideal = ideal_slots(shape, size);
+    let big = size + ideal.iter().flatten().count();
+    let (mut key, mut rhs) = (vec![0.0; big * big], vec![0.0; big]);
+    assemble(shape, live_params, &branches, &zero, size, big, &ideal, &vec![0.0; n], false, &mut key, &mut rhs);
+    let mut sys = ExactSys::network(shape, live_params, branches, key, size, big, n, &ideal, &zero, true);
+    sys.force(shape, live_params, &zero, &ideal);
+    let (y0, _) = sys.instant(shape, live_params, &ic_ctx.bnd, &ideal)?;
+    let at = sys.result(shape, &ic_ctx.bnd, &ideal, &y0, sys.modal_states(s));
+    let most = s[shape.capacitors.len()..].iter().fold(0.0f64, |m, i| m.max(i.abs()));
+    let held = at.vc.iter().zip(s).all(|(a, b)| (a - b).abs() <= 1e-9 + 1e-6 * most);
+    (held && at.x.iter().chain(&at.i).all(|v| v.is_finite())).then_some((at.x, at.i))
 }
 
 /// CAPF2: `node`'s mean over `[t0, t1]` as the boundary moves it in an exact
@@ -1482,7 +1663,16 @@ pub(super) fn node_terms(cache: &mut Option<Box<ExactSys>>, shape: &DynShape, li
     let forced = sys.cut.as_deref().map_or(0.0, |cut| (0..n).map(|k| sys.xs[local * n + k] * cut.forced[k]).sum());
     let s0 = &sys.modal_states(s0)[..];
     let du: Vec<f64> = b1.iter().zip(&b0).map(|(e, s)| (e - s) / h).collect();
-    let c: Vec<f64> = (0..n).map(|k| sys.xs[local * n + k]).collect();
+    let mut c: Vec<f64> = (0..n).map(|k| sys.xs[local * n + k]).collect();
+    if let Some(cut) = sys.cut.as_deref() {
+        // The states are `U^-1` of the modal ones, so `c` goes by `U^-T`.
+        for (k, &(d, next)) in cut.root.iter().enumerate() {
+            c[k] /= d;
+            if next != 0.0 {
+                c[k + 1] -= next * c[k];
+            }
+        }
+    }
     let md = sys.modal.as_ref()?;
     let mut terms = md.terms_buffer();
     md.terms(&c, s0, &b0, &du, &mut terms).ok()?;
@@ -1597,6 +1787,8 @@ impl crate::snapshot::HeapBytes for Cut {
         let mut n = 0;
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.islands, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.adrift, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.dead, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.root, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.reach, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.stiff, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.grounded, w); }

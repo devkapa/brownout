@@ -3457,6 +3457,9 @@ fn seed_noting(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, vc: &[f
     let i_prev = vec![0.0; state_slots(shape)]; // BE never reads `i_prev`; only trap does.
     let mut newton_iters = 0u64;
     let seed = solve_step_noting(shape, live_params, SEED_H, vc, x_from, &i_prev, Method::Be, &mut newton_iters, ic_ctx, ic_ctx.now, ic_ctx.keep_lu, noting)?;
+    if let Some((x, i)) = linexp::joint_instant(shape, live_params, ic_ctx, &seed.x, vc) {
+        return Ok(StepResult { x, i, ..seed });
+    }
     if shape.coupled.is_empty() {
         return Ok(seed);
     }
