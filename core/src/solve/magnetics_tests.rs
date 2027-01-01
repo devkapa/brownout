@@ -1602,7 +1602,7 @@ fn coupled_coils_beside_a_blocked_diode_carry_their_own_currents() {
     }
 }
 
-/// A ring of 20 ns to 2 us keeps its swing beside a blocked coil: 5 V switched
+/// A ring of 20 ns to 63 us keeps its swing beside a blocked coil: 5 V switched
 /// onto 1.2 ohm, a coil and a capacitor, an LED, 20 ohm and 10 uH from the
 /// capacitor to 12 V, never conducting. The pair, which takes a slower board
 /// with a blocked coil, damps such a ring at its floor (7 mA of 33 mA left
@@ -1633,5 +1633,37 @@ fn a_fast_ring_beside_a_blocked_coil_keeps_its_swing() {
         e.advance(1e-6 + t).unwrap();
         let (got, want) = (e.currents()[3], (5.0 - v0) / (w * l) * (-decay * t).exp() * (w * t).sin());
         assert!((got - want).abs() <= 5e-3 * want, "{l:e} H, {c:e} F: {got:e} A, want {want:e}");
+    }
+}
+
+/// A switched-off coil rests at the host's steps beside an LC filter that rang
+/// out long ago. 5 V through 1.1 ohm, 1 uH and 10 nF (a ring of 0.63 us) into
+/// a coil with a flyback junction, 47 ohm and a switch that opens at 2 ms: the
+/// ring keeps the Rosenbrock step, whose error bound is the blocked node's
+/// rounding, and shortening the step to meet it took 282,000 steps in 3 ms.
+#[test]
+fn a_switched_off_coil_rests_behind_a_filter_that_rang_out() {
+    for (kind, vf, n) in JUNCTIONS {
+        for l in [10e-6, 100e-6, 1e-3] {
+            let mut cap = capacitor(3, 3, 0, 10e-9);
+            cap.params[1] = 0.05;
+            let devs = vec![
+                source(0, 1, 0, 5.0),
+                resistor(1, 1, 2, 1.0),
+                inductor(2, 2, 3, 1e-6, 0.1, 0.0),
+                cap,
+                inductor(4, 3, 4, l, 1.6, 0.0),
+                junction(kind, 5, 4, 3, vf, n),
+                resistor(6, 4, 5, 47.0),
+                dev(kinds::SWITCH, 7, &[5, 0], vec![1.0]),
+            ];
+            let mut e = Engine::load(&program(6, devs, Options::default())).unwrap();
+            e.advance(2e-3).unwrap();
+            e.set_params(&[(7, 0, 0.0)]).unwrap();
+            let steps = e.stat(10);
+            e.advance(5e-3).unwrap();
+            let (i, steps) = (e.currents()[4], e.stat(10) - steps);
+            assert!(i.abs() <= 1e-8 && steps <= 10_000.0, "kind {kind} vf {vf}, {l:e} H: {i:e} A, {steps} steps");
+        }
     }
 }

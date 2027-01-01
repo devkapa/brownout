@@ -805,7 +805,10 @@ const ALGEBRAIC_RATE: f64 = 1e3;
 /// But a ring this fast against the step floor (radians in 10 ns: periods
 /// under 4 us) stays with the Rosenbrock step, which takes it exactly. The pair
 /// follows it at the floor, where backward Euler damps it: 10 uH and 1 nF
-/// (628 ns) kept 7 mA of 33 mA after ten periods.
+/// (628 ns) kept 7 mA of 33 mA after ten periods. The slow modes beside such a
+/// ring keep the rounding above. A step over its error bound goes to the pair
+/// rather than being shortened: the bound reads the blocked node's rounding,
+/// at any step, for as long as the coil is off and the ring long gone.
 const FAST_RING: f64 = 0.015;
 
 /// The junctions' and kernels' Newton companions at `x`.
@@ -832,7 +835,8 @@ fn regime(g: f64) -> bool {
 /// capacitor voltage 100 uV + 1e-3 |v|), returned as a ratio (at most 1 to
 /// accept). `None` declines the step to the trapezoid pair: a moving
 /// boundary, a system the modal kernel cannot certify, an end Newton that
-/// does not converge, a winding too fast to be a state ([`ALGEBRAIC_RATE`]), or a
+/// does not converge, a winding too fast to be a state ([`ALGEBRAIC_RATE`],
+/// unless [`FAST_RING`] keeps it and the step is within its bound), or a
 /// device stamp entry that crossed 1e-9 S (a junction switching inside the
 /// step: the trapezoid pair and its crossing search take the edge).
 #[allow(clippy::too_many_arguments)]
@@ -944,7 +948,7 @@ pub(super) fn attempt_rosenbrock(
         let tol = (if k < nc { 100e-6 + 1e-3 * s1[k].abs() } else { 1e-9 + 1e-3 * s1[k].abs() }) / tol_div();
         ratio = ratio.max(0.5 * h * (ds[k] - ds_lin[k]).abs() / tol);
     }
-    if !ratio.is_finite() {
+    if !ratio.is_finite() || (algebraic && ratio > 1.0) {
         return None;
     }
     // EXPRB32's correction: `2 h phi3(h A0) d`, the defect `d` grown as
