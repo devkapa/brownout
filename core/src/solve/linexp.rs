@@ -31,7 +31,7 @@ thread_local! {
     /// Test seam: the trapezoid path for every partition (fail-first runs).
     pub(crate) static LINEXP_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Test seam: exact steps taken.
-    pub(super) static LINEXP_STEPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    pub(crate) static LINEXP_STEPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// One partition's cached system.
@@ -322,9 +322,102 @@ fn derive(shape: &DynShape, bnd: &Bnd, size: usize, ideal: &[Option<usize>], y: 
     }
 }
 
+/// The energy the states `s` hold, twice over: `C v^2` of each capacitor and
+/// `i L i` of each winding and coupled pair.
+fn energy(shape: &DynShape, s: &[f64]) -> f64 {
+    use crate::kinds::{coupled_param, inductor_param};
+    let (nc, nl) = (shape.capacitors.len(), shape.capacitors.len() + shape.inductors.len());
+    let caps = shape.capacitors.iter().zip(s).map(|(c, v)| c.c * v * v).sum::<f64>();
+    let coils = shape.inductors.iter().zip(&s[nc..]).map(|(l, i)| l.params[inductor_param::L] * i * i).sum::<f64>();
+    let pairs = shape.coupled.iter().zip(s[nl..].chunks_exact(2)).map(|(m, i)| m.params[coupled_param::L1] * i[0] * i[0] + m.params[coupled_param::L2] * i[1] * i[1] + 2.0 * passives::coupled_mutual(&m.params) * i[0] * i[1]);
+    caps + coils + pairs.sum::<f64>()
+}
+
+/// How far a mode's rate may be off, relative to the rate itself: a tenth of
+/// W0's 1e-3 on the current or voltage it carries.
+const RATE_TOL: f64 = 1e-4;
+/// The slowest rate [`RATE_TOL`] is held to, per second: under it a mode
+/// does not move in any run, and its rate's rounding has nothing to be
+/// relative to.
+const RATE_FLOOR: f64 = 1e-2;
+/// What rounding alone may leave on the real part of a rate that is zero or
+/// turns without loss, of the rate and per second (an e-fold in 11 days).
+const GROWTH_TOL: f64 = 1e-12;
+const GROWTH_FLOOR: f64 = 1e-6;
+
+/// Whether every mode of `a = S D S^-1` keeps its own digits. The modal
+/// kernel certifies the factorisation relative to `|a|`, its fastest rate. A
+/// node that only windings tie down has the node shunt as its conductance
+/// and so a rate near `1e12 / L`, 1e16 per second: rates of 1e2 to 1e4, the
+/// ones a circuit is made of, can then be wrong by more than themselves and
+/// still pass (a board with no source of gain grew at 2.7e4 per second). So
+/// the modes are put back through `a`: `S^-1 a S - D` is each rate's own
+/// error on its diagonal and the modes' false coupling off it, held to
+/// [`RATE_TOL`] of the faster of the two rates, in units of stored energy
+/// (volts and amps have no common scale). And none may grow: the network is
+/// resistances, and sources that only force. For the linear step alone; the
+/// Rosenbrock step, which builds a system a step, has [`ALGEBRAIC_RATE`].
+fn modes_hold(shape: &DynShape, md: &Modal, a: &[f64]) -> bool {
+    let n = md.n();
+    let (s, sinv, d) = (md.s(), md.s_inv(), md.d());
+    let pair = |i: usize, j: usize| j < n && (d[i * n + j] != 0.0 && d[j * n + i] != 0.0);
+    let rate = |i: usize| -> f64 {
+        let other = if pair(i, i + 1) { i + 1 } else if i > 0 && pair(i, i - 1) { i - 1 } else { i };
+        let turn = if other == i { 0.0 } else { (d[i * n + other] * d[other * n + i]).abs() };
+        (d[i * n + i] * d[i * n + i] + turn).sqrt()
+    };
+    let rates: Vec<f64> = (0..n).map(|i| rate(i).max(RATE_FLOOR)).collect();
+    let size: Vec<f64> = (0..n).map(|j| energy(shape, &(0..n).map(|i| s[i * n + j]).collect::<Vec<_>>()).max(0.0).sqrt()).collect();
+    if (0..n).any(|i| d[i * n + i] > GROWTH_TOL * rates[i] + GROWTH_FLOOR) {
+        return false;
+    }
+    // The rounding of `a` itself counts as an error of one eps, and of
+    // `1 / (1 - k^2)` eps on a coupled pair's rows, which take the difference
+    // of two volts through the inverse of a near-singular inductance matrix.
+    let nl = shape.capacitors.len() + shape.inductors.len();
+    let lost = |k: usize| k.checked_sub(nl).map_or(1.0, |c| 1.0 / (1.0 - shape.coupled[c / 2].params[crate::kinds::coupled_param::K].powi(2)));
+    let mut off = vec![0.0; n * n];
+    for j in 0..n {
+        let (mut as_j, mut mag_j) = (vec![0.0; n], vec![0.0; n]);
+        for i in 0..n {
+            for k in 0..n {
+                let v = a[i * n + k] * s[k * n + j];
+                as_j[i] += v;
+                mag_j[i] += v.abs() * lost(i);
+            }
+        }
+        for i in 0..n {
+            let (mut r, mut mag) = (-d[i * n + j], 0.0);
+            for k in 0..n {
+                r += sinv[i * n + k] * as_j[k];
+                mag += sinv[i * n + k].abs() * mag_j[k];
+            }
+            off[i * n + j] = (r.abs() + f64::EPSILON * mag) * size[i] / size[j];
+        }
+    }
+    // Through a third mode `f` an error counts by `f`'s own coupling (its
+    // merged block's, or another error) over its rate.
+    let tied = |i: usize, j: usize| if i == j { 0.0 } else { d[i * n + j].abs() * size[i] / size[j] };
+    let mut ahead = off.clone();
+    for i in 0..n {
+        for j in 0..n {
+            ahead[i * n + j] += (0..n).map(|f| off[i * n + f] * (tied(f, j) + off[f * n + j]) / rates[f]).sum::<f64>();
+        }
+    }
+    let mut worst = 0.0f64;
+    for i in 0..n {
+        for j in 0..n {
+            let all = ahead[i * n + j] + (0..n).map(|f| tied(i, f) * ahead[f * n + j] / rates[f]).sum::<f64>();
+            let share = all / rates[i].max(rates[j]);
+            worst = if share.is_finite() { worst.max(share) } else { f64::INFINITY };
+        }
+    }
+    worst <= RATE_TOL
+}
+
 impl ExactSys {
     #[allow(clippy::too_many_arguments)]
-    fn build(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, ic: Vec<Branch>, key: Vec<f64>, size: usize, big: usize, n: usize, ideal: &[Option<usize>], zero: &Bnd) -> ExactSys {
+    fn build(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, ic: Vec<Branch>, key: Vec<f64>, size: usize, big: usize, n: usize, ideal: &[Option<usize>], zero: &Bnd, linear: bool) -> ExactSys {
         let mut sys = ExactSys { key, size, big, n, lu: None, xs: vec![0.0; big * n], a: vec![0.0; n * n], modal: None, ws: None, sines: Vec::new(), betas: Vec::new(), ic };
         let Ok(lu) = lu_factor(sys.key.clone(), big) else { return sys };
         let (mut mat, mut rhs) = (vec![0.0; big * big], vec![0.0; big]);
@@ -349,7 +442,7 @@ impl ExactSys {
         }
         let mut eye = vec![0.0; n * n];
         (0..n).for_each(|k| eye[k * n + k] = 1.0);
-        if let Ok(md) = modal::decompose(&sys.a, &eye, n, n) {
+        if let Some(md) = modal::decompose(&sys.a, &eye, n, n).ok().filter(|md| !linear || modes_hold(shape, md, &sys.a)) {
             sys.ws = Some(md.workspace());
             sys.modal = Some(md);
             sys.lu = Some(lu);
@@ -509,7 +602,7 @@ pub(super) fn attempt(cache: &mut Option<Box<ExactSys>>, shape: &DynShape, live_
         // list is the step's own either way.
         cache.as_deref_mut()?.ic = branches;
     } else {
-        *cache = Some(Box::new(ExactSys::build(shape, live_params, branches, key, size, big, n, &ideal, &zero)));
+        *cache = Some(Box::new(ExactSys::build(shape, live_params, branches, key, size, big, n, &ideal, &zero, true)));
     }
     let sys = cache.as_deref_mut()?;
     sys.modal.as_ref()?;
@@ -874,7 +967,7 @@ pub(super) fn attempt_rosenbrock(
     key.iter_mut().zip(&aj).for_each(|(k, a)| *k += a);
     let hit = cache.as_ref().is_some_and(|c| c.big == size && c.n == n && c.key.iter().zip(&key).all(|(a, b)| a.to_bits() == b.to_bits()));
     if !hit {
-        *cache = Some(Box::new(ExactSys::build(shape, live_params, Vec::new(), key, size, size, n, &ideal, &zero)));
+        *cache = Some(Box::new(ExactSys::build(shape, live_params, Vec::new(), key, size, size, n, &ideal, &zero, false)));
     }
     let sys = cache.as_deref_mut()?;
     sys.modal.as_ref()?;

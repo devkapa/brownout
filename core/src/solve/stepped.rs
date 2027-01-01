@@ -69,7 +69,7 @@ mod linexp;
 /// pairs' own machinery on capacitor-only boards, which EXACT-R2 round 1
 /// otherwise steps exactly).
 #[cfg(test)]
-pub(crate) use linexp::LINEXP_OFF;
+pub(crate) use linexp::{LINEXP_OFF, LINEXP_STEPS};
 /// LINEXP5 test seams: no Rosenbrock step on this thread while `off`, and the
 /// Rosenbrock steps this thread has accepted (reset by `off`).
 #[cfg(test)]

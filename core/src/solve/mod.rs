@@ -102,6 +102,8 @@ mod overload_tests;
 #[cfg(test)]
 mod magnetics_tests;
 #[cfg(test)]
+mod winding_cut_tests;
+#[cfg(test)]
 mod magv_tests;
 #[cfg(test)]
 mod rail_tests;
