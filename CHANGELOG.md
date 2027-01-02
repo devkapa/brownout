@@ -1,5 +1,57 @@
 # brownout
 
+## 0.11.0-next.5
+
+### Minor Changes
+
+- e030b1c: Telemetry says what a chip draws from its supply, and every output's current has one sign.
+
+  - `buildPhysicsTelemetry` gives a chip a second figure, `supplyCurrent`, beside the `current` of its output: what flows into its positive supply pin, its own current and what its outputs deliver. A 555 with nothing on its output read about 0 A while its supply gave milliamps; now both are there. The NE555, LM358, MCP6002, LM386, the linear regulators, the LM317 and the DC-DC converter have it, on both engines. Other chips' own draw is not modelled, so for them it is absent, which means unknown and not zero. Both engines answer `getSupplyCurrent(componentId)`, and the operating point has it as `supplyCurrent` and, in its CSV, `supply_current_A`.
+  - **The `current` of a regulator, a DC-DC converter, an op-amp and an LM393 changes sign.** It is positive while the part delivers current out of its output and negative while the output sinks it, as the 555's always was, and carries `direction: "positive-delivered"`. An LM393 only sinks, so it reads negative.
+  - A TL431's current has the reference `"cathode"` instead of `"output"`. Its value is unchanged.
+  - `TelemetryEngine` requires `getSupplyCurrent`.
+
+  Nothing else moves: `getElementI()` keeps each part's raw branch current and sign, and no circuit solves differently.
+
+- af4c357: LEDs have a series resistance, on both engines. An LED was a bare exponential, so its forward voltage barely rose past 20 mA: a red LED held at 2.0 V carried 0.96 A, where its datasheet says 0.1 A. Each LED in the bundled library now has the resistance of its datasheet curve: 1.6 ohm for red, 3.7 for yellow and amber, 5.8 for green, 10 for blue and white, and 19 for each segment of a 7-segment display. The resistance follows the LED's own colour and forward voltage, so an LED recoloured by its params has its new colour's. `rs` on an `led` or 7-segment (`rs_r`, `rs_g`, `rs_b` on an `rgb_led`, `rs1`, `rs2` on a `bicolor_led`) sets it by hand, and 0 is the old law. `electrical_specs.rs` sets it for an `led` or 7-segment library part, and a named one without it keeps the old law while its colour and voltage are the part's own; RGB and bicolour LEDs take each colour's value from the library's `led`s.
+
+  What changes on an existing circuit:
+
+  - The forward voltage at 20 mA is the same. Below it an LED drops a little less, so it passes a little more: from 5 V through 330 ohm, 0.5 % more in a red LED, 2 % in a green one, 6 % in a blue one or a 7-segment segment.
+  - An LED driven past its rating passes far less current. A red LED straight across a stiff 3 V supply takes 0.66 A, not more than 50 A, and takes longer to burn out.
+  - A capacitor discharged into an LED is limited by the LED too.
+  - `ElectricalSpecs` gains `rs`.
+
+- ba62336: The NE555 draws the supply current TI's datasheet gives as typical, in both engines. With nothing on its output it takes 3 mA at 5 V and 10 mA at 15 V with the output low, and 2 mA and 9 mA with it high. It used to take about 5 to 6 mA at any supply and either level. (The classic engine leaves out the CTL pin's own divider, 0.07 mA per volt.)
+
+  - Its low output pulls harder: 7 ohm instead of 20, and 0.02 V (5 V) to 0.06 V (15 V) from ground with no load instead of 0.1 V. At 15 V and 50 mA it reads 0.41 V, TI 0.4 V. It read 1.1 V.
+  - Its high output keeps its 20 ohm and sits 0.03 V (5 V) to 0.16 V (15 V) under the supply with no load instead of 0.1 V. Into a light load a real bipolar 555's is about 1.4 V under, which is still not modelled.
+  - Batteries drain, supplies sag and current-limited supplies fold back by the new draw. Timing on a stiff supply does not change; a timing resistor fed from OUT sees OUT's new levels.
+
+### Patch Changes
+
+- b95df46: A 555 fed through a resistor from a battery sets on time every period. About one set in 600 came 2 us late.
+- c1da618: Boards on a battery take less processor time on the Rust/WASM core, with every reading and edge unchanged. A battery's voltage moves with every load that switches, and each move is followed through the timing capacitors and the 555s' CTL capacitors on it; the parts of that work whose answer was already known are no longer repeated, and a node many chips read alike is checked against their logic levels once. A breadboard computer on a battery takes about 18 % less than in 0.11.0-next.4, and less than before its 555s had a CTL pin.
+- 46b6f5f: A 555 with a few ohms in its ground lead now powers on from a bench supply in current limit. It stopped the board there with "Newton did not converge", or powered on up to 0.3 µs late. Such a chip's board also no longer slows down while its supply climbs.
+- 96012b7: Boards on a bench supply run faster. Whether the circuit pushes current back into the supply is now read off the voltages wherever they settle it, instead of adding up every current on the board at each step, and an output is checked for overload again only when something it depends on has moved. Readings are unchanged.
+- 7d61d6c: A coil whose current runs out through a diode, an LED or a transistor now stays at zero. Since 0.11.0-next.0 the core could leave a large false current in it: 183 mA in an LED in series with a 5.9 mH coil that had 5 V at both ends, and kiloamperes in a 10 uH coil with a plain flyback diode, where the coil's end current is 0. The false current could burn an LED, a diode or a resistor in a single switch-off, and slowed the board down while it lasted. Coils driven straight from a chip's or an Arduino's pin network were not affected.
+
+  A capacitor beside a coil that a diode or an LED blocks now charges to the right voltage. Since 0.11.0-next.0 it could settle far off: 10 uF behind 10 kohm stopped at 7.5 V where it should pass 10.8 V. And a board with coils coupled at 0.99 and a blocked diode no longer builds up current of its own. Where the same part of the circuit also rings with a period under about 4 us, such a slow capacitor can still settle too low.
+
+- 6dd4a47: A board where only coils meet no longer builds up current of its own. Since 0.11.0-next.0 the core could lose the slow part of such a board's answer to rounding: 5 V into two coils coupled at 0.99, two plain coils and four resistors read 3.9 A after 0.2 ms, where 67 mA is right, and kept growing. It took a joint that only coils (`inductor`, `coupled_inductor`) lead to, with nothing else on it, and mostly coupled coils; two plain coils in series, one 440 times the other, were off by 1 %. 0.10.0 was right. Such boards now agree with an exact solution, most of them to about ten digits, at the speed they had.
+- 22e1807: A 555 or a gate whose supply or ground pin sits behind a resistor and capacitor switches at the instant its threshold meets an input held by a source, instead of up to 2 us late, and a 555 no longer stops with "delta-cycle livelock" as RESET lets go.
+- 7902cd4: Core: an edit made while the circuit runs takes effect everywhere at once.
+
+  - A DC source in series with a running generator (sine, triangle, ramp or a pulse on its slope), set with `setParams`, now changes all it feeds right away. Dividers, RC networks and chip inputs behind it kept the old voltage until the generator's next corner, and with a sine they kept it for good.
+  - A chip input straight on such a generator switches where the new voltage crosses its threshold, and so does one whose own supply was set.
+  - A switch or a source changed after `advanceFor` stopped short of its target no longer acts from before the change. A capacitor could lose the charge it had taken in the step under way.
+
+- 8744d01: A chip on a supply limited to about what it draws could stop the simulation with "Newton did not converge at the minimum step" where it can in fact stay on. That step is now solved.
+- 1bdc421: A 555 triggered from a fast generator (1 to 3 MHz) takes the same time to switch in short frames as in long ones, instead of up to 16 ns longer. With a sine on TRIG, a long frame can still be up to 17 ns off.
+- 8faf5a6: A 555 that is the only chip on a bench supply limited to less than it draws settles at its 4.05 V power-on edge instead of dropping out and back, and on nearly every board switches at the same instant at any frame length. A few boards with a small capacitor on CTL can still differ. Two or more 555s that share a ground lead on such a supply can still stop the board.
+- 35d56e6: A 555 with a capacitor on CTL, on a bench supply that can only just carry it, runs once the capacitor has charged. It could stay off for good with its supply at full voltage, and no error. The same goes for a gate whose output charges a capacitor; clocked, on a supply right at its limit, it can now stop the board with an error instead.
+- 2b0b66c: A 555 or a gate switches where its threshold passes the input when a source ramps its supply or its ground pin, not at the ramp's middle or the end of a frame.
+
 ## 0.11.0-next.4
 
 ### Minor Changes
