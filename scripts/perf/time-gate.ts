@@ -15,14 +15,15 @@
  * creep up a margin at a time.
  *
  * The two builds and a second copy of the base, the control, are loaded once
- * each and advanced over the same simulated frames in turns, tens of
- * milliseconds apart, and the figure is the median over those slices of the
- * ratio to the base. A shared machine changes speed under a run (the one this
- * was written on switches between two levels 25 % apart, seconds at a time):
- * neighbours see the same speed, and the few slices a switch falls between
- * are outliers to a median. It repeats within 1 to 2 %, where whole runs
- * compared by their medians or their least moved by up to 12 %. The control
- * should read 1; what it reads off it is the noise.
+ * each, compiled apart (`engineOf`), and advanced over the same simulated
+ * frames in turns, tens of milliseconds apart, and the figure is the median
+ * over those slices of the ratio to the base. A shared machine changes speed
+ * under a run (the one this was written on switches between two levels 25 %
+ * apart, seconds at a time): neighbours see the same speed, and the few
+ * slices a switch falls between are outliers to a median. It repeats within
+ * 1 to 2 %, where whole runs compared by their medians or their least moved
+ * by up to 12 %. The control should read 1; what it reads off it is the
+ * noise.
  *
  * What stays is settled as a process starts, by how its code was compiled: on
  * the same two builds the ideal-supply board read 1.005 to 1.170 from one
@@ -31,12 +32,16 @@
  * again in `PROCESSES` fresh processes, and the median of those decides. A
  * build that was slower on that board read 1.180 to 1.225 there, 1.192 at the
  * median, where the one it was fixed in read 1.130: its limit is between.
+ * Those readings, and the limits set by them, are from when the control ran on
+ * the base's own compiled code, which made every other build read about 2 %
+ * slow on that board.
  *
  * BROWNOUT_SAP1_BOARDS adds the SAP-1 on a battery and on a bench supply, which
  * is not in this repo.
  */
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -78,12 +83,21 @@ interface Board {
   alive: [component: string, pin: string];
 }
 
-async function engineOf(dir: string): Promise<EngineClass> {
-  const at = (rel: string) => {
-    const file = path.join(dir, "dist", rel);
-    if (!fs.existsSync(file)) throw new Error(`time-gate: ${file} is missing; build the package first`);
-    return pathToFileURL(fs.realpathSync(file)).href;
-  };
+/**
+ * The engine of the package in `dir`, compiled for this `side` alone. V8 keeps
+ * one compiled copy of identical wasm bytes, and one of a module imported
+ * twice. So each side runs from a copy of its own in `tmp`, its wasm made
+ * different by a custom section naming the side, which nothing reads.
+ */
+async function engineOf(dir: string, side: string, tmp: string): Promise<EngineClass> {
+  const own = path.join(tmp, side);
+  if (!fs.existsSync(path.join(dir, "dist", "core.js"))) throw new Error(`time-gate: ${dir}/dist/core.js is missing; build the package first`);
+  fs.cpSync(path.join(dir, "dist"), path.join(own, "dist"), { recursive: true, dereference: true });
+  fs.writeFileSync(path.join(own, "package.json"), '{ "type": "module" }');
+  // Section 0, its length, then its name's length and its name: all under 128, so a byte each.
+  const name = Buffer.from(side);
+  fs.appendFileSync(path.join(own, "dist", "core", "brownout-core.wasm"), Buffer.from([0, name.length + 1, name.length, ...name]));
+  const at = (rel: string) => pathToFileURL(path.join(own, "dist", rel)).href;
   const { initCore } = (await import(at("core/wasm.js"))) as { initCore: () => Promise<void> };
   await initCore();
   return ((await import(at("core.js"))) as { CoreEngine: EngineClass }).CoreEngine;
@@ -215,8 +229,8 @@ function median(xs: number[]): number {
 }
 
 /** The candidate's and the control's ratio to the base, and the base's cost in processor ms per simulated second. */
-function compare(base: EngineClass, cand: EngineClass, b: Board, seconds: number) {
-  const engines = [base, cand, base].map((CoreEngine) => new CoreEngine());
+function compare(sides: EngineClass[], b: Board, seconds: number) {
+  const engines = sides.map((CoreEngine) => new CoreEngine());
   try {
     for (const e of engines) e.load(structuredClone(b.circuit));
     const ratios: [number, number][] = [];
@@ -269,19 +283,21 @@ async function main(): Promise<void> {
     else throw new Error(`time-gate: unknown flag ${arg}`);
   }
   if (!(seconds > 0)) throw new Error("time-gate: --seconds must be positive");
-  const [base, cand] = [await engineOf(baseDir), await engineOf(candDir)];
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "time-gate-"));
+  process.on("exit", () => fs.rmSync(tmp, { recursive: true, force: true }));
+  const sides = [await engineOf(baseDir, "base", tmp), await engineOf(candDir, "candidate", tmp), await engineOf(baseDir, "control", tmp)];
   if (only !== undefined) {
     // A fresh process of the run below: one board, its ratio, no verdict.
     const b = boards().find((x) => x.name === only);
     if (b === undefined) throw new Error(`time-gate: no board ${only}`);
-    console.log(`ratio ${compare(base, cand, b, seconds).ratio}`);
+    console.log(`ratio ${compare(sides, b, seconds).ratio}`);
     return;
   }
   const version = (dir: string) => (JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8")) as { version: string }).version;
   console.log(`time gate: ${version(candDir)} against ${version(baseDir)}`);
   const over: string[] = [];
   for (const b of boards()) {
-    const m = compare(base, cand, b, seconds);
+    const m = compare(sides, b, seconds);
     const near = !(m.ratio <= NEAR * b.limit);
     console.log(`  ${b.name.padEnd(29)} ${m.ratio.toFixed(3)}x of ${b.limit.toFixed(2)} (control ${m.control.toFixed(3)}x, base ${m.base.toFixed(0)} ms per simulated s, ${m.slices} slices)${near ? "  close" : ""}`);
     if (!near) continue;
